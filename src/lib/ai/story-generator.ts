@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import { generateText, Output } from "ai";
 import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import {
+  buildDefaultProtagonist,
+  computeLoadoutSignature,
+} from "../game/protagonist";
+import {
   NextBeatSchema,
   OpeningBeatSchema,
   type LLMStatePatchInput,
@@ -21,10 +25,13 @@ import type {
   CheckRollResult,
   Choice,
   ChoiceCheck,
+  EquippedLoadout,
+  EquippableItemMeta,
   InnerVoiceStat,
   LocationProfile,
   ModelConfig,
   PrimitiveFlagValue,
+  ProtagonistProfile,
   StatePatch,
   Story,
   StoryNode,
@@ -113,6 +120,22 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
       setFlags[entry.key.trim()] = normalizeFlagValue(entry.value);
     }
   }
+  const equipChanges: Partial<EquippedLoadout> = {};
+  for (const entry of input.equipChanges ?? []) {
+    equipChanges[entry.slot] = entry.itemName?.trim() || null;
+  }
+  const itemDetails: EquippableItemMeta[] = (input.itemDetails ?? [])
+    .filter((d) => d.name.trim().length > 0)
+    .map((d) => ({
+      name: d.name.trim(),
+      slot: d.slot,
+      description: d.description.trim(),
+      visualDetail: d.visualDetail.trim(),
+      ...(d.bonusStat && d.bonusDelta > 0
+        ? { statBonuses: { [d.bonusStat]: clampInt(d.bonusDelta, 0, 1) } }
+        : {}),
+    }));
+
   return {
     addInventory: (input.addInventory ?? []).filter(Boolean),
     removeInventory: (input.removeInventory ?? []).filter(Boolean),
@@ -128,10 +151,16 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
       psyche: clampInt(input.statDeltas?.psyche ?? 0, -3, 3),
       clout: clampInt(input.statDeltas?.clout ?? 0, -3, 3),
     },
+    ...(Object.keys(equipChanges).length > 0 ? { equipChanges } : {}),
+    ...(itemDetails.length > 0 ? { itemDetails } : {}),
+    ...(input.conditionNote?.trim()
+      ? { conditionNote: input.conditionNote.trim() }
+      : {}),
   };
 }
 
 export interface GeneratedOpeningResult {
+  protagonist: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   rootNode: StoryNode;
@@ -189,12 +218,60 @@ export async function generateOpening(
     },
   };
 
+  const baseProtagonist = buildDefaultProtagonist(input.title, input.genre);
+  const protagonist: ProtagonistProfile = {
+    name: data.protagonist?.name?.trim() || baseProtagonist.name,
+    archetype: data.protagonist?.archetype?.trim() || baseProtagonist.archetype,
+    appearance:
+      data.protagonist?.appearance?.trim() || baseProtagonist.appearance,
+    visualPrompt:
+      data.protagonist?.visualPrompt?.trim() ||
+      data.protagonist?.appearance?.trim() ||
+      baseProtagonist.visualPrompt,
+  };
+
   const statePatch = toStatePatch(data.statePatch);
+  const startEquipChanges: Partial<EquippedLoadout> = {
+    ...(statePatch.equipChanges ?? {}),
+  };
+  const startItemDetails: EquippableItemMeta[] = [
+    ...(statePatch.itemDetails ?? []),
+  ];
+  const startInventory = new Set<string>(statePatch.addInventory ?? []);
+  for (const eq of data.protagonist?.startingEquipped ?? []) {
+    const cleanName = eq.itemName.trim();
+    if (!cleanName) continue;
+    startInventory.add(cleanName);
+    startEquipChanges[eq.slot] = cleanName;
+    startItemDetails.push({
+      name: cleanName,
+      slot: eq.slot,
+      description: eq.description.trim(),
+      visualDetail: eq.visualDetail.trim(),
+      ...(eq.bonusStat && eq.bonusDelta > 0
+        ? { statBonuses: { [eq.bonusStat]: clampInt(eq.bonusDelta, 0, 1) } }
+        : {}),
+    });
+  }
+  const mergedOpeningPatch: StatePatch = {
+    ...statePatch,
+    addInventory: Array.from(startInventory),
+    equipChanges: startEquipChanges,
+    itemDetails: startItemDetails,
+    conditionNote:
+      data.protagonist?.conditionNote?.trim() || statePatch.conditionNote,
+  };
+
   const stateSnapshot = applyStatePatch(
     createInitialGameState(),
-    statePatch,
+    mergedOpeningPatch,
     data.memorySummary,
     1
+  );
+  protagonist.bodyPortraitSignature = computeLoadoutSignature(
+    protagonist,
+    stateSnapshot.equipped ?? {},
+    stateSnapshot.conditionNote
   );
 
   const firstCharId = data.characters[0]?.id ?? "narrator";
@@ -221,14 +298,14 @@ export async function generateOpening(
     dialogue,
     innerVoices,
     choices: normalizeChoices(data.choices, enableSkillChecks),
-    statePatch,
+    statePatch: mergedOpeningPatch,
     stateSnapshot,
     memorySummary: data.memorySummary,
     createdAt: new Date().toISOString(),
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
   };
 
-  return { characters, locations, rootNode };
+  return { protagonist, characters, locations, rootNode };
 }
 
 export interface GeneratedBeatResult {

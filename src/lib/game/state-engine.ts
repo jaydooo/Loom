@@ -1,7 +1,14 @@
 import { normalizeStats } from "./checks";
+import {
+  EQUIPMENT_SLOTS,
+  resolveCharacterLoadout,
+  resolveProtagonist,
+} from "./protagonist";
 import type {
   CheckRollResult,
   Choice,
+  EquippedLoadout,
+  EquippableItemMeta,
   GameState,
   StatePatch,
   Story,
@@ -38,13 +45,66 @@ export function applyStatePatch(
   checkOutcome?: { checkKey: string; result: CheckRollResult }
 ): GameState {
   const inventorySet = new Set(prev.inventory);
+  const removedItems = new Set<string>();
   for (const item of patch.addInventory ?? []) {
     const clean = item.trim();
     if (clean) inventorySet.add(clean);
   }
   for (const item of patch.removeInventory ?? []) {
-    inventorySet.delete(item.trim());
+    const clean = item.trim();
+    if (clean) {
+      inventorySet.delete(clean);
+      removedItems.add(clean);
+    }
   }
+
+  const itemCatalog: Record<string, EquippableItemMeta> = {
+    ...(prev.itemCatalog ?? {}),
+  };
+  for (const detail of patch.itemDetails ?? []) {
+    const clean = detail.name.trim();
+    if (clean) {
+      itemCatalog[clean] = { ...detail, name: clean };
+    }
+  }
+
+  let equipped: EquippedLoadout | undefined = prev.equipped
+    ? { ...prev.equipped }
+    : undefined;
+
+  if (patch.equipChanges) {
+    equipped = equipped ? { ...equipped } : {};
+    for (const [slotKey, rawItem] of Object.entries(patch.equipChanges) as Array<
+      [keyof EquippedLoadout, string | null | undefined]
+    >) {
+      if (rawItem === undefined) continue;
+      if (rawItem === null || rawItem.trim() === "") {
+        equipped[slotKey] = null;
+      } else {
+        const cleanItem = rawItem.trim();
+        // Ensure a single item cannot occupy two slots at once.
+        for (const other of EQUIPMENT_SLOTS) {
+          if (other.slot !== slotKey && equipped[other.slot] === cleanItem) {
+            equipped[other.slot] = null;
+          }
+        }
+        equipped[slotKey] = cleanItem;
+        inventorySet.add(cleanItem);
+      }
+    }
+  }
+
+  if (equipped && removedItems.size > 0) {
+    for (const slotMeta of EQUIPMENT_SLOTS) {
+      const currentItem = equipped[slotMeta.slot];
+      if (currentItem && removedItems.has(currentItem)) {
+        equipped[slotMeta.slot] = null;
+      }
+    }
+  }
+
+  const conditionNote =
+    patch.conditionNote?.trim() || prev.conditionNote;
 
   const flags = { ...prev.flags, ...(patch.setFlags ?? {}) };
 
@@ -101,6 +161,9 @@ export function applyStatePatch(
     arcNotes: boundedNotes,
     failedWhiteChecks,
     spentRedChecks,
+    ...(equipped ? { equipped } : {}),
+    ...(Object.keys(itemCatalog).length > 0 ? { itemCatalog } : {}),
+    ...(conditionNote ? { conditionNote } : {}),
   };
 }
 
@@ -157,6 +220,7 @@ export function buildOpeningPrompt(
       : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on every choice. Do not reference dice rolls or skill checks.`,
     ``,
     `Return:`,
+    `- A protagonist object describing who the player is (name, archetype, vivid physical appearance, concise visualPrompt for full-body oil painting, starting conditionNote, and 3–5 startingEquipped worn clothing pieces and held items across head/outerwear/outfit/accessory/leftHand/rightHand).`,
     `- 2 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
     `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 oil-painted backdrop.`,
     `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices) and 3 distinct opening choices.`,
@@ -185,12 +249,27 @@ export function buildContinuationPrefix(
       `[Turn ${node.depth + 1} | ${node.sceneTitle}] ${node.fromChoiceLabel ? `(Chose: "${node.fromChoiceLabel}") ` : ""}${node.memorySummary || node.narration.slice(0, 140)}`
   );
 
+  const protagonist = resolveProtagonist(story);
+  const loadout = resolveCharacterLoadout(story, parentNode.stateSnapshot);
+  const wornSummary = (["head", "outerwear", "outfit", "accessory"] as const)
+    .map((slot) => `${slot}: ${loadout.equipped[slot] || "none"}`)
+    .join(", ");
+  const heldSummary = (["rightHand", "leftHand"] as const)
+    .map((slot) => `${slot}: ${loadout.equipped[slot] || "empty"}`)
+    .join(", ");
+
   return [
     `STORY BIBLE`,
     `Title: ${story.title}`,
     `Genre: ${story.genre}`,
     `Art Style: ${story.artStyle}`,
     `Premise: ${story.premise}`,
+    ``,
+    `PROTAGONIST (reflect their look, attire, and held items naturally when relevant):`,
+    `- ${protagonist.name} (${protagonist.archetype}): ${protagonist.appearance}`,
+    `- Wearing: ${wornSummary}`,
+    `- Holding: ${heldSummary}`,
+    `- Condition: ${loadout.conditionNote}`,
     ``,
     `KNOWN CAST (reuse these IDs whenever they appear):`,
     ...castLines,

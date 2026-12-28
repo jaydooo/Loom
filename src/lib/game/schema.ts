@@ -56,6 +56,15 @@ export const InnerVoiceDifficultySchema = z.enum([
 
 export const InnerVoiceOutcomeSchema = z.enum(["Success", "Failure"]);
 
+export const EquipmentSlotSchema = z.enum([
+  "head",
+  "outerwear",
+  "outfit",
+  "accessory",
+  "leftHand",
+  "rightHand",
+]);
+
 export const ModelConfigSchema = z.object({
   textProvider: TextProviderIdSchema,
   textModel: z.string().min(1).max(160),
@@ -107,6 +116,24 @@ export const LLMLocationStubSchema = z.object({
   moodColor: z.string().describe("Hex mood lighting color like #f59e0b."),
 });
 
+export const LLMStartingEquipSchema = z.object({
+  slot: EquipmentSlotSchema.describe("Equipment slot: head, outerwear, outfit, accessory, leftHand, or rightHand."),
+  itemName: z.string().describe("Concise evocative item name."),
+  description: z.string().describe("One crisp literary sentence describing the item."),
+  visualDetail: z.string().describe("Concrete painter-ready visual description for full-body oil portrait."),
+  bonusStat: InnerVoiceStatSchema.nullable().describe("Stat boosted by +1 if any, or null."),
+  bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
+});
+
+export const LLMProtagonistStubSchema = z.object({
+  name: z.string().describe("Protagonist display name or title."),
+  archetype: z.string().describe("Short archetype/role label."),
+  appearance: z.string().describe("1–2 vivid sentences describing face, hair, build, and bearing."),
+  visualPrompt: z.string().describe("Concise visual prompt for full-body oil-painted character portrait."),
+  conditionNote: z.string().describe("Short tactile status line describing physical state/mood."),
+  startingEquipped: z.array(LLMStartingEquipSchema).describe("3 to 5 worn clothing pieces and held items visible on the full-body portrait."),
+});
+
 export const LLMStatePatchSchema = z.object({
   addInventory: z.array(z.string()).describe("Items gained this scene (empty array if none)."),
   removeInventory: z.array(z.string()).describe("Items lost or consumed (empty array if none)."),
@@ -133,6 +160,27 @@ export const LLMStatePatchSchema = z.object({
     psyche: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
     clout: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
   }),
+  equipChanges: z
+    .array(
+      z.object({
+        slot: EquipmentSlotSchema,
+        itemName: z.string().nullable().describe("Item name to wear/hold in this slot, or null to unequip."),
+      })
+    )
+    .describe("Explicit attire or held-item slot changes this turn (empty array if unchanged)."),
+  itemDetails: z
+    .array(
+      z.object({
+        name: z.string().describe("Exact item name matching addInventory or equipChanges."),
+        slot: EquipmentSlotSchema,
+        description: z.string().describe("Short evocative item description."),
+        visualDetail: z.string().describe("Painter-ready detail describing how it looks on the protagonist."),
+        bonusStat: InnerVoiceStatSchema.nullable().describe("Stat boosted by +1 if any, or null."),
+        bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
+      })
+    )
+    .describe("Metadata for newly acquired or equipped items (empty array if none)."),
+  conditionNote: z.string().nullable().describe("Updated tactile physical condition/demeanor line, or null if unchanged."),
 });
 
 export const LLMInnerVoiceSchema = z.object({
@@ -143,6 +191,7 @@ export const LLMInnerVoiceSchema = z.object({
 });
 
 export const OpeningBeatSchema = z.object({
+  protagonist: LLMProtagonistStubSchema.describe("The playable protagonist with physical appearance and starting attire/held items."),
   characters: z.array(LLMCharacterStubSchema).describe("2 distinct starting characters."),
   location: LLMLocationStubSchema.describe("Starting location."),
   sceneTitle: z.string().describe("Evocative short scene title."),
@@ -189,11 +238,34 @@ export const CommitSchema = z.object({
 });
 
 export const GenerateAssetSchema = z.object({
-  kind: z.enum(["location", "portrait"]),
+  kind: z.enum(["location", "portrait", "protagonist"]),
   targetId: z.string().min(1).max(100),
   expression: ExpressionSchema.optional(),
+  nodeId: z.string().min(1).max(100).optional(),
   modelConfig: ModelConfigSchema.optional(),
   force: z.boolean().optional(),
+});
+
+export const UpdateCharacterSchema = z.object({
+  nodeId: z.string().min(1).max(100).optional(),
+  protagonist: z
+    .object({
+      name: z.string().min(1).max(80),
+      archetype: z.string().min(1).max(100),
+      appearance: z.string().min(4).max(400),
+      visualPrompt: z.string().min(4).max(500).optional(),
+    })
+    .optional(),
+  equipped: z
+    .object({
+      head: z.string().nullable().optional(),
+      outerwear: z.string().nullable().optional(),
+      outfit: z.string().nullable().optional(),
+      accessory: z.string().nullable().optional(),
+      leftHand: z.string().nullable().optional(),
+      rightHand: z.string().nullable().optional(),
+    })
+    .optional(),
 });
 
 export const PatchStorySchema = z.object({

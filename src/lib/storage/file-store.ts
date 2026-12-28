@@ -1,11 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { resolveProtagonist } from "../game/protagonist";
 import type {
   AssetTarget,
   CharacterProfile,
+  EquippedLoadout,
+  EquippableItemMeta,
+  GameState,
   LocationProfile,
   ModelConfig,
+  ProtagonistProfile,
   Story,
   StoryNode,
   StorySummary,
@@ -225,6 +230,18 @@ export class LocalFileStoryStore implements StoryStore {
         const loc = story.locations[target.targetId];
         if (!loc) return false;
         loc.imageUrl = url;
+      } else if (target.kind === "protagonist") {
+        const base = resolveProtagonist(story);
+        const sig = target.signature ?? base.bodyPortraitSignature ?? "default";
+        story.protagonist = {
+          ...base,
+          bodyPortraitUrl: url,
+          bodyPortraitSignature: sig,
+          portraitsBySignature: {
+            ...(base.portraitsBySignature ?? {}),
+            [sig]: url,
+          },
+        };
       } else {
         const char = story.characters[target.targetId];
         if (!char || !target.expression) return false;
@@ -234,6 +251,82 @@ export class LocalFileStoryStore implements StoryStore {
       story.updatedAt = new Date().toISOString();
       await writeStoryAtomic(story);
       return true;
+    });
+  }
+
+  async updateCharacterState(
+    storyId: string,
+    patch: {
+      protagonist?: ProtagonistProfile;
+      nodeId?: string;
+      equipped?: EquippedLoadout;
+      itemCatalog?: Record<string, EquippableItemMeta>;
+      addInventory?: string[];
+    }
+  ): Promise<{
+    protagonist?: ProtagonistProfile;
+    stateSnapshot?: GameState;
+    updatedAt: string;
+  } | null> {
+    return withStoryLock(storyId, async () => {
+      const story = await readStoryRaw(storyId);
+      if (!story) return null;
+
+      if (patch.protagonist) {
+        const current = resolveProtagonist(story);
+        story.protagonist = {
+          ...current,
+          ...patch.protagonist,
+          bodyPortraitUrl:
+            patch.protagonist.bodyPortraitUrl ?? current.bodyPortraitUrl,
+          bodyPortraitSignature:
+            patch.protagonist.bodyPortraitSignature ??
+            current.bodyPortraitSignature,
+          portraitsBySignature: {
+            ...(current.portraitsBySignature ?? {}),
+            ...(patch.protagonist.portraitsBySignature ?? {}),
+          },
+        };
+      }
+
+      let updatedSnapshot: GameState | undefined;
+      if (patch.equipped || patch.itemCatalog || patch.addInventory) {
+        const targetId = patch.nodeId ?? story.currentNodeId;
+        const node = story.nodes[targetId];
+        if (node) {
+          const invSet = new Set(node.stateSnapshot.inventory);
+          for (const item of patch.addInventory ?? []) {
+            if (item.trim()) invSet.add(item.trim());
+          }
+          if (patch.equipped) {
+            for (const val of Object.values(patch.equipped)) {
+              if (val && val.trim()) invSet.add(val.trim());
+            }
+          }
+          node.stateSnapshot = {
+            ...node.stateSnapshot,
+            inventory: Array.from(invSet),
+            ...(patch.equipped ? { equipped: patch.equipped } : {}),
+            ...(patch.itemCatalog
+              ? {
+                  itemCatalog: {
+                    ...(node.stateSnapshot.itemCatalog ?? {}),
+                    ...patch.itemCatalog,
+                  },
+                }
+              : {}),
+          };
+          updatedSnapshot = node.stateSnapshot;
+        }
+      }
+
+      story.updatedAt = new Date().toISOString();
+      await writeStoryAtomic(story);
+      return {
+        protagonist: story.protagonist,
+        stateSnapshot: updatedSnapshot,
+        updatedAt: story.updatedAt,
+      };
     });
   }
 

@@ -10,6 +10,7 @@ create table if not exists public.stories (
   current_node_id text not null,
   root_node_id text not null,
   model_config jsonb not null,
+  protagonist jsonb,
   characters jsonb not null default '{}'::jsonb,
   locations jsonb not null default '{}'::jsonb,
   visited_node_ids jsonb not null default '[]'::jsonb,

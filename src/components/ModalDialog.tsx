@@ -21,6 +21,7 @@ export function ModalDialog({
   children,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
   useEffect(() => {
@@ -29,6 +30,9 @@ export function ModalDialog({
 
     if (open && !dialog.open) {
       dialog.showModal();
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -110,7 +114,7 @@ export function ModalDialog({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="loom-scroll flex-1 overflow-y-auto px-5 py-4">
+        <div ref={scrollRef} className="loom-scroll flex-1 overflow-y-auto px-5 py-4">
           {children}
         </div>
       </div>

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { isRequestAuthorized } from "@/lib/auth";
 import { CreateStorySchema } from "@/lib/game/schema";
+import { computeLoadoutSignature } from "@/lib/game/protagonist";
 import type { Story } from "@/lib/game/types";
 import { generateOpening } from "@/lib/ai/story-generator";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
@@ -107,6 +108,41 @@ export async function POST(request: Request) {
       );
     }
 
+    const startEquipped = opening.rootNode.stateSnapshot.equipped ?? {};
+    const startCatalog = opening.rootNode.stateSnapshot.itemCatalog ?? {};
+    const startCondition = opening.rootNode.stateSnapshot.conditionNote;
+    const protagonistSig = computeLoadoutSignature(
+      opening.protagonist,
+      startEquipped,
+      startCondition
+    );
+    assetTasks.push(
+      generateAndStoreAsset({
+        store,
+        storyId,
+        storyTitle: title,
+        artStyle,
+        kind: "protagonist",
+        protagonist: opening.protagonist,
+        equipped: startEquipped,
+        itemCatalog: startCatalog,
+        conditionNote: startCondition,
+        modelConfig,
+        apiKeyOverride: imageKeyOverride,
+      })
+        .then((url) => {
+          opening.protagonist.bodyPortraitUrl = url;
+          opening.protagonist.bodyPortraitSignature = protagonistSig;
+          opening.protagonist.portraitsBySignature = {
+            ...(opening.protagonist.portraitsBySignature ?? {}),
+            [protagonistSig]: url,
+          };
+        })
+        .catch((err) => {
+          console.warn("Opening protagonist portrait skipped:", err);
+        })
+    );
+
     await Promise.all(assetTasks);
 
     const story: Story = {
@@ -120,6 +156,7 @@ export async function POST(request: Request) {
       currentNodeId: opening.rootNode.id,
       rootNodeId: opening.rootNode.id,
       modelConfig,
+      protagonist: opening.protagonist,
       characters: opening.characters,
       locations: opening.locations,
       nodes: {

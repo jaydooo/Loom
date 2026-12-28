@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { isRequestAuthorized } from "@/lib/auth";
 import { GenerateAssetSchema } from "@/lib/game/schema";
+import {
+  computeLoadoutSignature,
+  resolveCharacterLoadout,
+  resolveProtagonist,
+} from "@/lib/game/protagonist";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { getStoryStore } from "@/lib/storage";
@@ -31,7 +36,7 @@ export async function POST(
     );
   }
 
-  const { kind, targetId, expression = "neutral", force } = parsed.data;
+  const { kind, targetId, expression = "neutral", nodeId, force } = parsed.data;
   const store = getStoryStore();
   const story = await store.getStory(id);
   if (!story) {
@@ -74,6 +79,56 @@ export async function POST(
       }
       const message =
         err instanceof Error ? err.message : "Failed to generate location art.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  if (kind === "protagonist") {
+    const protagonist = resolveProtagonist(story);
+    const targetNode =
+      story.nodes[nodeId ?? story.currentNodeId] ??
+      story.nodes[story.rootNodeId];
+    if (!targetNode) {
+      return NextResponse.json({ error: "Node not found." }, { status: 404 });
+    }
+    const loadout = resolveCharacterLoadout(story, targetNode.stateSnapshot);
+    const signature = computeLoadoutSignature(
+      protagonist,
+      loadout.equipped,
+      loadout.conditionNote
+    );
+    const cachedUrl = protagonist.portraitsBySignature?.[signature];
+    if (cachedUrl && !force && modelConfig.imageProvider !== "mock") {
+      return NextResponse.json({ url: cachedUrl, signature, cached: true });
+    }
+    try {
+      const url = await generateAndStoreAsset({
+        store,
+        storyId: story.id,
+        storyTitle: story.title,
+        artStyle: story.artStyle,
+        kind: "protagonist",
+        protagonist,
+        equipped: loadout.equipped,
+        itemCatalog: loadout.itemCatalog,
+        conditionNote: loadout.conditionNote,
+        modelConfig,
+        apiKeyOverride: imageKeyOverride,
+      });
+      await store.updateAssetUrl(
+        story.id,
+        { kind: "protagonist", targetId: "protagonist", signature },
+        url
+      );
+      return NextResponse.json({ url, signature, cached: false });
+    } catch (err) {
+      if (err instanceof MissingApiKeyError) {
+        return NextResponse.json({ error: err.message }, { status: 400 });
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to generate protagonist portrait.";
       return NextResponse.json({ error: message }, { status: 500 });
     }
   }

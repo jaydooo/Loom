@@ -1,9 +1,14 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { buildDefaultProtagonist } from "../game/protagonist";
 import type {
   AssetTarget,
   CharacterProfile,
+  EquippedLoadout,
+  EquippableItemMeta,
+  GameState,
   LocationProfile,
   ModelConfig,
+  ProtagonistProfile,
   Story,
   StoryNode,
   StorySummary,
@@ -21,6 +26,7 @@ interface StoryRow {
   current_node_id: string;
   root_node_id: string;
   model_config: ModelConfig;
+  protagonist?: ProtagonistProfile | null;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   visited_node_ids: string[];
@@ -187,6 +193,7 @@ export class SupabaseStoryStore implements StoryStore {
       currentNodeId: row.current_node_id,
       rootNodeId: row.root_node_id,
       modelConfig: row.model_config,
+      protagonist: row.protagonist ?? undefined,
       characters: row.characters ?? {},
       locations: row.locations ?? {},
       nodes,
@@ -204,6 +211,7 @@ export class SupabaseStoryStore implements StoryStore {
       current_node_id: story.currentNodeId,
       root_node_id: story.rootNodeId,
       model_config: story.modelConfig,
+      protagonist: story.protagonist ?? null,
       characters: story.characters,
       locations: story.locations,
       visited_node_ids: story.visitedNodeIds,
@@ -382,12 +390,15 @@ export class SupabaseStoryStore implements StoryStore {
   ): Promise<boolean> {
     const { data: storyRow } = await this.client
       .from("stories")
-      .select("characters, locations")
+      .select("title, genre, protagonist, characters, locations")
       .eq("id", storyId)
       .maybeSingle();
     if (!storyRow) return false;
 
     const typed = storyRow as {
+      title: string;
+      genre: string;
+      protagonist?: ProtagonistProfile | null;
       characters: Record<string, CharacterProfile>;
       locations: Record<string, LocationProfile>;
     };
@@ -403,6 +414,29 @@ export class SupabaseStoryStore implements StoryStore {
       return true;
     }
 
+    if (target.kind === "protagonist") {
+      const base =
+        typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
+      const sig = target.signature ?? base.bodyPortraitSignature ?? "default";
+      const nextProtagonist: ProtagonistProfile = {
+        ...base,
+        bodyPortraitUrl: url,
+        bodyPortraitSignature: sig,
+        portraitsBySignature: {
+          ...(base.portraitsBySignature ?? {}),
+          [sig]: url,
+        },
+      };
+      await this.client
+        .from("stories")
+        .update({
+          protagonist: nextProtagonist,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", storyId);
+      return true;
+    }
+
     const char = typed.characters[target.targetId];
     if (!char || !target.expression) return false;
     char.portraits[target.expression] = url;
@@ -411,6 +445,111 @@ export class SupabaseStoryStore implements StoryStore {
       .update({ characters: typed.characters, updated_at: new Date().toISOString() })
       .eq("id", storyId);
     return true;
+  }
+
+  async updateCharacterState(
+    storyId: string,
+    patch: {
+      protagonist?: ProtagonistProfile;
+      nodeId?: string;
+      equipped?: EquippedLoadout;
+      itemCatalog?: Record<string, EquippableItemMeta>;
+      addInventory?: string[];
+    }
+  ): Promise<{
+    protagonist?: ProtagonistProfile;
+    stateSnapshot?: GameState;
+    updatedAt: string;
+  } | null> {
+    const { data: storyRow } = await this.client
+      .from("stories")
+      .select("title, genre, current_node_id, protagonist")
+      .eq("id", storyId)
+      .maybeSingle();
+    if (!storyRow) return null;
+
+    const typed = storyRow as {
+      title: string;
+      genre: string;
+      current_node_id: string;
+      protagonist?: ProtagonistProfile | null;
+    };
+
+    const updatedAt = new Date().toISOString();
+    let nextProtagonist: ProtagonistProfile | undefined;
+    if (patch.protagonist) {
+      const base =
+        typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
+      nextProtagonist = {
+        ...base,
+        ...patch.protagonist,
+        bodyPortraitUrl:
+          patch.protagonist.bodyPortraitUrl ?? base.bodyPortraitUrl,
+        bodyPortraitSignature:
+          patch.protagonist.bodyPortraitSignature ??
+          base.bodyPortraitSignature,
+        portraitsBySignature: {
+          ...(base.portraitsBySignature ?? {}),
+          ...(patch.protagonist.portraitsBySignature ?? {}),
+        },
+      };
+      await this.client
+        .from("stories")
+        .update({ protagonist: nextProtagonist, updated_at: updatedAt })
+        .eq("id", storyId);
+    } else {
+      await this.client
+        .from("stories")
+        .update({ updated_at: updatedAt })
+        .eq("id", storyId);
+    }
+
+    let updatedSnapshot: GameState | undefined;
+    if (patch.equipped || patch.itemCatalog || patch.addInventory) {
+      const targetId = patch.nodeId ?? typed.current_node_id;
+      const { data: nodeRow } = await this.client
+        .from("story_nodes")
+        .select("state_snapshot")
+        .eq("story_id", storyId)
+        .eq("id", targetId)
+        .maybeSingle();
+      if (nodeRow) {
+        const snapshot = (nodeRow as { state_snapshot: GameState }).state_snapshot;
+        const invSet = new Set(snapshot.inventory ?? []);
+        for (const item of patch.addInventory ?? []) {
+          if (item.trim()) invSet.add(item.trim());
+        }
+        if (patch.equipped) {
+          for (const val of Object.values(patch.equipped)) {
+            if (val && val.trim()) invSet.add(val.trim());
+          }
+        }
+        updatedSnapshot = {
+          ...snapshot,
+          inventory: Array.from(invSet),
+          ...(patch.equipped ? { equipped: patch.equipped } : {}),
+          ...(patch.itemCatalog
+            ? {
+                itemCatalog: {
+                  ...(snapshot.itemCatalog ?? {}),
+                  ...patch.itemCatalog,
+                },
+              }
+            : {}),
+        };
+        await this.client
+          .from("story_nodes")
+          .update({ state_snapshot: updatedSnapshot })
+          .eq("story_id", storyId)
+          .eq("id", targetId);
+      }
+    }
+
+    return {
+      protagonist: nextProtagonist ?? typed.protagonist ?? undefined,
+      stateSnapshot: updatedSnapshot,
+      updatedAt,
+    };
   }
 
   async deleteStory(id: string): Promise<boolean> {

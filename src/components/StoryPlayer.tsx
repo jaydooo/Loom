@@ -11,19 +11,22 @@ import { getLineageNodes } from "@/lib/game/state-engine";
 import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
 import type {
   CharacterProfile,
+  EquippedLoadout,
   Expression,
+  GameState,
   LocationProfile,
   ModelConfig,
+  ProtagonistProfile,
   ServerStatus,
   Story,
   StoryNode,
 } from "@/lib/game/types";
+import { CharacterSheetModal } from "./CharacterSheetModal";
 import {
   buildOrderedBeats,
   DialogueTranscript,
 } from "./DialogueTranscript";
 import { ModelSettingsModal } from "./ModelSettingsModal";
-import { StateDrawerModal } from "./StateDrawerModal";
 import { StoryTreeModal } from "./StoryTreeModal";
 
 interface StoryPlayerProps {
@@ -47,6 +50,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [stateOpen, setStateOpen] = useState(false);
+  const [repaintingProtagonist, setRepaintingProtagonist] = useState(false);
   const [generatingArt, setGeneratingArt] = useState<string | null>(null);
   const [pendingRollTransition, setPendingRollTransition] = useState<{
     nextNode: StoryNode;
@@ -57,6 +61,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
   const artRequestedRef = useRef<Set<string>>(new Set());
   const latestConfigRef = useRef<ModelConfig | null>(null);
+  const equipmentDirtyRef = useRef(false);
   const regenerateBranchesRef = useRef<
     ((configOverride?: ModelConfig) => void) | null
   >(null);
@@ -366,6 +371,121 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     [story]
   );
 
+  const handleUpdateCharacter = useCallback(
+    async (patch: {
+      protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
+      equipped?: Partial<EquippedLoadout>;
+    }) => {
+      if (!story || !currentNode) return;
+      setSyncState("syncing");
+      const res = await fetch(`/api/stories/${story.id}/character`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nodeId: currentNode.id,
+          ...patch,
+        }),
+      });
+      if (!res.ok) {
+        setSyncState("error");
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || "Could not save character sheet.");
+      }
+      const data = (await res.json()) as {
+        protagonist: ProtagonistProfile;
+        stateSnapshot: GameState;
+        updatedAt: string;
+      };
+      setStory((prev) => {
+        if (!prev) return prev;
+        const target = prev.nodes[currentNode.id];
+        return {
+          ...prev,
+          protagonist: data.protagonist,
+          updatedAt: data.updatedAt,
+          nodes: target
+            ? {
+                ...prev.nodes,
+                [currentNode.id]: {
+                  ...target,
+                  stateSnapshot: data.stateSnapshot,
+                },
+              }
+            : prev.nodes,
+        };
+      });
+      if (patch.equipped) {
+        equipmentDirtyRef.current = true;
+      }
+      setSyncState("synced");
+    },
+    [story, currentNode]
+  );
+
+  const handleRepaintProtagonist = useCallback(async () => {
+    if (!story || !currentNode) return;
+    setRepaintingProtagonist(true);
+    try {
+      const res = await fetch(`/api/stories/${story.id}/generate-asset`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...buildProviderKeyHeaders(undefined, story.modelConfig.imageProvider),
+        },
+        body: JSON.stringify({
+          kind: "protagonist",
+          targetId: "protagonist",
+          nodeId: currentNode.id,
+          modelConfig: story.modelConfig,
+          force: true,
+        }),
+      });
+      if (!res.ok) return;
+      const payload = (await res.json()) as {
+        url?: string;
+        signature?: string;
+      };
+      if (!payload.url) return;
+      setStory((prev) => {
+        if (!prev) return prev;
+        const base = prev.protagonist ?? {
+          name: "Investigator",
+          archetype: "Investigator",
+          appearance: "",
+          visualPrompt: "",
+        };
+        const sig = payload.signature ?? base.bodyPortraitSignature ?? "default";
+        return {
+          ...prev,
+          protagonist: {
+            ...base,
+            bodyPortraitUrl: payload.url,
+            bodyPortraitSignature: sig,
+            portraitsBySignature: {
+              ...(base.portraitsBySignature ?? {}),
+              [sig]: payload.url!,
+            },
+          },
+        };
+      });
+    } finally {
+      setRepaintingProtagonist(false);
+    }
+  }, [story, currentNode]);
+
+  const handleCloseCharacterSheet = useCallback(() => {
+    setStateOpen(false);
+    if (
+      equipmentDirtyRef.current &&
+      (latestConfigRef.current?.enableSkillChecks ?? true)
+    ) {
+      equipmentDirtyRef.current = false;
+      regenerateBranchesRef.current?.();
+    } else {
+      equipmentDirtyRef.current = false;
+    }
+  }, []);
+
   const {
     branchMap,
     pendingChoiceId,
@@ -475,7 +595,6 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         Object.values(activeSpeaker.portraits)[0])
       : undefined;
 
-  const { inventory } = currentNode.stateSnapshot;
   const stats = normalizeStats(currentNode.stateSnapshot.stats);
   const statBars = [
     { key: "insight" as const, value: stats.insight },
@@ -543,7 +662,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               onClick={() => setStateOpen(true)}
               className="min-h-[42px] px-2.5 transition-colors hover:bg-[#1e1b18]"
             >
-              Items({inventory.length})
+              Sheet
             </button>
             <span className="h-4 w-px bg-[#2e2a25]" aria-hidden="true" />
             <button
@@ -566,10 +685,15 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
 
         {/* Desktop bottom-left matte attribute ledger & utility controls */}
         <div className="hidden items-end justify-between gap-4 md:flex">
-          <div className="flex flex-nowrap items-center gap-3 whitespace-nowrap border border-[#2e2a25] bg-[#121110]/90 px-3 py-2 backdrop-blur-[2px]">
+          <div className="flex flex-wrap items-center gap-3 border border-[#2e2a25] bg-[#121110]/90 px-3 py-2 backdrop-blur-[2px] lg:flex-nowrap lg:whitespace-nowrap">
             {config.enableSkillChecks ? (
               <>
-                <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStateOpen(true)}
+                  aria-label="Open character sheet"
+                  className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-85"
+                >
                   {statBars.map((s) => {
                     const meta = ATTRIBUTE_META[s.key];
                     return (
@@ -591,7 +715,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                       </div>
                     );
                   })}
-                </div>
+                </button>
                 <div className="h-5 w-px bg-[#2e2a25]" />
               </>
             ) : null}
@@ -605,7 +729,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                 onClick={() => setStateOpen(true)}
                 className="transition-colors hover:text-[#f5f0e5]"
               >
-                Items ({inventory.length})
+                Character
               </button>
               <button
                 type="button"
@@ -743,11 +867,14 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         onJumpToNode={commitAdvance}
       />
 
-      <StateDrawerModal
+      <CharacterSheetModal
         open={stateOpen}
-        onClose={() => setStateOpen(false)}
+        onClose={handleCloseCharacterSheet}
         story={story}
         currentNode={currentNode}
+        onUpdateCharacter={handleUpdateCharacter}
+        onRepaintProtagonist={handleRepaintProtagonist}
+        repainting={repaintingProtagonist}
       />
     </div>
   );

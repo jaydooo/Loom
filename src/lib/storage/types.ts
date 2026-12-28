@@ -1,8 +1,12 @@
 import type {
   AssetTarget,
   CharacterProfile,
+  EquippedLoadout,
+  EquippableItemMeta,
+  GameState,
   LocationProfile,
   ModelConfig,
+  ProtagonistProfile,
   Story,
   StoryNode,
   StorySummary,
@@ -33,6 +37,20 @@ export interface StoryStore {
     target: AssetTarget,
     url: string
   ): Promise<boolean>;
+  updateCharacterState(
+    storyId: string,
+    patch: {
+      protagonist?: ProtagonistProfile;
+      nodeId?: string;
+      equipped?: EquippedLoadout;
+      itemCatalog?: Record<string, EquippableItemMeta>;
+      addInventory?: string[];
+    }
+  ): Promise<{
+    protagonist?: ProtagonistProfile;
+    stateSnapshot?: GameState;
+    updatedAt: string;
+  } | null>;
   deleteStory(id: string): Promise<boolean>;
   saveAsset(
     storyId: string,

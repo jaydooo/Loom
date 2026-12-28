@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
+import {
+  DEFAULT_ITEM_CATALOG,
+  buildDefaultLoadoutForPreset,
+  buildDefaultProtagonist,
+} from "../game/protagonist";
 import { applyStatePatch, createInitialGameState } from "../game/state-engine";
 import type { OpeningPromptInput } from "../game/state-engine";
 import type {
@@ -9,6 +14,7 @@ import type {
   Expression,
   InnerVoiceLine,
   LocationProfile,
+  ProtagonistProfile,
   SceneMood,
   StatePatch,
   Story,
@@ -45,6 +51,7 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface MockOpeningResult {
+  protagonist: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   rootNode: StoryNode;
@@ -142,13 +149,25 @@ export function buildMockOpening(
           moodColor: "#d9a952",
         };
 
+  const protagonist = buildDefaultProtagonist(input.title, input.genre);
+  const presetLoadout = buildDefaultLoadoutForPreset(input.title);
+  const starterItems = Array.from(
+    new Set([
+      ...Object.keys(presetLoadout.itemCatalog),
+      ...(isCinder
+        ? ["Wax-Sealed Decree", "Brass Keyhole Pick"]
+        : isOrbital
+          ? ["Diagnostic Slate", "Override Fob"]
+          : ["Cracked Brass Receiver", "Tide Schedule"]),
+    ])
+  );
+
   const openingPatch: StatePatch = {
-    addInventory: isCinder
-      ? ["Wax-Sealed Decree", "Brass Keyhole Pick"]
-      : isOrbital
-        ? ["Diagnostic Slate", "Override Fob"]
-        : ["Cracked Brass Receiver", "Tide Schedule"],
+    addInventory: starterItems,
     setFlags: { prologue_opened: true, lead_active: true },
+    equipChanges: presetLoadout.equipped,
+    itemDetails: Object.values(presetLoadout.itemCatalog),
+    conditionNote: presetLoadout.conditionNote,
   };
 
   const stateSnapshot = applyStatePatch(
@@ -298,6 +317,7 @@ export function buildMockOpening(
   };
 
   return {
+    protagonist,
     characters: {
       [charA.id]: charA,
       [charB.id]: charB,
@@ -444,12 +464,24 @@ export async function buildMockContinuation(
     "Stamped Frequency Card",
     "Waterlogged Cipher Key",
     "Harbor Master Token",
+    "Oilskin Harbor Cap",
   ];
   const foundItem = itemsPool[seed % itemsPool.length];
   const grantsItem = isCriticalSuccess || (!isFailedCheck && seed % 2 === 0);
 
   const statePatch: StatePatch = {
     addInventory: grantsItem ? [foundItem] : [],
+    itemDetails:
+      grantsItem && DEFAULT_ITEM_CATALOG[foundItem]
+        ? [DEFAULT_ITEM_CATALOG[foundItem]]
+        : undefined,
+    conditionNote: isCriticalFailure
+      ? "Shaken, bruised knuckles, salt wind stinging."
+      : isCriticalSuccess
+        ? "Clear-headed, pulse electric, eyes sharp."
+        : isFailedCheck
+          ? "Jaw tight, coat damp, running out of clean angles."
+          : undefined,
     setFlags: {
       [`turn_${nextTurn}_path`]: choice.tone,
       ...(isFailedCheck ? { complication_active: true } : {}),

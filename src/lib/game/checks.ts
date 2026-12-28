@@ -1,3 +1,4 @@
+import { resolveCharacterLoadout } from "./protagonist";
 import type {
   CheckDifficultyLabel,
   CheckModifier,
@@ -78,14 +79,35 @@ export function computeCheckModifiers(
 ): CheckModifier[] {
   const mods: CheckModifier[] = [];
   const state = node.stateSnapshot;
+  const loadout = resolveCharacterLoadout(story, state);
   const keywords = STAT_ITEM_KEYWORDS[check.stat] ?? [];
 
   let itemBonusCount = 0;
+  const usedItems = new Set<string>();
+
+  // First award explicit bonuses from actively worn or held gear.
+  for (const [slotKey, itemName] of Object.entries(loadout.equipped)) {
+    if (itemBonusCount >= 2) break;
+    if (!itemName || usedItems.has(itemName)) continue;
+    const meta = loadout.itemCatalog[itemName];
+    const bonus = meta?.statBonuses?.[check.stat] ?? 0;
+    if (bonus > 0) {
+      const tag =
+        slotKey === "leftHand" || slotKey === "rightHand" ? "held" : "worn";
+      mods.push({ label: `${itemName} (${tag})`, delta: bonus });
+      usedItems.add(itemName);
+      itemBonusCount += 1;
+    }
+  }
+
+  // Fall back to loose carried inventory keyword checks for any remaining bonus slot.
   for (const item of state.inventory) {
     if (itemBonusCount >= 2) break;
+    if (usedItems.has(item)) continue;
     const lower = item.toLowerCase();
     if (keywords.some((kw) => lower.includes(kw))) {
       mods.push({ label: item, delta: 1 });
+      usedItems.add(item);
       itemBonusCount += 1;
     }
   }

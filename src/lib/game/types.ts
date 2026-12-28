@@ -41,6 +41,41 @@ export type InnerVoiceDifficulty =
 
 export type InnerVoiceOutcome = "Success" | "Failure";
 
+export type EquipmentSlot =
+  | "head"
+  | "outerwear"
+  | "outfit"
+  | "accessory"
+  | "leftHand"
+  | "rightHand";
+
+export interface EquippableItemMeta {
+  name: string;
+  slot: EquipmentSlot;
+  description: string;
+  visualDetail: string;
+  statBonuses?: Partial<Record<InnerVoiceStat, number>>;
+}
+
+export interface EquippedLoadout {
+  head?: string | null;
+  outerwear?: string | null;
+  outfit?: string | null;
+  accessory?: string | null;
+  leftHand?: string | null;
+  rightHand?: string | null;
+}
+
+export interface ProtagonistProfile {
+  name: string;
+  archetype: string;
+  appearance: string;
+  visualPrompt: string;
+  bodyPortraitUrl?: string;
+  bodyPortraitSignature?: string;
+  portraitsBySignature?: Record<string, string>;
+}
+
 export interface InnerVoiceLine {
   stat: InnerVoiceStat;
   difficulty: InnerVoiceDifficulty;
@@ -163,6 +198,9 @@ export interface StatePatch {
   setFlags?: Record<string, PrimitiveFlagValue>;
   relationshipDeltas?: RelationshipDelta[];
   statDeltas?: StatDeltas;
+  equipChanges?: Partial<EquippedLoadout>;
+  itemDetails?: EquippableItemMeta[];
+  conditionNote?: string;
 }
 
 export interface RelationshipState {
@@ -184,6 +222,9 @@ export interface GameState {
   arcNotes: string[];
   failedWhiteChecks?: Record<string, FailedWhiteCheckRecord>;
   spentRedChecks?: Record<string, boolean>;
+  equipped?: EquippedLoadout;
+  itemCatalog?: Record<string, EquippableItemMeta>;
+  conditionNote?: string;
 }
 
 export interface StoryNode {
@@ -218,6 +259,7 @@ export interface Story {
   currentNodeId: string;
   rootNodeId: string;
   modelConfig: ModelConfig;
+  protagonist?: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   nodes: Record<string, StoryNode>;
@@ -241,9 +283,10 @@ export interface StorySummary {
 }
 
 export interface AssetTarget {
-  kind: "location" | "portrait";
+  kind: "location" | "portrait" | "protagonist";
   targetId: string;
   expression?: Expression;
+  signature?: string;
 }
 
 export interface ServerStatus {
