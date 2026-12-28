@@ -18,6 +18,10 @@ export async function GET() {
       anthropic: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
       openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
       openrouter: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+      custom: Boolean(
+        process.env.CUSTOM_OPENAI_API_KEY?.trim() ||
+          process.env.REFUSELESS_API_KEY?.trim()
+      ),
       fal: Boolean(process.env.FAL_KEY?.trim() || process.env.FAL_API_KEY?.trim()),
     },
   });

@@ -19,7 +19,8 @@ export type TextProviderId =
   | "google"
   | "anthropic"
   | "openai"
-  | "openrouter";
+  | "openrouter"
+  | "custom";
 
 export type ImageProviderId = "mock" | "google" | "openai" | "fal";
 
@@ -128,6 +129,7 @@ export type PrimitiveFlagValue = boolean | string | number;
 export interface ModelConfig {
   textProvider: TextProviderId;
   textModel: string;
+  customBaseUrl?: string;
   imageProvider: ImageProviderId;
   imageModel: string;
   presentationMode: PresentationMode;
@@ -298,6 +300,7 @@ export interface ServerStatus {
     anthropic: boolean;
     openai: boolean;
     openrouter: boolean;
+    custom: boolean;
     fal: boolean;
   };
 }
@@ -307,5 +310,6 @@ export interface ApiKeyBag {
   anthropic?: string;
   openai?: string;
   openrouter?: string;
+  custom?: string;
   fal?: string;
 }

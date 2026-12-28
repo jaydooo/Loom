@@ -24,6 +24,7 @@ export const TextProviderIdSchema = z.enum([
   "anthropic",
   "openai",
   "openrouter",
+  "custom",
 ]);
 
 export const ImageProviderIdSchema = z.enum(["mock", "google", "openai", "fal"]);
@@ -68,6 +69,7 @@ export const EquipmentSlotSchema = z.enum([
 export const ModelConfigSchema = z.object({
   textProvider: TextProviderIdSchema,
   textModel: z.string().min(1).max(160),
+  customBaseUrl: z.string().max(400).optional(),
   imageProvider: ImageProviderIdSchema,
   imageModel: z.string().min(1).max(160),
   presentationMode: PresentationModeSchema,

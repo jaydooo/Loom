@@ -128,6 +128,30 @@ export const TEXT_PROVIDERS: TextProviderMeta[] = [
         label: "GPT-6 Luna (via OpenRouter)",
         note: "High-volume fast tier",
       },
+      {
+        id: "deepseek/deepseek-v4.1-flash-1214",
+        label: "DeepSeek V4.1 Flash 1214 (via OpenRouter)",
+        note: "552B MoE · 1M context · ultra-low cache cost",
+      },
+    ],
+  },
+  {
+    id: "custom",
+    label: "Custom (OpenAI-Compatible)",
+    envVar: "CUSTOM_OPENAI_API_KEY",
+    description:
+      "Any OpenAI-compatible Chat Completions endpoint (Refuseless, DeepSeek, Ollama, LM Studio, vLLM).",
+    models: [
+      {
+        id: "deepseek-v4.1-flash-abliterated",
+        label: "DeepSeek V4.1 Flash (Refuseless)",
+        note: "Confirm exact model ID in your provider dashboard",
+      },
+      {
+        id: "deepseek-flash",
+        label: "DeepSeek Flash (Direct)",
+        note: "https://api.deepseek.com/v1",
+      },
     ],
   },
 ];

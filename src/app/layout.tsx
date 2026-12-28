@@ -1,6 +1,26 @@
 import type { Metadata, Viewport } from "next";
+import { IBM_Plex_Mono, Libre_Baskerville, Oswald } from "next/font/google";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import "./globals.css";
+
+const oswald = Oswald({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-oswald",
+});
+
+const libreBaskerville = Libre_Baskerville({
+  subsets: ["latin"],
+  weight: ["400", "700"],
+  style: ["normal", "italic"],
+  variable: "--font-baskerville",
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-plex-mono",
+});
 
 export const metadata: Metadata = {
   title: "Loom — Self-Generating CYOA",
@@ -14,7 +34,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0b0c10",
+  themeColor: "#0d0c0b",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -27,11 +47,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html
+      lang="en"
+      className={`${oswald.variable} ${libreBaskerville.variable} ${ibmPlexMono.variable}`}
+    >
       <head>
         <meta name="color-scheme" content="dark" />
       </head>
-      <body className="antialiased selection:bg-amber-400/30 selection:text-amber-100">
+      <body className="antialiased selection:bg-[#d9a952]/30 selection:text-[#f5f0e5]">
         {children}
         <ServiceWorkerRegister />
       </body>

@@ -40,6 +40,88 @@ interface CharacterSheetModalProps {
 
 type SheetTab = "paperdoll" | "pack";
 
+const FACULTY_HEX: Record<InnerVoiceStat, string> = {
+  insight: "#5cb6d4",
+  psyche: "#a578d6",
+  resolve: "#d05147",
+  clout: "#d9a952",
+};
+
+function SlotIcon({ slot }: { slot: EquipmentSlot }) {
+  const cls = "h-3.5 w-3.5 shrink-0 opacity-80";
+  switch (slot) {
+    case "head":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" className={cls} aria-hidden="true">
+          <path d="M2.5 10.5c0-3 2.5-5.5 5.5-5.5s5.5 2.5 5.5 5.5" />
+          <path d="M1.5 10.5h13" />
+        </svg>
+      );
+    case "outerwear":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" className={cls} aria-hidden="true">
+          <path d="M5 2.5 2.5 5l1 2.5L5 7v6.5h6V7l1.5.5 1-2.5L11 2.5 8 5 5 2.5Z" />
+        </svg>
+      );
+    case "outfit":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" className={cls} aria-hidden="true">
+          <path d="M5 2h6l2 3-2 1.5V14H5V6.5L3 5l2-3Z" />
+          <path d="M8 5v9" />
+        </svg>
+      );
+    case "accessory":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" className={cls} aria-hidden="true">
+          <circle cx="8" cy="6.5" r="3" />
+          <path d="M6.2 9.2 5 14l3-1.6L11 14 9.8 9.2" />
+        </svg>
+      );
+    case "leftHand":
+    case "rightHand":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" className={cls} aria-hidden="true">
+          <path d="M5 8V4.5a1 1 0 0 1 2 0V7m0-3.5a1 1 0 0 1 2 0V7m0-2.5a1 1 0 0 1 2 0V9c0 2.8-1.8 4.5-4 4.5S3 12 3 9.5V7a1 1 0 0 1 2 0" />
+        </svg>
+      );
+  }
+}
+
+function SegmentedPips({
+  stat,
+  base,
+  bonus,
+  tall = false,
+}: {
+  stat: InnerVoiceStat;
+  base: number;
+  bonus: number;
+  tall?: boolean;
+}) {
+  const meta = ATTRIBUTE_META[stat];
+  const effective = Math.min(10, base + bonus);
+  const clampedBase = Math.max(0, Math.min(10, base));
+  return (
+    <div className="flex items-center gap-[3px]" aria-hidden="true">
+      {Array.from({ length: 10 }, (_, i) => {
+        const idx = i + 1;
+        const cls =
+          idx <= clampedBase
+            ? meta.bar
+            : idx <= effective
+              ? "bg-[#e8b85a]"
+              : "bg-[#25211d]";
+        return (
+          <span
+            key={idx}
+            className={`${tall ? "h-[7px]" : "h-[6px]"} flex-1 border border-[#0d0c0b]/45 ${cls}`}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 function formatBonusBadges(
   bonuses?: Partial<Record<InnerVoiceStat, number>>
 ): Array<{ stat: InnerVoiceStat; label: string; delta: number }> {
@@ -146,7 +228,6 @@ export function CharacterSheetModal({
       (protagonist.bodyPortraitSignature !== currentSignature &&
         !protagonist.portraitsBySignature?.[currentSignature]));
 
-  // Auto-paint once on first open when using a live image provider without a saved body portrait.
   useEffect(() => {
     if (!open || isMockImages || protagonist.bodyPortraitUrl || repainting) {
       return;
@@ -248,7 +329,10 @@ export function CharacterSheetModal({
     }
   };
 
-  const renderSlotButton = (meta: EquipmentSlotMeta) => {
+  const renderCalloutSlot = (
+    meta: EquipmentSlotMeta,
+    alignLeader: "right" | "left" | "none" = "none"
+  ) => {
     const itemName = equipped[meta.slot];
     const itemMeta = itemName
       ? (itemCatalog[itemName] ?? inferItemMeta(itemName))
@@ -257,101 +341,130 @@ export function CharacterSheetModal({
     const bonuses = enableSkillChecks
       ? formatBonusBadges(itemMeta?.statBonuses)
       : [];
+    const stripeColor = bonuses[0]
+      ? FACULTY_HEX[bonuses[0].stat]
+      : itemName
+        ? "#7b6d5c"
+        : "#342e27";
 
     return (
-      <button
+      <div
         key={meta.slot}
-        type="button"
-        onClick={() => setSelectedSlot(meta.slot)}
-        aria-pressed={isSelected}
-        className={`flex min-h-[54px] w-full flex-col justify-between border px-3 py-2 text-left transition-colors ${
-          isSelected
-            ? "border-[#c95d43] bg-[#211715]"
-            : "border-[#2a2622] bg-[#161412] hover:border-[#6e685f]"
+        className={`flex items-center gap-3 ${
+          alignLeader === "left" ? "flex-row-reverse" : ""
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-sans text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#8c8579]">
-            {meta.label}
-          </span>
-          {bonuses.length > 0 ? (
-            <span
-              className={`font-sans text-[9.5px] font-bold tracking-[0.06em] ${ATTRIBUTE_META[bonuses[0].stat].text}`}
-            >
-              +{bonuses[0].delta} {bonuses[0].label.slice(0, 3)}
-            </span>
-          ) : null}
-        </div>
-        <div
-          className={`mt-1 line-clamp-2 font-serif text-[13.5px] leading-snug ${
-            itemName ? "text-[#efe8d8]" : "italic text-[#6f685f]"
+        <button
+          type="button"
+          onClick={() => setSelectedSlot(meta.slot)}
+          aria-pressed={isSelected}
+          style={{ borderLeftColor: isSelected ? "#d9a952" : stripeColor }}
+          className={`group flex min-h-[52px] w-full flex-col justify-center border-l-[3px] px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none ${
+            isSelected
+              ? "bg-gradient-to-r from-[#282016]/85 via-[#1c1712]/55 to-transparent"
+              : "hover:bg-gradient-to-r hover:from-[#1f1b16]/70 hover:to-transparent"
           }`}
         >
-          {itemName ?? meta.emptyText}
-        </div>
-      </button>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-display text-[0.72rem] font-semibold uppercase tracking-[0.16em] text-[#9f9687]">
+              <SlotIcon slot={meta.slot} />
+              <span>{meta.label}</span>
+            </span>
+            {bonuses.length > 0 ? (
+              <span
+                className={`font-mono text-[0.68rem] font-semibold ${ATTRIBUTE_META[bonuses[0].stat].text}`}
+              >
+                +{bonuses[0].delta} {bonuses[0].label.slice(0, 3)}
+              </span>
+            ) : null}
+          </div>
+          <div
+            className={`mt-1 line-clamp-2 font-serif text-[0.9rem] leading-snug transition-colors ${
+              itemName
+                ? isSelected
+                  ? "text-[#faf4e8]"
+                  : "text-[#e9e1d2] group-hover:text-[#faf4e8]"
+                : "italic text-[#756c61]"
+            }`}
+          >
+            {itemName ?? meta.emptyText}
+          </div>
+        </button>
+
+        {alignLeader !== "none" ? (
+          <span
+            aria-hidden="true"
+            className={`hidden h-px w-8 shrink-0 lg:block ${
+              isSelected ? "bg-[#d9a952]/75" : "bg-[#383129]"
+            }`}
+          />
+        ) : null}
+      </div>
     );
   };
 
   const wornSlots = EQUIPMENT_SLOTS.filter((s) => s.group === "worn");
   const heldSlots = EQUIPMENT_SLOTS.filter((s) => s.group === "held");
 
+  const headerTabs = (
+    <div
+      role="tablist"
+      aria-label="Character sheet sections"
+      className="flex items-center gap-1 whitespace-nowrap"
+    >
+      <button
+        ref={(el) => {
+          tabRefs.current.paperdoll = el;
+        }}
+        id={paperdollTabId}
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "paperdoll"}
+        tabIndex={activeTab === "paperdoll" ? 0 : -1}
+        onClick={() => setActiveTab("paperdoll")}
+        onKeyDown={(e) => handleTabKeyDown(e, "paperdoll")}
+        className="relative flex-none px-3 py-2 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8f8679] transition-colors hover:text-[#ebe4d6] aria-selected:text-[#faf4e8] after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-[#d9a952] after:opacity-0 aria-selected:after:opacity-100 sm:text-[0.8rem]"
+      >
+        Equipped
+      </button>
+      <button
+        ref={(el) => {
+          tabRefs.current.pack = el;
+        }}
+        id={packTabId}
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "pack"}
+        tabIndex={activeTab === "pack" ? 0 : -1}
+        onClick={() => setActiveTab("pack")}
+        onKeyDown={(e) => handleTabKeyDown(e, "pack")}
+        className="relative flex-none px-3 py-2 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8f8679] transition-colors hover:text-[#ebe4d6] aria-selected:text-[#faf4e8] after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-[#d9a952] after:opacity-0 aria-selected:after:opacity-100 sm:text-[0.8rem]"
+      >
+        Pack &amp; Cast ({allOwnedItems.length})
+      </button>
+    </div>
+  );
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title={protagonist.name}
-      subtitle={`${protagonist.archetype} · Turn ${currentNode.stateSnapshot.turn} — ${currentNode.sceneTitle}`}
-      maxWidthClass="max-w-4xl"
+      subtitle={`${protagonist.archetype} · Turn ${String(currentNode.stateSnapshot.turn).padStart(2, "0")} — ${currentNode.sceneTitle}`}
+      maxWidthClass="max-w-6xl"
+      headerRight={headerTabs}
+      backdropImageUrl={story.locations[currentNode.locationId]?.imageUrl}
     >
-      <div className="space-y-4">
-        {/* Accessible single-row tab strip */}
-        <div
-          role="tablist"
-          aria-label="Character sheet sections"
-          className="flex items-center gap-1 overflow-x-auto border-b border-[#2a2622]"
-        >
-          <button
-            ref={(el) => {
-              tabRefs.current.paperdoll = el;
-            }}
-            id={paperdollTabId}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "paperdoll"}
-            tabIndex={activeTab === "paperdoll" ? 0 : -1}
-            onClick={() => setActiveTab("paperdoll")}
-            onKeyDown={(e) => handleTabKeyDown(e, "paperdoll")}
-            className="relative flex-none px-2.5 py-2.5 font-sans text-[10px] font-bold uppercase tracking-[0.09em] text-[#8c8579] transition-colors hover:text-[#ebe4d6] aria-selected:text-[#f5f0e5] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-[#c95d43] after:opacity-0 aria-selected:after:opacity-100 sm:px-3.5 sm:text-[10.5px] sm:tracking-[0.16em]"
-          >
-            Character &amp; Gear
-          </button>
-          <button
-            ref={(el) => {
-              tabRefs.current.pack = el;
-            }}
-            id={packTabId}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "pack"}
-            tabIndex={activeTab === "pack" ? 0 : -1}
-            onClick={() => setActiveTab("pack")}
-            onKeyDown={(e) => handleTabKeyDown(e, "pack")}
-            className="relative flex-none px-2.5 py-2.5 font-sans text-[10px] font-bold uppercase tracking-[0.09em] text-[#8c8579] transition-colors hover:text-[#ebe4d6] aria-selected:text-[#f5f0e5] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-[#c95d43] after:opacity-0 aria-selected:after:opacity-100 sm:px-3.5 sm:text-[10.5px] sm:tracking-[0.16em]"
-          >
-            Pack &amp; Dossiers ({allOwnedItems.length})
-          </button>
-        </div>
-
+      <div className="space-y-6">
         {actionError ? (
-          <div className="border border-[#d05147]/60 bg-[#231413] px-3 py-2 font-serif text-xs text-[#f0bdb8]">
+          <div className="border-l-2 border-[#d05147] pl-3 font-serif text-xs text-[#f0bdb8]">
             {actionError}
           </div>
         ) : null}
 
-        {/* Both panels share a single grid cell so hidden="until-found" adds zero layout gap; pointer-events-none + z-index prevents inactive panel from intercepting clicks */}
+        {/* Shared grid cell keeps inactive panel from shifting layout; pointer-events-none + z-index prevents click occlusion */}
         <div className="grid items-start">
-          {/* TAB 1: PAPER-DOLL CHARACTER & GEAR */}
+          {/* TAB 1: FULL-BLEED CHIAROSCURO PAPER-DOLL STUDIO */}
           <div
             ref={(el) => {
               panelRefs.current.paperdoll = el;
@@ -365,38 +478,40 @@ export function CharacterSheetModal({
                 : "z-0 pointer-events-none"
             }`}
           >
-            <div className="space-y-4 pt-1">
-              {/* Mobile layout (<768px): portrait first, then 2-column slot grid */}
-              <div className="space-y-4 md:hidden">
-                <div className="mx-auto max-w-[228px] space-y-2.5">
-                  <div className="loom-oil-frame relative aspect-[3/4] w-full overflow-hidden bg-[#121110]">
-                    {activePortraitUrl ? (
-                      <img
-                        src={activePortraitUrl}
-                        alt={protagonist.name}
-                        className="h-full w-full object-cover object-top"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center font-serif text-sm italic text-[#8c8579]">
-                        Painting silhouette...
-                      </div>
-                    )}
-                    {repainting ? (
-                      <div className="absolute inset-0 flex items-center justify-center bg-[#0f0e0d]/70">
-                        <Loader2 className="h-5 w-5 animate-spin text-[#d9a952]" />
-                      </div>
-                    ) : null}
+            <div className="space-y-8">
+              {/* Mobile (<768px) */}
+              <div className="space-y-6 md:hidden">
+                <div className="mx-auto max-w-[230px] space-y-3">
+                  <div className="loom-frame-canvas aspect-[3/4] w-full bg-[#121110]">
+                    <div className="relative h-full w-full overflow-hidden">
+                      {activePortraitUrl ? (
+                        <img
+                          src={activePortraitUrl}
+                          alt={protagonist.name}
+                          className="h-full w-full object-cover object-top"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center font-serif text-sm italic text-[#8c8579]">
+                          Painting silhouette...
+                        </div>
+                      )}
+                      {repainting ? (
+                        <div className="absolute inset-0 flex items-center justify-center bg-[#0f0e0d]/70">
+                          <Loader2 className="h-5 w-5 animate-spin text-[#d9a952]" />
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-                  <p className="text-center font-serif text-xs italic leading-snug text-[#a99e90]">
+                  <p className="text-center font-serif text-xs italic leading-snug text-[#b5aa98]">
                     {conditionNote}
                   </p>
-                  <div className="flex flex-wrap justify-center gap-2">
+                  <div className="flex flex-wrap justify-center gap-4">
                     <button
                       type="button"
                       onClick={() => setEditingLook((v) => !v)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#342f29] bg-[#171513] px-3 font-sans text-[10px] font-bold uppercase tracking-[0.14em] text-[#dcd5c7] hover:border-[#6e685f]"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#e6dfd1] hover:text-[#d9a952]"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil className="h-3 w-3 text-[#d9a952]" />
                       {editingLook ? "Close Edit" : "Edit Look"}
                     </button>
                     {!isMockImages ? (
@@ -404,77 +519,80 @@ export function CharacterSheetModal({
                         type="button"
                         disabled={repainting}
                         onClick={() => void onRepaintProtagonist()}
-                        className={`inline-flex min-h-[38px] items-center gap-1.5 border px-3 font-sans text-[10px] font-bold uppercase tracking-[0.14em] disabled:opacity-60 ${
-                          needsRepaint
-                            ? "border-[#d9a952] bg-[#2a2216] text-[#f3dba3]"
-                            : "border-[#342f29] bg-[#171513] text-[#dcd5c7]"
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.14em] disabled:opacity-60 ${
+                          needsRepaint ? "text-[#f3dba3]" : "text-[#b5aa98]"
                         }`}
                       >
-                        <Paintbrush className="h-3 w-3" />
+                        <Paintbrush className="h-3 w-3 text-[#d9a952]" />
                         {repainting
                           ? "Painting..."
                           : needsRepaint
-                            ? "Repaint for New Gear"
+                            ? "Repaint Look"
                             : "Repaint"}
                       </button>
                     ) : null}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  {EQUIPMENT_SLOTS.map(renderSlotButton)}
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[#2c2620] pt-4">
+                  {EQUIPMENT_SLOTS.map((m) => renderCalloutSlot(m, "none"))}
                 </div>
               </div>
 
-              {/* Tablet & Desktop layout (>=768px): 2-col at md, iconic 3-col paper doll at lg */}
-              <div className="hidden gap-4 md:grid md:grid-cols-[240px_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_242px_minmax(0,1fr)] lg:items-start">
-                {/* Left column (lg): Worn attire slots */}
-                <div className="hidden space-y-2.5 lg:block">
-                  <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.2em] text-[#8c8579]">
+              {/* Tablet & Desktop (>=768px): open chiaroscuro studio */}
+              <div className="hidden gap-8 md:grid md:grid-cols-[268px_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_300px_minmax(0,1fr)] lg:items-center lg:gap-4">
+                {/* Left column (lg): Worn attire callouts with hairline leaders */}
+                <div className="hidden space-y-5 lg:block">
+                  <div className="pl-3.5 font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679]">
                     Worn Attire
                   </div>
-                  {wornSlots.map(renderSlotButton)}
+                  <div className="space-y-2">
+                    {wornSlots.map((m) => renderCalloutSlot(m, "right"))}
+                  </div>
                 </div>
 
-                {/* Center column (lg) / Left column (md): Full-body oil portrait */}
-                <div className="space-y-2">
-                  <div className="loom-oil-frame relative mx-auto aspect-[3/4] w-full max-w-[242px] overflow-hidden bg-[#121110]">
-                    {activePortraitUrl ? (
-                      <img
-                        src={activePortraitUrl}
-                        alt={protagonist.name}
-                        className="h-full w-full object-cover object-top transition-opacity duration-300"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center font-serif text-sm italic text-[#8c8579]">
-                        <Loader2 className="h-4 w-4 animate-spin text-[#d9a952]" />
-                        Painting silhouette...
-                      </div>
-                    )}
-                    {repainting ? (
-                      <div className="absolute inset-0 flex items-center justify-center bg-[#0f0e0d]/70">
-                        <span className="inline-flex items-center gap-1.5 font-sans text-[10px] font-bold uppercase tracking-[0.16em] text-[#f3dba3]">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Repainting
-                        </span>
-                      </div>
-                    ) : null}
+                {/* Center spotlighted full-body oil portrait */}
+                <div
+                  className="relative flex flex-col items-center space-y-3 py-2"
+                  style={{
+                    background:
+                      "radial-gradient(ellipse at 50% 42%, rgba(217, 169, 82, 0.085) 0%, transparent 66%)",
+                  }}
+                >
+                  <div className="loom-frame-canvas w-full max-w-[295px] aspect-[3/4] bg-[#121110]">
+                    <div className="relative h-full w-full overflow-hidden">
+                      {activePortraitUrl ? (
+                        <img
+                          src={activePortraitUrl}
+                          alt={protagonist.name}
+                          className="h-full w-full object-cover object-top transition-opacity duration-300"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center font-serif text-sm italic text-[#8c8579]">
+                          <Loader2 className="h-4 w-4 animate-spin text-[#d9a952]" />
+                          Painting silhouette...
+                        </div>
+                      )}
+                      {repainting ? (
+                        <div className="absolute inset-0 flex items-center justify-center bg-[#0f0e0d]/70">
+                          <span className="inline-flex items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#f3dba3]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Repainting
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="border-t border-[#2a2622] pt-2 text-center">
-                    <p className="font-serif text-xs italic leading-snug text-[#a99e90]">
-                      {conditionNote}
-                    </p>
-                    <p className="mt-1 line-clamp-2 font-serif text-[11.5px] leading-snug text-[#7d766b]">
-                      {protagonist.appearance}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap justify-center gap-2">
+                  <p className="max-w-[290px] text-center font-serif text-xs italic leading-relaxed text-[#bdb4a3]">
+                    {conditionNote}
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => setEditingLook((v) => !v)}
-                      className="inline-flex items-center gap-1.5 border border-[#342f29] bg-[#171513] px-2.5 py-1.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#dcd5c7] transition-colors hover:border-[#6e685f]"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.15em] text-[#dfd6c5] transition-colors hover:text-[#d9a952]"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil className="h-3 w-3 text-[#d9a952]" />
                       {editingLook ? "Close Edit" : "Edit Look"}
                     </button>
                     {!isMockImages ? (
@@ -482,127 +600,130 @@ export function CharacterSheetModal({
                         type="button"
                         disabled={repainting}
                         onClick={() => void onRepaintProtagonist()}
-                        className={`inline-flex items-center gap-1.5 border px-2.5 py-1.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60 ${
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.15em] transition-colors disabled:opacity-60 ${
                           needsRepaint
-                            ? "border-[#d9a952] bg-[#2a2216] text-[#f3dba3] hover:bg-[#3a2f1e]"
-                            : "border-[#342f29] bg-[#171513] text-[#dcd5c7] hover:border-[#6e685f]"
+                            ? "text-[#f3dba3] underline underline-offset-4"
+                            : "text-[#a99e90] hover:text-[#faf4e8]"
                         }`}
                       >
-                        <Paintbrush className="h-3 w-3" />
+                        <Paintbrush className="h-3 w-3 text-[#d9a952]" />
                         {repainting
                           ? "Painting..."
                           : needsRepaint
-                            ? "Repaint for New Gear"
+                            ? "Repaint Look"
                             : "Repaint"}
                       </button>
-                    ) : (
-                      <span className="inline-flex items-center px-1.5 font-sans text-[9px] uppercase tracking-[0.12em] text-[#756e64]">
-                        Demo oil canvas
-                      </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
-                {/* Right column: Held items + Core Faculties (lg) OR all 6 slots (md) */}
-                <div className="space-y-4">
-                  {/* Tablet-only stacked worn slots */}
+                {/* Right column: Held items + Core Faculties */}
+                <div className="space-y-7">
                   <div className="space-y-2 lg:hidden">
-                    <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.2em] text-[#8c8579]">
+                    <div className="font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679]">
                       Worn Attire
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      {wornSlots.map(renderSlotButton)}
+                      {wornSlots.map((m) => renderCalloutSlot(m, "none"))}
                     </div>
                   </div>
 
-                  <div className="space-y-2.5">
-                    <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.2em] text-[#8c8579]">
+                  <div className="space-y-3">
+                    <div className="pl-3.5 font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679] lg:text-left">
                       Held in Hands
                     </div>
-                    {heldSlots.map(renderSlotButton)}
+                    <div className="space-y-2">
+                      {heldSlots.map((m) => renderCalloutSlot(m, "left"))}
+                    </div>
                   </div>
 
-                  <div className="border border-[#2a2622] bg-[#141311] p-3">
-                    <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.18em] text-[#8c8579]">
+                  <div className="space-y-3 border-t border-[#2c2620] pt-5 lg:pl-11">
+                    <div className="font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679]">
                       {enableSkillChecks ? "Core Faculties" : "Bearing"}
                     </div>
                     {enableSkillChecks ? (
-                      <div className="mt-2.5 space-y-2">
+                      <div className="space-y-3">
                         {(["insight", "psyche", "resolve", "clout"] as const).map(
                           (stat) => {
                             const meta = ATTRIBUTE_META[stat];
                             const base = baseStats[stat];
                             const gear = gearBonuses[stat];
-                            const effective = Math.min(10, base + gear);
                             return (
-                              <div key={stat} className="space-y-1">
-                                <div className="flex items-baseline justify-between font-sans text-[10px] font-bold uppercase tracking-[0.12em]">
-                                  <span className={meta.text}>{meta.label}</span>
-                                  <span className="tabular-nums text-[#ebe4d6]">
+                              <div key={stat} className="space-y-1.5">
+                                <div className="flex items-baseline justify-between">
+                                  <span
+                                    className={`font-display text-xs font-semibold uppercase tracking-[0.14em] ${meta.text}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                  <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
                                     {base}
                                     {gear > 0 ? (
-                                      <span className="ml-1 text-[#d9a952]">
+                                      <span className="ml-1 text-[#e8b85a]">
                                         +{gear}
                                       </span>
                                     ) : null}
                                   </span>
                                 </div>
-                                <div className="h-[3px] w-full bg-[#2a2622]">
-                                  <div
-                                    className={`h-full ${meta.bar}`}
-                                    style={{ width: `${effective * 10}%` }}
-                                  />
-                                </div>
+                                <SegmentedPips
+                                  stat={stat}
+                                  base={base}
+                                  bonus={gear}
+                                />
                               </div>
                             );
                           }
                         )}
                       </div>
                     ) : (
-                      <p className="mt-2 font-serif text-xs italic leading-relaxed text-[#9c9486]">
+                      <p className="font-serif text-xs italic leading-relaxed text-[#a99e90]">
                         Narrative-Only Mode. Your appearance, attire, and held
-                        items shape how the chronicle responds to you.
+                        items shape how the story responds to you.
                       </p>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Inline Edit Look form */}
+              {/* Inline bare Edit Look strip */}
               {editingLook ? (
                 <form
                   onSubmit={(e) => void handleSaveLook(e)}
-                  className="space-y-3 border border-[#3a332b] bg-[#161412] p-3.5"
+                  className="space-y-4 border-t border-b border-[#3a332b] py-5"
                 >
-                  <div className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#d9a952]">
-                    Edit Character Appearance
+                  <div className="font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#d9a952]">
+                    Edit Appearance
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block space-y-1 text-xs">
-                      <span className="text-[#8c8579]">Name</span>
+                  <div className="grid gap-6 sm:grid-cols-2">
+                    <label className="block space-y-1">
+                      <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#9c9486]">
+                        Name
+                      </span>
                       <input
                         type="text"
                         required
                         maxLength={80}
                         value={draftName}
                         onChange={(e) => setDraftName(e.target.value)}
-                        className="w-full border border-[#342f29] bg-[#0f0e0d] px-3 py-1.5 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
+                        className="loom-ink-input w-full py-1.5 font-display text-lg uppercase tracking-[0.06em]"
                       />
                     </label>
-                    <label className="block space-y-1 text-xs">
-                      <span className="text-[#8c8579]">Archetype / Role</span>
+                    <label className="block space-y-1">
+                      <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#9c9486]">
+                        Role / Archetype
+                      </span>
                       <input
                         type="text"
                         required
                         maxLength={100}
                         value={draftArchetype}
                         onChange={(e) => setDraftArchetype(e.target.value)}
-                        className="w-full border border-[#342f29] bg-[#0f0e0d] px-3 py-1.5 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
+                        className="loom-ink-input w-full py-1.5 font-serif text-sm italic"
                       />
                     </label>
                   </div>
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-[#8c8579]">
+                  <label className="block space-y-1">
+                    <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#9c9486]">
                       Physical Appearance (guides narration &amp; live repainting)
                     </span>
                     <textarea
@@ -612,10 +733,10 @@ export function CharacterSheetModal({
                       maxLength={400}
                       value={draftAppearance}
                       onChange={(e) => setDraftAppearance(e.target.value)}
-                      className="w-full border border-[#342f29] bg-[#0f0e0d] px-3 py-1.5 font-serif text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
+                      className="loom-ink-input w-full resize-none py-1.5 font-serif text-sm leading-relaxed"
                     />
                   </label>
-                  <div className="flex justify-end gap-2">
+                  <div className="flex justify-end gap-5 pt-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -624,14 +745,14 @@ export function CharacterSheetModal({
                         setDraftAppearance(protagonist.appearance);
                         setEditingLook(false);
                       }}
-                      className="border border-[#342f29] px-3 py-1.5 font-sans text-[10px] font-bold uppercase tracking-[0.14em] text-[#9c9486] hover:text-[#f2ece0]"
+                      className="min-h-[40px] font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#9c9486] hover:text-[#faf4e8]"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={saving}
-                      className="bg-[#8e3226] px-4 py-1.5 font-sans text-[10px] font-bold uppercase tracking-[0.16em] text-[#f5f0e5] hover:bg-[#a83b2d] disabled:opacity-60"
+                      className="loom-cut-corner-sm min-h-[40px] bg-[#8e3226] px-5 font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#faf4e8] hover:bg-[#a63a2c] disabled:opacity-60"
                     >
                       {saving ? "Saving..." : "Save Look"}
                     </button>
@@ -639,22 +760,23 @@ export function CharacterSheetModal({
                 </form>
               ) : null}
 
-              {/* Selected Slot Inspector & Quick Swap Panel */}
+              {/* Unboxed Bottom Inspected Strip */}
               <section
                 aria-label={`${selectedSlotMeta.label} details`}
-                className="space-y-3 border border-[#2a2622] bg-[#161412] p-3.5"
+                className="space-y-3 border-t border-[#2e2822] pt-5"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.18em] text-[#d9a952]">
-                      {selectedSlotMeta.label} Slot
+                    <div className="inline-flex items-center gap-1.5 font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#d9a952]">
+                      <SlotIcon slot={selectedSlotMeta.slot} />
+                      <span>Inspected · {selectedSlotMeta.label}</span>
                     </div>
-                    <h2 className="mt-0.5 font-serif text-lg font-semibold text-[#efe8d8]">
+                    <h2 className="mt-1 font-display text-2xl font-semibold uppercase tracking-[0.05em] text-[#f5efe2]">
                       {selectedItemName ?? selectedSlotMeta.emptyText}
                     </h2>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-5">
                     {(selectedSlot === "leftHand" ||
                       selectedSlot === "rightHand") &&
                     (equipped.leftHand || equipped.rightHand) ? (
@@ -667,9 +789,9 @@ export function CharacterSheetModal({
                             rightHand: equipped.leftHand ?? null,
                           })
                         }
-                        className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#342f29] bg-[#100f0e] px-2.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#dcd5c7] hover:border-[#6e685f] disabled:opacity-60"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#d9d0bf] hover:text-[#d9a952] disabled:opacity-60"
                       >
-                        <ArrowLeftRight className="h-3 w-3" />
+                        <ArrowLeftRight className="h-3.5 w-3.5 text-[#d9a952]" />
                         Swap Hands
                       </button>
                     ) : null}
@@ -681,7 +803,7 @@ export function CharacterSheetModal({
                         onClick={() =>
                           void runEquipUpdate({ [selectedSlot]: null })
                         }
-                        className="min-h-[36px] border border-[#6e3d35] bg-[#211514] px-3 font-sans text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#f0bdb8] hover:border-[#c95d43] disabled:opacity-60"
+                        className="min-h-[40px] font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#eb8f82] transition-colors hover:text-[#ffd6d0] disabled:opacity-60"
                       >
                         Unequip / Stow
                       </button>
@@ -690,27 +812,29 @@ export function CharacterSheetModal({
                 </div>
 
                 {selectedItemMeta ? (
-                  <div className="space-y-1.5">
-                    <p className="font-serif text-[14px] leading-relaxed text-[#d4cdbe]">
-                      {selectedItemMeta.description}
-                    </p>
-                    <p className="font-sans text-[10px] tracking-[0.04em] text-[#8c8579]">
-                      <span className="uppercase tracking-[0.12em]">
-                        Visible on portrait:
-                      </span>{" "}
-                      {selectedItemMeta.visualDetail}
-                    </p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between sm:gap-8">
+                    <div className="max-w-2xl space-y-1.5">
+                      <p className="loom-prose font-serif text-[0.92rem] leading-relaxed text-[#d9d1c2]">
+                        {selectedItemMeta.description}
+                      </p>
+                      <p className="font-mono text-[0.68rem] text-[#968d7f]">
+                        <span className="uppercase tracking-[0.12em] text-[#b8ae9c]">
+                          Portrait detail:
+                        </span>{" "}
+                        {selectedItemMeta.visualDetail}
+                      </p>
+                    </div>
                     {enableSkillChecks &&
                     formatBonusBadges(selectedItemMeta.statBonuses).length >
                       0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
+                      <div className="flex shrink-0 flex-wrap gap-2">
                         {formatBonusBadges(selectedItemMeta.statBonuses).map(
                           (b) => (
                             <span
                               key={b.stat}
-                              className={`border border-[#342f29] bg-[#100f0e] px-2 py-0.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.12em] ${ATTRIBUTE_META[b.stat].text}`}
+                              className={`loom-stamp inline-block border border-[#4f463a] px-2.5 py-0.5 text-[0.7rem] font-semibold ${ATTRIBUTE_META[b.stat].text}`}
                             >
-                              +{b.delta} {b.label} on checks
+                              +{b.delta} {b.label}
                             </span>
                           )
                         )}
@@ -725,46 +849,44 @@ export function CharacterSheetModal({
                 )}
 
                 {compatibleItems.length > 0 ? (
-                  <div className="space-y-1.5 border-t border-[#2a2622] pt-2.5">
-                    <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#8c8579]">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2">
+                    <span className="font-mono text-[0.66rem] uppercase tracking-[0.16em] text-[#8c8579]">
                       {selectedSlotMeta.group === "worn"
-                        ? "Wear from Pack"
-                        : `Hold in ${selectedSlotMeta.label}`}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {compatibleItems.map((name) => {
-                        const already = equippedSlotByItem.get(name);
-                        return (
-                          <button
-                            key={name}
-                            type="button"
-                            disabled={saving}
-                            onClick={() =>
-                              void runEquipUpdate({ [selectedSlot]: name })
-                            }
-                            className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#342f29] bg-[#100f0e] px-3 py-1 font-serif text-sm text-[#e6d5b2] transition-colors hover:border-[#d9a952] disabled:opacity-60"
-                          >
-                            <span>
-                              {selectedSlotMeta.group === "worn"
-                                ? `Wear ${name}`
-                                : `Hold ${name}`}
+                        ? "Wear from Pack:"
+                        : `Hold in ${selectedSlotMeta.label}:`}
+                    </span>
+                    {compatibleItems.map((name) => {
+                      const already = equippedSlotByItem.get(name);
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            void runEquipUpdate({ [selectedSlot]: name })
+                          }
+                          className="inline-flex min-h-[40px] items-center gap-1.5 font-serif text-sm text-[#e8d5ae] underline decoration-[#d9a952]/40 underline-offset-4 transition-colors hover:text-[#faf4e8] hover:decoration-[#d9a952] disabled:opacity-60"
+                        >
+                          <span>
+                            {selectedSlotMeta.group === "worn"
+                              ? `Wear ${name}`
+                              : `Hold ${name}`}
+                          </span>
+                          {already ? (
+                            <span className="font-mono text-[0.64rem] uppercase text-[#9c9486]">
+                              ({already.shortLabel})
                             </span>
-                            {already ? (
-                              <span className="font-sans text-[9px] uppercase tracking-[0.1em] text-[#8c8579]">
-                                ({already.shortLabel})
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
               </section>
             </div>
           </div>
 
-          {/* TAB 2: PACK, STATS & DOSSIERS */}
+          {/* TAB 2: EDITORIAL 2-COLUMN PACK & CAST LEDGER */}
           <div
             ref={(el) => {
               panelRefs.current.pack = el;
@@ -778,9 +900,9 @@ export function CharacterSheetModal({
                 : "z-0 pointer-events-none"
             }`}
           >
-            <div className="space-y-6 pt-1">
+            <div className="space-y-8">
               {enableSkillChecks ? (
-                <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <section className="grid grid-cols-2 gap-x-8 gap-y-4 border-b border-[#2e2822] pb-6 sm:grid-cols-4">
                   {(["insight", "psyche", "resolve", "clout"] as const).map(
                     (stat) => {
                       const meta = ATTRIBUTE_META[stat];
@@ -788,225 +910,226 @@ export function CharacterSheetModal({
                       const gear = gearBonuses[stat];
                       const total = Math.min(10, base + gear);
                       return (
-                        <div
-                          key={stat}
-                          className="border border-[#2a2622] bg-[#171513] p-3"
-                        >
-                          <div className="flex flex-col gap-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.14em] sm:flex-row sm:items-center sm:justify-between">
-                            <span className={meta.text}>{meta.label}</span>
-                            <span className="tabular-nums text-[#ebe4d6]">
+                        <div key={stat} className="space-y-1.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`font-display text-xs font-semibold uppercase tracking-[0.14em] ${meta.text}`}
+                            >
+                              {meta.label}
+                            </span>
+                            <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
                               {total}/10
                             </span>
                           </div>
-                          <div className="mt-1 font-mono text-[10px] text-[#8c8579]">
-                            Base {base}
-                            {gear > 0 ? ` + Gear ${gear}` : ""}
-                          </div>
-                          <div className="mt-2 h-1.5 bg-[#2a2622]">
-                            <div
-                              className={`h-full ${meta.bar}`}
-                              style={{ width: `${total * 10}%` }}
-                            />
-                          </div>
+                          <SegmentedPips
+                            stat={stat}
+                            base={base}
+                            bonus={gear}
+                            tall
+                          />
                         </div>
                       );
                     }
                   )}
                 </section>
-              ) : (
-                <section className="border border-[#2a2622] bg-[#171513] px-3.5 py-2.5 font-serif text-sm italic text-[#9c9486]">
-                  Narrative-Only Mode — dice checks disabled. Toggle anytime in
-                  Settings.
-                </section>
-              )}
+              ) : null}
 
-              <section className="space-y-2.5">
-                <h2 className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#8c8579]">
-                  Pack &amp; Equipped Gear ({allOwnedItems.length})
-                </h2>
-                {allOwnedItems.length > 0 ? (
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    {allOwnedItems.map((itemName) => {
-                      const meta = itemCatalog[itemName] ?? inferItemMeta(itemName);
-                      const equippedMeta = equippedSlotByItem.get(itemName);
-                      const isHandItem =
-                        meta.slot === "leftHand" || meta.slot === "rightHand";
-                      const bonuses = enableSkillChecks
-                        ? formatBonusBadges(meta.statBonuses)
-                        : [];
+              <div className="grid gap-12 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+                {/* Left: Unboxed Hairline Inventory Ledger */}
+                <section className="space-y-3">
+                  <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
+                    Inventory ({allOwnedItems.length})
+                  </h2>
+                  {allOwnedItems.length > 0 ? (
+                    <ul className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
+                      {allOwnedItems.map((itemName) => {
+                        const meta =
+                          itemCatalog[itemName] ?? inferItemMeta(itemName);
+                        const equippedMeta = equippedSlotByItem.get(itemName);
+                        const isHandItem =
+                          meta.slot === "leftHand" || meta.slot === "rightHand";
+                        const bonuses = enableSkillChecks
+                          ? formatBonusBadges(meta.statBonuses)
+                          : [];
 
-                      return (
-                        <div
-                          key={itemName}
-                          className="flex flex-col justify-between gap-2 border border-[#2a2622] bg-[#171513] p-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="font-serif text-[15px] font-semibold text-[#efe8d8]">
-                                {itemName}
-                              </span>
-                              <span
-                                className={`border px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase tracking-[0.12em] ${
-                                  equippedMeta
-                                    ? "border-[#d9a952]/50 bg-[#261f14] text-[#f3dba3]"
-                                    : "border-[#2e2a25] bg-[#100f0e] text-[#8c8579]"
-                                }`}
-                              >
-                                {equippedMeta
-                                  ? `${equippedMeta.group === "held" ? "HELD" : "WORN"}: ${equippedMeta.shortLabel}`
-                                  : "IN PACK"}
-                              </span>
-                            </div>
-                            <p className="font-serif text-[12.5px] leading-snug text-[#a99e90]">
-                              {meta.description}
-                            </p>
-                            {bonuses.length > 0 ? (
-                              <div className="flex flex-wrap gap-1 pt-0.5">
+                        return (
+                          <li
+                            key={itemName}
+                            className="flex flex-col gap-2 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-5"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-baseline gap-2.5">
+                                <span className="font-display text-base font-medium uppercase tracking-[0.06em] text-[#f2ebdc]">
+                                  {itemName}
+                                </span>
+                                <span
+                                  className={`font-mono text-[0.64rem] uppercase tracking-[0.12em] ${
+                                    equippedMeta
+                                      ? "text-[#e8be6c]"
+                                      : "text-[#7d7468]"
+                                  }`}
+                                >
+                                  {equippedMeta
+                                    ? `${equippedMeta.group === "held" ? "Held" : "Worn"} · ${equippedMeta.shortLabel}`
+                                    : "In Pack"}
+                                </span>
                                 {bonuses.map((b) => (
                                   <span
                                     key={b.stat}
-                                    className={`font-sans text-[9.5px] font-bold uppercase tracking-[0.1em] ${ATTRIBUTE_META[b.stat].text}`}
+                                    className={`font-mono text-[0.64rem] font-semibold uppercase ${ATTRIBUTE_META[b.stat].text}`}
                                   >
-                                    +{b.delta} {b.label}
+                                    +{b.delta} {b.label.slice(0, 3)}
                                   </span>
                                 ))}
                               </div>
-                            ) : null}
-                          </div>
+                              <p className="loom-prose font-serif text-xs leading-relaxed text-[#a99e90]">
+                                {meta.description}
+                              </p>
+                            </div>
 
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {equippedMeta ? (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() =>
-                                  void runEquipUpdate({
-                                    [equippedMeta.slot]: null,
-                                  })
-                                }
-                                className="min-h-[32px] border border-[#6e3d35] px-2.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#f0bdb8] hover:border-[#c95d43]"
-                              >
-                                Stow
-                              </button>
-                            ) : isHandItem ? (
-                              <>
+                            <div className="flex shrink-0 items-center gap-4 self-start">
+                              {equippedMeta ? (
                                 <button
                                   type="button"
                                   disabled={saving}
                                   onClick={() =>
-                                    void runEquipUpdate({ rightHand: itemName })
+                                    void runEquipUpdate({
+                                      [equippedMeta.slot]: null,
+                                    })
                                   }
-                                  className="min-h-[32px] border border-[#342f29] bg-[#100f0e] px-2.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#e6d5b2] hover:border-[#d9a952]"
+                                  className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#eb8f82] hover:text-[#ffd6d0]"
                                 >
-                                  Hold Right
+                                  Stow
                                 </button>
+                              ) : isHandItem ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                      void runEquipUpdate({
+                                        rightHand: itemName,
+                                      })
+                                    }
+                                    className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"
+                                  >
+                                    Right
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                      void runEquipUpdate({
+                                        leftHand: itemName,
+                                      })
+                                    }
+                                    className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"
+                                  >
+                                    Left
+                                  </button>
+                                </>
+                              ) : (
                                 <button
                                   type="button"
                                   disabled={saving}
                                   onClick={() =>
-                                    void runEquipUpdate({ leftHand: itemName })
+                                    void runEquipUpdate({
+                                      [meta.slot]: itemName,
+                                    })
                                   }
-                                  className="min-h-[32px] border border-[#342f29] bg-[#100f0e] px-2.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#e6d5b2] hover:border-[#d9a952]"
+                                  className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"
                                 >
-                                  Hold Left
+                                  Wear
                                 </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() =>
-                                  void runEquipUpdate({ [meta.slot]: itemName })
-                                }
-                                className="min-h-[32px] border border-[#342f29] bg-[#100f0e] px-2.5 font-sans text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#e6d5b2] hover:border-[#d9a952]"
-                              >
-                                Wear ({meta.slot})
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="font-serif text-sm italic text-[#8c8579]">
-                    Nothing carried yet.
-                  </p>
-                )}
-              </section>
-
-              <section className="space-y-2.5">
-                <h2 className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#8c8579]">
-                  Known Faces ({characters.length})
-                </h2>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {characters.map((char) => {
-                    const rel = currentNode.stateSnapshot.relationships[
-                      char.id
-                    ] ?? {
-                      score: 0,
-                      note: "Unproven",
-                    };
-                    const thumb =
-                      char.portraits.neutral ?? Object.values(char.portraits)[0];
-
-                    return (
-                      <div
-                        key={char.id}
-                        className="flex gap-3 border border-[#2a2622] bg-[#171513] p-2.5"
-                      >
-                        <div className="loom-oil-frame h-20 w-[60px] shrink-0 overflow-hidden bg-[#121110]">
-                          {thumb ? (
-                            <img
-                              src={thumb}
-                              alt={char.name}
-                              loading="lazy"
-                              className="h-full w-full object-cover object-top"
-                            />
-                          ) : null}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span
-                              className="truncate font-sans text-[11px] font-extrabold uppercase tracking-[0.08em]"
-                              style={{ color: char.accentColor }}
-                            >
-                              {char.name}
-                            </span>
-                            <span className="font-mono text-[11px] text-[#d9a952]">
-                              {rel.score > 0 ? `+${rel.score}` : rel.score}
-                            </span>
-                          </div>
-                          <p className="font-sans text-[10px] uppercase tracking-[0.08em] text-[#8c8579]">
-                            {char.role}
-                          </p>
-                          <p className="mt-1 line-clamp-2 font-serif text-[13px] leading-snug text-[#d4cdbe]">
-                            {rel.note || char.bio}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {flags.length > 0 ? (
-                <section className="space-y-2">
-                  <h2 className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#8c8579]">
-                    Case Flags
-                  </h2>
-                  <div className="flex flex-wrap gap-1.5">
-                    {flags.map(([key, value]) => (
-                      <span
-                        key={key}
-                        className="border border-[#2a2622] bg-[#100f0e] px-2 py-0.5 font-mono text-[10.5px] text-[#9c9486]"
-                      >
-                        {key}={String(value)}
-                      </span>
-                    ))}
-                  </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="font-serif text-sm italic text-[#8c8579]">
+                      Nothing carried yet.
+                    </p>
+                  )}
                 </section>
-              ) : null}
+
+                {/* Right: Open Cast Gallery & Story Flags */}
+                <div className="space-y-8">
+                  <section className="space-y-3">
+                    <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
+                      Known Faces ({characters.length})
+                    </h2>
+                    <div className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
+                      {characters.map((char) => {
+                        const rel = currentNode.stateSnapshot.relationships[
+                          char.id
+                        ] ?? {
+                          score: 0,
+                          note: "Unproven",
+                        };
+                        const thumb =
+                          char.portraits.neutral ??
+                          Object.values(char.portraits)[0];
+
+                        return (
+                          <div key={char.id} className="flex gap-4 py-4">
+                            <div className="loom-frame-canvas h-20 w-[60px] shrink-0 bg-[#121110]">
+                              <div className="h-full w-full overflow-hidden">
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt={char.name}
+                                    loading="lazy"
+                                    className="h-full w-full object-cover object-top"
+                                  />
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span
+                                  className="truncate font-display text-base font-semibold uppercase tracking-[0.07em]"
+                                  style={{ color: char.accentColor }}
+                                >
+                                  {char.name}
+                                </span>
+                                <span className="font-mono text-xs font-semibold text-[#d9a952]">
+                                  {rel.score > 0 ? `+${rel.score}` : rel.score}
+                                </span>
+                              </div>
+                              <p className="font-serif text-xs italic text-[#9c9486]">
+                                {char.role}
+                              </p>
+                              <p className="mt-1 line-clamp-2 font-serif text-[0.82rem] leading-snug text-[#d4cdbe]">
+                                {rel.note || char.bio}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {flags.length > 0 ? (
+                    <section className="space-y-2.5">
+                      <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
+                        Story Flags
+                      </h2>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1.5 font-mono text-[0.68rem] text-[#8c8579]">
+                        {flags.map(([key, value]) => (
+                          <span key={key}>
+                            {key}
+                            <span className="text-[#c8bfb0]">
+                              ={String(value)}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </section>
+                  ) : null}
+                </div>
+              </div>
             </div>
           </div>
         </div>

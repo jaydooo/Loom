@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import { generateText, Output } from "ai";
+import { generateText, Output, type LanguageModel } from "ai";
+import { z } from "zod";
 import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import {
   buildDefaultProtagonist,
@@ -37,7 +38,112 @@ import type {
   StoryNode,
 } from "../game/types";
 import { buildMockContinuation, buildMockOpening } from "./mock-story";
-import { resolveTextModel } from "./providers";
+import { MissingApiKeyError, resolveTextModel } from "./providers";
+
+export function extractJsonObject(raw: string): unknown {
+  let text = raw.trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    text = fenced[1].trim();
+  }
+
+  const start = text.indexOf("{");
+  if (start === -1) {
+    throw new Error("Model response did not contain a JSON object.");
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+
+  if (end === -1) {
+    throw new Error("Model response contained an unclosed JSON object.");
+  }
+
+  return JSON.parse(text.slice(start, end + 1)) as unknown;
+}
+
+function isNonRetryableModelError(err: unknown, abortSignal?: AbortSignal): boolean {
+  if (abortSignal?.aborted) return true;
+  if (err instanceof MissingApiKeyError) return true;
+  if (!(err instanceof Error)) return false;
+  if (err.name === "AbortError") return true;
+  const statusCode =
+    (err as { statusCode?: number; status?: number }).statusCode ??
+    (err as { statusCode?: number; status?: number }).status;
+  if (statusCode === 401 || statusCode === 403) return true;
+  return /\b(401|403|unauthorized|forbidden|invalid api key|incorrect api key|authentication)\b/i.test(
+    err.message
+  );
+}
+
+async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
+  model,
+  system,
+  prompt,
+  schema,
+  abortSignal,
+}: {
+  model: LanguageModel;
+  system: string;
+  prompt: string;
+  schema: T;
+  abortSignal?: AbortSignal;
+}): Promise<z.infer<T>> {
+  try {
+    const result = await generateText({
+      model,
+      system,
+      prompt,
+      output: Output.object({
+        schema,
+      }),
+      abortSignal,
+    });
+    return schema.parse(result.output);
+  } catch (primaryErr) {
+    if (isNonRetryableModelError(primaryErr, abortSignal)) {
+      throw primaryErr;
+    }
+
+    const jsonSchema = JSON.stringify(z.toJSONSchema(schema));
+    const fallbackResult = await generateText({
+      model,
+      system: `${system}\n\nIMPORTANT: Return ONLY a single valid JSON object matching the requested JSON Schema. Do not wrap in commentary or markdown.`,
+      prompt: `${prompt}\n\nRespond ONLY with a single raw JSON object conforming strictly to this JSON Schema:\n${jsonSchema}`,
+      abortSignal,
+    });
+
+    const parsedJson = extractJsonObject(fallbackResult.text);
+    return schema.parse(parsedJson);
+  }
+}
 
 function normalizeFlagValue(raw: string): PrimitiveFlagValue {
   if (raw === "true") return true;
@@ -179,22 +285,19 @@ export async function generateOpening(
   const model = resolveTextModel(
     modelConfig.textProvider,
     modelConfig.textModel,
-    apiKeyOverride
+    apiKeyOverride,
+    modelConfig.customBaseUrl
   );
 
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
 
-  const result = await generateText({
+  const data = await generateStructuredWithFallback({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildOpeningPrompt(input, enableSkillChecks),
-    output: Output.object({
-      schema: OpeningBeatSchema,
-    }),
+    schema: OpeningBeatSchema,
     abortSignal,
   });
-
-  const data = result.output;
   const characters: Record<string, CharacterProfile> = {};
   for (const c of data.characters) {
     characters[c.id] = {
@@ -339,10 +442,11 @@ export async function generateBeat(
   const model = resolveTextModel(
     modelConfig.textProvider,
     modelConfig.textModel,
-    apiKeyOverride
+    apiKeyOverride,
+    modelConfig.customBaseUrl
   );
 
-  const result = await generateText({
+  const data = await generateStructuredWithFallback({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildContinuationPrompt(
@@ -352,13 +456,9 @@ export async function generateBeat(
       checkResult,
       enableSkillChecks
     ),
-    output: Output.object({
-      schema: NextBeatSchema,
-    }),
+    schema: NextBeatSchema,
     abortSignal,
   });
-
-  const data = result.output;
 
   const newCharacters: Record<string, CharacterProfile> = {};
   for (const c of data.newCharacters ?? []) {

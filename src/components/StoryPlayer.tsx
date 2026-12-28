@@ -7,6 +7,12 @@ import { buildProviderKeyHeaders } from "@/lib/client-keys";
 import { useLookaheadEngine } from "@/hooks/useLookaheadEngine";
 import { normalizeStats } from "@/lib/game/checks";
 import { DEFAULT_MODEL_CONFIG } from "@/lib/game/model-catalog";
+import {
+  getGearStatBonuses,
+  pickDemoProtagonistPortrait,
+  resolveCharacterLoadout,
+  resolveProtagonist,
+} from "@/lib/game/protagonist";
 import { getLineageNodes } from "@/lib/game/state-engine";
 import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
 import type {
@@ -112,6 +118,27 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const lineageNodes = useMemo(
     () => (story && currentNode ? getLineageNodes(story, currentNode.id) : []),
     [story, currentNode]
+  );
+
+  const protagonist = useMemo(
+    () => (story ? resolveProtagonist(story) : null),
+    [story]
+  );
+
+  const loadout = useMemo(
+    () =>
+      story && currentNode
+        ? resolveCharacterLoadout(story, currentNode.stateSnapshot)
+        : null,
+    [story, currentNode]
+  );
+
+  const gearBonuses = useMemo(
+    () =>
+      loadout
+        ? getGearStatBonuses(loadout.equipped, loadout.itemCatalog)
+        : { insight: 0, psyche: 0, resolve: 0, clout: 0 },
+    [loadout]
   );
 
   const beats = useMemo(
@@ -555,7 +582,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   if (loading) {
     return (
       <main className="flex min-h-[100dvh] items-center justify-center bg-[#0d0c0b] text-[#9c9486]">
-        <div className="flex items-center gap-2.5 font-sans text-xs uppercase tracking-[0.2em]">
+        <div className="flex items-center gap-2.5 font-display text-xs uppercase tracking-[0.24em]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c95d43]" />
           Loading chronicle
         </div>
@@ -567,12 +594,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     return (
       <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 bg-[#0d0c0b] px-6 text-center">
         <AlertCircle className="h-7 w-7 text-[#d05147]" />
-        <h1 className="font-serif text-xl text-[#ebe4d6]">
+        <h1 className="font-display text-2xl uppercase tracking-[0.06em] text-[#ebe4d6]">
           {loadError || "Story unavailable"}
         </h1>
         <Link
           href="/"
-          className="inline-flex items-center gap-1.5 bg-[#8e3226] px-4 py-2 font-sans text-xs font-bold uppercase tracking-[0.14em] text-[#f5f0e5]"
+          className="loom-cut-corner inline-flex items-center gap-1.5 bg-[#8e3226] px-5 py-2.5 font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#f5f0e5] hover:bg-[#a63a2c]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to Archive
@@ -595,12 +622,23 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         Object.values(activeSpeaker.portraits)[0])
       : undefined;
 
+  const protagonistThumbUrl =
+    protagonist && loadout
+      ? config.imageProvider === "mock"
+        ? pickDemoProtagonistPortrait(story.title, loadout.equipped)
+        : protagonist.bodyPortraitUrl
+      : undefined;
+  const protagonistShortName = protagonist
+    ? (protagonist.name.split(/\s+/).slice(-1)[0] ?? protagonist.name)
+    : "Self";
+
+  const turnLabel = String(currentNode.stateSnapshot.turn).padStart(2, "0");
   const stats = normalizeStats(currentNode.stateSnapshot.stats);
   const statBars = [
-    { key: "insight" as const, value: stats.insight },
-    { key: "psyche" as const, value: stats.psyche },
-    { key: "resolve" as const, value: stats.resolve },
-    { key: "clout" as const, value: stats.clout },
+    { key: "insight" as const, value: stats.insight, bonus: gearBonuses.insight },
+    { key: "psyche" as const, value: stats.psyche, bonus: gearBonuses.psyche },
+    { key: "resolve" as const, value: stats.resolve, bonus: gearBonuses.resolve },
+    { key: "clout" as const, value: stats.clout, bonus: gearBonuses.clout },
   ];
 
   const syncDotClass =
@@ -610,7 +648,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         ? "bg-[#d05147]"
         : serverStatus?.backend === "supabase"
           ? "bg-[#7f9468]"
-          : "bg-[#6e685f]";
+          : "bg-[#8c8579]";
 
   return (
     <div className="scene-stage relative flex h-[100dvh] flex-col overflow-hidden bg-[#0d0c0b] text-[#dcd5c7] md:flex-row">
@@ -626,122 +664,161 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         ) : (
           <div className="h-full w-full bg-[#121110]" />
         )}
-        {/* Subtle painterly edge vignette — keeps the artwork vivid and title legible */}
+        {/* Painterly edge vignette — preserves vivid artwork and legible newsprint titles */}
         <div
           className="absolute inset-0"
           style={{
             background:
-              "radial-gradient(circle at 32% 45%, rgba(13,12,11,0.02) 30%, rgba(13,12,11,0.58) 100%), linear-gradient(155deg, rgba(13,12,11,0.68) 0%, rgba(13,12,11,0.18) 28%, rgba(13,12,11,0) 52%)",
+              "radial-gradient(circle at 34% 44%, rgba(13,12,11,0.02) 26%, rgba(13,12,11,0.62) 100%), linear-gradient(155deg, rgba(13,12,11,0.72) 0%, rgba(13,12,11,0.16) 30%, rgba(13,12,11,0) 56%)",
           }}
         />
         <div className="loom-grain absolute inset-0" />
       </div>
 
-      {/* LEFT / TOP OPEN ART STAGE (z-30 on mobile so hanging portrait stays above dialogue column) */}
-      <div className="relative z-30 flex h-[33dvh] min-h-[210px] max-h-[290px] shrink-0 flex-col justify-between p-3 sm:p-4 md:z-10 md:h-full md:max-h-none md:min-h-0 md:flex-1 md:p-6">
-        {/* Quiet top-left title plate (no navbar box!) */}
+      {/* LEFT / TOP OPEN ART STAGE (z-30 on mobile so hanging portrait stays above dialogue monolith) */}
+      <div className="relative z-30 flex h-[33dvh] min-h-[210px] max-h-[290px] shrink-0 flex-col justify-between p-3 sm:p-4 md:z-10 md:h-full md:max-h-none md:min-h-0 md:flex-1 md:p-5 lg:p-6">
+        {/* Top-left atmospheric brass / newsprint place plate */}
         <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0 space-y-0.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.92)]">
+          <div className="min-w-0 space-y-1 drop-shadow-[0_2px_12px_rgba(0,0,0,0.94)]">
             <Link
               href="/"
-              className="inline-flex min-h-[40px] items-center gap-1.5 font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#dcd5c7]/85 transition-colors hover:text-[#f5f0e5]"
+              className="inline-flex min-h-[38px] items-center gap-1.5 font-display text-sm font-medium uppercase tracking-[0.12em] text-[#ebe3d4]/95 transition-colors hover:text-[#f8f3e8]"
             >
-              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[#c95d43]" />
               <span className="truncate">{story.title}</span>
             </Link>
-            <div className="-mt-1 truncate font-sans text-[10px] uppercase tracking-[0.16em] text-[#d9a952]/95">
-              {location?.name ?? currentNode.locationId}
-              {generatingArt ? ` · painting ${generatingArt}` : ""}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="loom-cut-corner-sm inline-flex items-center border border-[#d9a952]/55 bg-[#16130f]/90 px-1.5 py-0.5 font-mono text-[0.68rem] font-medium uppercase tracking-[0.14em] text-[#e8be6c]">
+                TURN {turnLabel}
+              </span>
+              <span className="truncate font-display text-[0.72rem] uppercase tracking-[0.16em] text-[#dfd6c5]/90">
+                {location?.name ?? currentNode.locationId}
+                {generatingArt ? ` · painting ${generatingArt}` : ""}
+              </span>
             </div>
           </div>
 
-          {/* Mobile comfortable touch utility controls */}
-          <div className="flex shrink-0 items-center border border-[#2e2a25] bg-[#121110]/90 font-sans text-[10px] font-bold uppercase tracking-[0.12em] text-[#dcd5c7] md:hidden">
+          {/* Mobile stamped enamel utility plates */}
+          <div className="flex shrink-0 items-center border border-[#3a332b] bg-[#14120f]/92 font-display text-[0.72rem] font-semibold uppercase tracking-[0.12em] text-[#ebe3d4] shadow-[0_8px_22px_rgba(0,0,0,0.65)] md:hidden">
             <button
               type="button"
               onClick={() => setStateOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#1e1b18]"
+              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
             >
               Sheet
             </button>
-            <span className="h-4 w-px bg-[#2e2a25]" aria-hidden="true" />
+            <span className="h-4 w-px bg-[#3a332b]" aria-hidden="true" />
             <button
               type="button"
               onClick={() => setTreeOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#1e1b18]"
+              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
             >
               Log
             </button>
-            <span className="h-4 w-px bg-[#2e2a25]" aria-hidden="true" />
+            <span className="h-4 w-px bg-[#3a332b]" aria-hidden="true" />
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#1e1b18]"
+              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
             >
-              Sys
+              Menu
             </button>
           </div>
         </div>
 
-        {/* Desktop bottom-left matte attribute ledger & utility controls */}
-        <div className="hidden items-end justify-between gap-4 md:flex">
-          <div className="flex flex-wrap items-center gap-3 border border-[#2e2a25] bg-[#121110]/90 px-3 py-2 backdrop-blur-[2px] lg:flex-nowrap lg:whitespace-nowrap">
+        {/* Desktop bottom-left ICONIC DISCO ELYSIUM PROTAGONIST PORTRAIT DOCK */}
+        <div className="hidden items-end gap-3 md:flex">
+          {/* Clickable Protagonist Oil Portrait Card (updates live with coat/gear!) */}
+          <button
+            type="button"
+            onClick={() => setStateOpen(true)}
+            aria-label={`Open character sheet for ${protagonist?.name ?? "protagonist"}`}
+            className="loom-frame-canvas group w-[72px] shrink-0 overflow-visible bg-[#141210] text-left transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-[#d9a952] lg:w-[88px]"
+          >
+            <div className="aspect-[3/4] w-full overflow-hidden bg-[#121110]">
+              {protagonistThumbUrl ? (
+                <img
+                  src={protagonistThumbUrl}
+                  alt={protagonist?.name ?? "Protagonist"}
+                  className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.04]"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center font-display text-xl text-[#8c8579]">
+                  {protagonistShortName.slice(0, 1)}
+                </div>
+              )}
+            </div>
+            <div className="border-t border-[#363028] bg-[#12100e] px-1.5 py-1 text-center font-display text-[0.68rem] font-semibold uppercase tracking-[0.14em] text-[#ebe3d4]">
+              {protagonistShortName}
+            </div>
+          </button>
+
+          {/* Faculty Cartridges + Tactile Folder-Tab Controls */}
+          <div className="flex flex-col gap-2">
             {config.enableSkillChecks ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setStateOpen(true)}
-                  aria-label="Open character sheet"
-                  className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-85"
-                >
-                  {statBars.map((s) => {
-                    const meta = ATTRIBUTE_META[s.key];
-                    return (
-                      <div key={s.key} className="w-[38px] space-y-1 lg:w-[44px]">
-                        <div className="flex items-baseline justify-between font-sans text-[9.5px] font-bold tracking-[0.1em]">
-                          <span className={meta.text}>
-                            {meta.label.slice(0, 3)}
-                          </span>
-                          <span className="tabular-nums text-[#dcd5c7]">
-                            {s.value}
-                          </span>
-                        </div>
-                        <div className="h-[3px] w-full bg-[#2a2622]">
-                          <div
-                            className={`h-full ${meta.bar}`}
-                            style={{ width: `${s.value * 10}%` }}
-                          />
-                        </div>
+              <button
+                type="button"
+                onClick={() => setStateOpen(true)}
+                aria-label="Inspect core faculties on character sheet"
+                className="loom-canvas-paper grid grid-cols-2 gap-x-3.5 gap-y-1.5 border border-[#342e27] border-l-[3px] border-l-[#c95d43] px-3 py-2 text-left shadow-[0_14px_30px_rgba(0,0,0,0.72)] transition-colors hover:border-[#5e5447] lg:flex lg:items-center lg:gap-3"
+              >
+                {statBars.map((s) => {
+                  const meta = ATTRIBUTE_META[s.key];
+                  const effective = Math.min(10, s.value + s.bonus);
+                  const litPips = Math.max(0, Math.min(5, Math.ceil(effective / 2)));
+                  const basePips = Math.max(0, Math.min(5, Math.ceil(s.value / 2)));
+                  return (
+                    <div key={s.key} className="min-w-[54px] space-y-1">
+                      <div className="flex items-baseline justify-between gap-1 font-display">
+                        <span className={`text-[0.68rem] font-semibold uppercase tracking-[0.12em] ${meta.text}`}>
+                          {meta.label.slice(0, 3)}
+                        </span>
+                        <span className="text-[0.8rem] font-bold tabular-nums leading-none text-[#f2ece0]">
+                          {effective}
+                        </span>
                       </div>
-                    );
-                  })}
-                </button>
-                <div className="h-5 w-px bg-[#2e2a25]" />
-              </>
+                      <div className="flex items-center gap-[2px]" aria-hidden="true">
+                        {[1, 2, 3, 4, 5].map((pip) => (
+                          <span
+                            key={pip}
+                            className={`h-[4px] flex-1 ${
+                              pip <= basePips
+                                ? meta.bar
+                                : pip <= litPips
+                                  ? "bg-[#e8b85a]"
+                                  : "bg-[#26221e]"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </button>
             ) : null}
 
             <nav
               aria-label="Story tools"
-              className="flex items-center gap-2.5 font-sans text-[10px] font-bold uppercase tracking-[0.15em] text-[#a99e90]"
+              className="flex flex-wrap items-center gap-1.5"
             >
               <button
                 type="button"
                 onClick={() => setStateOpen(true)}
-                className="transition-colors hover:text-[#f5f0e5]"
+                className="loom-cut-corner-sm border border-[#3a332b] bg-[#161411]/95 px-2.5 py-1 font-display text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-[#e6dfd1] shadow-[0_8px_20px_rgba(0,0,0,0.55)] transition-colors hover:border-[#c95d43] hover:bg-[#231915]"
               >
                 Character
               </button>
               <button
                 type="button"
                 onClick={() => setTreeOpen(true)}
-                className="transition-colors hover:text-[#f5f0e5]"
+                className="loom-cut-corner-sm border border-[#3a332b] bg-[#161411]/95 px-2.5 py-1 font-display text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-[#e6dfd1] shadow-[0_8px_20px_rgba(0,0,0,0.55)] transition-colors hover:border-[#d9a952] hover:bg-[#201c15]"
               >
                 Chronicle
               </button>
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className="transition-colors hover:text-[#f5f0e5]"
+                className="loom-cut-corner-sm border border-[#3a332b] bg-[#161411]/95 px-2.5 py-1 font-display text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-[#e6dfd1] shadow-[0_8px_20px_rgba(0,0,0,0.55)] transition-colors hover:border-[#5cb6d4] hover:bg-[#141d21]"
               >
                 Settings
               </button>
@@ -751,16 +828,16 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                     ? "Cloud synced (Supabase)"
                     : "Local server synced"
                 }
-                className={`inline-block h-1.5 w-1.5 rounded-full ${syncDotClass}`}
+                className={`ml-1 inline-block h-2 w-2 rounded-full ring-1 ring-[#0d0c0b] ${syncDotClass}`}
               />
             </nav>
           </div>
         </div>
 
-        {/* Hanging Oil-Painted Portrait — mobile seam cluster with unclipped nameplate */}
+        {/* Hanging Oil-Painted Portrait — mobile seam cluster with taped frame & unclipped nameplate */}
         {activeSpeaker ? (
           <div className="pointer-events-none absolute -bottom-7 left-3.5 right-3.5 z-30 flex items-end gap-2.5 md:hidden">
-            <div className="loom-oil-frame pointer-events-auto w-[76px] shrink-0 overflow-hidden">
+            <div className="loom-frame-canvas pointer-events-auto w-[76px] shrink-0">
               <div className="aspect-[3/4] w-full overflow-hidden bg-[#141210]">
                 {activePortraitUrl ? (
                   <img
@@ -769,20 +846,23 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                     className="h-full w-full object-cover object-top"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center font-serif text-2xl text-[#8c8579]">
+                  <div className="flex h-full w-full items-center justify-center font-display text-2xl text-[#8c8579]">
                     {activeSpeaker.name.slice(0, 1)}
                   </div>
                 )}
               </div>
             </div>
-            <div className="mb-1 min-w-0 border border-[#2e2a25] bg-[#121110]/95 px-2.5 py-1.5 shadow-[0_8px_20px_rgba(0,0,0,0.75)]">
+            <div
+              className="mb-1 min-w-0 border border-[#363028] border-l-[3px] bg-[#13110e]/95 px-2.5 py-1.5 shadow-[0_8px_20px_rgba(0,0,0,0.82)]"
+              style={{ borderLeftColor: activeSpeaker.accentColor }}
+            >
               <div
-                className="font-sans text-[11px] font-extrabold uppercase tracking-[0.1em] leading-tight"
+                className="font-display text-xs font-semibold uppercase tracking-[0.1em] leading-tight"
                 style={{ color: activeSpeaker.accentColor }}
               >
                 {activeSpeaker.name}
               </div>
-              <div className="truncate font-sans text-[9.5px] uppercase tracking-[0.08em] text-[#a99e90]">
+              <div className="truncate font-serif text-[0.7rem] italic text-[#b5aa98]">
                 {activeSpeaker.role}
               </div>
             </div>
@@ -790,11 +870,11 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         ) : null}
       </div>
 
-      {/* RIGHT-HAND FELD DIALOGUE COLUMN (with hanging portrait flanking its left edge!) */}
-      <div className="relative z-20 flex min-h-0 flex-1 flex-col md:my-3 md:mr-3 md:w-[46%] md:min-w-[360px] md:max-w-[500px] md:flex-none lg:my-5 lg:mr-6">
-        {/* Hanging Oil-Painted Portrait — desktop iconic flank next to the dialogue tape */}
+      {/* RIGHT-HAND FELD DIALOGUE MONOLITH (with taped NPC oil portrait flanking its seam!) */}
+      <div className="relative z-20 flex min-h-0 flex-1 flex-col md:my-2 md:mr-2 md:w-[46%] md:min-w-[370px] md:max-w-[520px] md:flex-none lg:my-3 lg:mr-5">
+        {/* Hanging Taped Oil-Painted NPC Portrait — desktop iconic flank */}
         {activeSpeaker ? (
-          <figure className="loom-oil-frame pointer-events-auto absolute -left-[144px] top-6 z-30 hidden w-[134px] md:block lg:-left-[182px] lg:top-8 lg:w-[168px]">
+          <figure className="loom-frame-canvas pointer-events-auto absolute -left-[144px] top-7 z-30 hidden w-[134px] md:block lg:-left-[182px] lg:top-8 lg:w-[168px]">
             <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#141210]">
               {activePortraitUrl ? (
                 <img
@@ -803,19 +883,22 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                   className="h-full w-full object-cover object-top transition-opacity duration-300"
                 />
               ) : (
-                <div className="flex h-full w-full items-center justify-center font-serif text-3xl text-[#8c8579]">
+                <div className="flex h-full w-full items-center justify-center font-display text-3xl text-[#8c8579]">
                   {activeSpeaker.name.slice(0, 1)}
                 </div>
               )}
             </div>
-            <figcaption className="border-t border-[#2a2622] bg-[#121110] px-2 py-1.5">
+            <figcaption
+              className="border-t border-[#2e2923] border-l-[3px] bg-[#12100e] px-2.5 py-1.5"
+              style={{ borderLeftColor: activeSpeaker.accentColor }}
+            >
               <div
-                className="truncate font-sans text-[10px] font-extrabold uppercase tracking-[0.1em]"
+                className="truncate font-display text-[0.78rem] font-semibold uppercase tracking-[0.09em]"
                 style={{ color: activeSpeaker.accentColor }}
               >
                 {activeSpeaker.name}
               </div>
-              <div className="truncate font-sans text-[9px] uppercase tracking-[0.08em] text-[#8c8579]">
+              <div className="truncate font-serif text-[0.68rem] italic text-[#9c9486]">
                 {activeSpeaker.role}
               </div>
             </figcaption>
@@ -824,29 +907,39 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
 
         <aside
           aria-label="Dialogue feed"
-          className="loom-feld-column loom-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pt-8 pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0"
+          className="loom-feld-monolith flex min-h-0 flex-1 flex-col pt-7 pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0"
         >
-          <DialogueTranscript
-            story={story}
-            lineageNodes={lineageNodes}
-            currentNode={currentNode}
-            activeDialogueIndex={activeDialogueIndex}
-            onSelectDialogueIndex={setActiveDialogueIndex}
-            branchMap={branchMap}
-            pendingChoiceId={pendingChoiceId}
-            onSelectChoice={(id) => void selectChoice(id)}
-            onRetryChoice={retryChoice}
-            enableInnerVoices={config.enableInnerVoices}
-            enableSkillChecks={config.enableSkillChecks}
-            stepReveal={config.stepReveal}
-            showLookaheadPips={config.showLookaheadPips}
-            revealCount={revealCount}
-            rollingCheck={pendingRollTransition?.nextNode.checkResult ?? null}
-            onFinishRoll={handleFinishRoll}
-            onAdvanceBeat={advanceBeat}
-            onSkipToChoices={skipToChoices}
-            sceneHeadingRef={sceneHeadingRef}
-          />
+          {/* Subtle top bookmark header band on the Feld monolith */}
+          <div className="hidden items-center justify-between border-b border-[#2c2620] bg-[#15120f]/90 px-5 py-1.5 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#8c8579] md:flex">
+            <span>Turn {turnLabel}</span>
+            <span className="truncate pl-2 text-[#b8ae9c]">
+              {currentNode.sceneTitle}
+            </span>
+          </div>
+
+          <div className="loom-scroll min-h-0 flex-1 overflow-y-auto">
+            <DialogueTranscript
+              story={story}
+              lineageNodes={lineageNodes}
+              currentNode={currentNode}
+              activeDialogueIndex={activeDialogueIndex}
+              onSelectDialogueIndex={setActiveDialogueIndex}
+              branchMap={branchMap}
+              pendingChoiceId={pendingChoiceId}
+              onSelectChoice={(id) => void selectChoice(id)}
+              onRetryChoice={retryChoice}
+              enableInnerVoices={config.enableInnerVoices}
+              enableSkillChecks={config.enableSkillChecks}
+              stepReveal={config.stepReveal}
+              showLookaheadPips={config.showLookaheadPips}
+              revealCount={revealCount}
+              rollingCheck={pendingRollTransition?.nextNode.checkResult ?? null}
+              onFinishRoll={handleFinishRoll}
+              onAdvanceBeat={advanceBeat}
+              onSkipToChoices={skipToChoices}
+              sceneHeadingRef={sceneHeadingRef}
+            />
+          </div>
         </aside>
       </div>
 

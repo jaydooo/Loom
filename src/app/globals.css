@@ -1,13 +1,15 @@
 @import "tailwindcss";
 
-@theme {
-  --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+@theme inline {
+  --font-display: var(--font-oswald), "Oswald", "Arial Narrow", sans-serif;
+  --font-serif: var(--font-baskerville), "Libre Baskerville", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --color-ink: #0d0c0b;
   --color-feld: #121110;
   --color-bone: #dcd5c7;
+  --color-parchment: #e4dac7;
   --color-terracotta: #c95d43;
   --color-rust-btn: #8e3226;
   --color-intellect: #5cb6d4;
@@ -19,7 +21,7 @@
 :root {
   color-scheme: dark;
   --scrollbar-track: #100f0e;
-  --scrollbar-thumb: #3c362f;
+  --scrollbar-thumb: #463f36;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   accent-color: #c95d43;
 }
@@ -29,6 +31,7 @@ body {
   background-color: #0d0c0b;
   color: #dcd5c7;
   font-family: var(--font-sans);
+  line-height: 1.5;
   min-block-size: 100dvh;
   overflow-x: clip;
 }
@@ -41,8 +44,8 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(8, 7, 6, 0.8);
-  backdrop-filter: blur(4px);
+  background-color: rgba(7, 6, 5, 0.84);
+  backdrop-filter: blur(5px);
 }
 
 @supports not (scrollbar-color: auto) {
@@ -66,29 +69,238 @@ dialog::backdrop {
   scrollbar-gutter: stable;
 }
 
+.loom-prose {
+  text-wrap: pretty;
+}
+
+.loom-headline {
+  text-wrap: balance;
+}
+
 /* Analog canvas grain overlay */
 .loom-grain {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.065'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.075'/%3E%3C/svg%3E");
   mix-blend-mode: overlay;
 }
 
-/* Authentic matte oil-on-canvas hanging portrait frame */
+/* Layered dark charcoal-linen painted paper surface for subtle in-world plates */
+.loom-canvas-paper {
+  background-color: #12100e;
+  background-image:
+    radial-gradient(ellipse at 18% 0%, rgba(217, 169, 82, 0.055) 0%, transparent 55%),
+    radial-gradient(ellipse at 92% 100%, rgba(184, 61, 44, 0.05) 0%, transparent 52%),
+    linear-gradient(165deg, #171512 0%, #11100e 58%, #0e0d0c 100%),
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)' opacity='0.035'/%3E%3C/svg%3E");
+}
+
+/* Full-bleed atmospheric dark linen stage for CRPG sub-screens */
+.loom-screen-veil {
+  background:
+    radial-gradient(ellipse at 50% 38%, rgba(26, 23, 19, 0.84) 0%, rgba(12, 11, 10, 0.94) 68%, rgba(8, 7, 6, 0.985) 100%);
+  backdrop-filter: blur(10px);
+}
+
+/* Bare manuscript underline input — zero SaaS rectangle boxes */
+.loom-ink-input {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #3c342b;
+  border-radius: 0;
+  color: #f4eee1;
+  transition: border-color 160ms ease;
+}
+
+.loom-ink-input::placeholder {
+  color: #6b6257;
+}
+
+.loom-ink-input:focus {
+  outline: none;
+  border-bottom-color: #d9a952;
+}
+
+/* Minimalist brass hairline range slider */
+.loom-hairline-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.loom-hairline-slider::-webkit-slider-runnable-track {
+  height: 2px;
+  background: #463d33;
+}
+
+.loom-hairline-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4.5px;
+  background: #d9a952;
+  border: 1px solid #0d0c0b;
+  transform: rotate(45deg);
+}
+
+.loom-hairline-slider::-moz-range-track {
+  height: 2px;
+  background: #463d33;
+}
+
+.loom-hairline-slider::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 0;
+  background: #d9a952;
+  border: 1px solid #0d0c0b;
+  transform: rotate(45deg);
+}
+
+.loom-hairline-slider:focus-visible {
+  outline: 1px solid #d9a952;
+  outline-offset: 6px;
+}
+
+/* Authentic matte oil-on-canvas portrait frame */
 .loom-oil-frame {
-  border: 2px solid #2b2622;
+  border: 2px solid #2e2923;
   background: #141210;
   box-shadow:
-    inset 0 0 0 1px rgba(220, 213, 199, 0.22),
-    0 22px 46px rgba(0, 0, 0, 0.84),
+    inset 0 0 0 1px rgba(235, 224, 200, 0.24),
+    0 20px 44px rgba(0, 0, 0, 0.85),
     0 6px 14px rgba(0, 0, 0, 0.6);
 }
 
-/* Feld recessed dialogue column */
-.loom-feld-column {
-  background: rgba(17, 16, 15, 0.94);
-  border: 1px solid #2e2a25;
-  box-shadow:
-    inset 0 0 0 1px rgba(218, 206, 185, 0.06),
-    -18px 0 48px rgba(0, 0, 0, 0.62);
+@layer components {
+  /* Museum impasto portrait frame with subtle weathered brass corner mounts */
+  .loom-frame-canvas {
+    position: relative;
+    border: 2px solid #2e2923;
+    background: #141210;
+    box-shadow:
+      inset 0 0 0 1px rgba(235, 224, 200, 0.24),
+      0 22px 48px rgba(0, 0, 0, 0.86),
+      0 6px 14px rgba(0, 0, 0, 0.65);
+  }
+
+  /* Feld recessed dialogue monolith with subtle dry-brush left vertical seam */
+  .loom-feld-monolith {
+    position: relative;
+    background:
+      linear-gradient(180deg, rgba(24, 21, 18, 0.94) 0%, rgba(14, 13, 11, 0.96) 100%);
+    border: 1px solid #302a24;
+    box-shadow:
+      inset 1px 0 0 rgba(226, 214, 191, 0.14),
+      inset 0 0 0 1px rgba(218, 206, 185, 0.05),
+      -24px 0 56px rgba(0, 0, 0, 0.78);
+  }
+}
+
+.loom-frame-canvas::before,
+.loom-frame-canvas::after {
+  content: "";
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  pointer-events: none;
+  z-index: 3;
+  border-color: rgba(217, 169, 82, 0.58);
+}
+
+.loom-frame-canvas::before {
+  top: -3px;
+  left: -3px;
+  border-top: 1.5px solid rgba(217, 169, 82, 0.62);
+  border-left: 1.5px solid rgba(217, 169, 82, 0.62);
+}
+
+.loom-frame-canvas::after {
+  right: -3px;
+  bottom: -3px;
+  border-right: 1.5px solid rgba(217, 169, 82, 0.62);
+  border-bottom: 1.5px solid rgba(217, 169, 82, 0.62);
+}
+
+@media (min-width: 768px) {
+  .loom-feld-monolith::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='120' viewBox='0 0 6 120' preserveAspectRatio='none'%3E%3Cpath d='M6 0 L3 6 L5 18 L2 32 L4 44 L1 58 L4 72 L2 88 L5 102 L3 114 L6 120 Z' fill='%23181512' fill-opacity='0.9'/%3E%3C/svg%3E");
+    background-size: 6px 120px;
+    background-repeat: repeat-y;
+    opacity: 0.95;
+  }
+}
+
+/* Subtle chamfered bottom-right cut corner for painted buttons & plaques */
+.loom-cut-corner {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    0 100%
+  );
+}
+
+.loom-cut-corner-sm {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - 5px),
+    calc(100% - 5px) 100%,
+    0 100%
+  );
+}
+
+/* Horizontal dry-brush hover wash with crisp left terracotta paint stroke */
+.loom-brush-hover {
+  border-left: 2px solid transparent;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.loom-brush-hover:hover:not(:disabled),
+.loom-brush-hover:focus-visible:not(:disabled) {
+  border-left-color: #c95d43;
+  background: linear-gradient(
+    90deg,
+    rgba(196, 86, 58, 0.22) 0%,
+    rgba(196, 86, 58, 0.06) 72%,
+    transparent 100%
+  );
+}
+
+/* Subtle angled ink-stamp seal */
+.loom-stamp {
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  transform: rotate(-1.5deg);
+}
+
+/* Horizontal divider rule with centered diamond ink ornament */
+.loom-tape-rule {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.loom-tape-rule::before,
+.loom-tape-rule::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #3a332b, #3a332b);
+}
+
+.loom-tape-rule::after {
+  background: linear-gradient(90deg, #3a332b, #3a332b, transparent);
 }
 
 .scene-stage {
@@ -107,6 +319,16 @@ dialog::backdrop {
   }
   .loom-dot-pulse {
     animation: loom-soft-pulse 1.3s ease-in-out infinite;
+  }
+  .loom-die-rattle {
+    animation: loom-die-rattle 180ms ease-in-out infinite;
+  }
+  .loom-stamp-slam {
+    animation: loom-stamp-slam 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .loom-title-drift {
+    animation: loom-title-drift 44s ease-in-out infinite alternate;
+    will-change: transform;
   }
 }
 
@@ -147,5 +369,40 @@ dialog::backdrop {
   }
   50% {
     opacity: 0.95;
+  }
+}
+
+@keyframes loom-die-rattle {
+  0% {
+    transform: translate(0, 0) rotate(-4deg) scale(0.96);
+  }
+  33% {
+    transform: translate(-1.5px, 1px) rotate(5deg) scale(1.01);
+  }
+  66% {
+    transform: translate(1.5px, -1.5px) rotate(-3deg) scale(0.97);
+  }
+  100% {
+    transform: translate(0, 0) rotate(-4deg) scale(0.96);
+  }
+}
+
+@keyframes loom-stamp-slam {
+  from {
+    opacity: 0;
+    transform: rotate(-1.5deg) scale(1.28);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-1.5deg) scale(1);
+  }
+}
+
+@keyframes loom-title-drift {
+  0% {
+    transform: scale(1.07) translate3d(-1.5%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1.1) translate3d(1.5%, 0.8%, 0);
   }
 }

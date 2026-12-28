@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
-import { Loader2, Lock, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Loader2, Lock } from "lucide-react";
 import {
   DEFAULT_MODEL_CONFIG,
   IMAGE_PROVIDERS,
@@ -21,6 +21,101 @@ import type {
   TextProviderId,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
+import { ModelSettingsModal } from "./ModelSettingsModal";
+
+const DEFAULT_CONFIG_STORAGE_KEY = "loom_default_model_config";
+const TITLE_CANVAS_URL = "/demo-art/title-canvas.jpg";
+const DEFAULT_ART_STYLE =
+  "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits";
+
+function loadDefaultConfig(): ModelConfig {
+  if (typeof window === "undefined") return DEFAULT_MODEL_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_CONFIG_STORAGE_KEY);
+    if (!raw) return DEFAULT_MODEL_CONFIG;
+    return {
+      ...DEFAULT_MODEL_CONFIG,
+      ...(JSON.parse(raw) as Partial<ModelConfig>),
+    };
+  } catch {
+    return DEFAULT_MODEL_CONFIG;
+  }
+}
+
+function LoomEmblem() {
+  return (
+    <svg
+      viewBox="0 0 28 28"
+      width="24"
+      height="24"
+      aria-hidden="true"
+      className="text-[#d9a952]"
+    >
+      <path
+        d="M14 2 L26 14 L14 26 L2 14 Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        opacity="0.85"
+      />
+      <path
+        d="M14 6 L22 14 L14 22 L6 14 Z"
+        fill="none"
+        stroke="#e8dfd0"
+        strokeWidth="0.9"
+        opacity="0.65"
+      />
+      <path
+        d="M2 14 H26 M14 2 V26"
+        stroke="currentColor"
+        strokeWidth="0.85"
+        opacity="0.45"
+      />
+      <circle cx="14" cy="14" r="1.8" fill="#c95d43" />
+    </svg>
+  );
+}
+
+function InlineStepper({
+  label,
+  value,
+  onPrev,
+  onNext,
+}: {
+  label: string;
+  value: string;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 py-2.5">
+      <span className="font-mono text-[0.68rem] uppercase tracking-[0.14em] text-[#9c9486]">
+        {label}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onPrev}
+          aria-label={`Previous ${label}`}
+          className="inline-flex min-h-[36px] min-w-[28px] items-center justify-center text-xs text-[#9c9486] transition-colors hover:text-[#d9a952]"
+        >
+          &#9664;
+        </button>
+        <span className="min-w-[110px] text-center font-display text-xs font-medium uppercase tracking-[0.1em] text-[#f2ebdc]">
+          {value}
+        </span>
+        <button
+          type="button"
+          onClick={onNext}
+          aria-label={`Next ${label}`}
+          className="inline-flex min-h-[36px] min-w-[28px] items-center justify-center text-xs text-[#9c9486] transition-colors hover:text-[#d9a952]"
+        >
+          &#9654;
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function LibraryView() {
   const router = useRouter();
@@ -29,19 +124,63 @@ export function LibraryView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [panel, setPanel] = useState<"title" | "load">("title");
+  const [hoverBackdropUrl, setHoverBackdropUrl] = useState<string | null>(null);
+  const [selectedLoadId, setSelectedLoadId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const [createOpen, setCreateOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [selectedPreset, setSelectedPreset] = useState(STORY_PRESETS[0].id);
-  const [title, setTitle] = useState(STORY_PRESETS[0].title);
-  const [genre, setGenre] = useState(STORY_PRESETS[0].genre);
-  const [premise, setPremise] = useState(STORY_PRESETS[0].premise);
-  const [artStyle, setArtStyle] = useState(STORY_PRESETS[0].artStyle);
-  const [modelConfig, setModelConfig] = useState<ModelConfig>(
+
+  const [selectedSeed, setSelectedSeed] = useState<string>("blank");
+  const [title, setTitle] = useState("");
+  const [genre, setGenre] = useState("");
+  const [premise, setPremise] = useState("");
+  const [artStyle, setArtStyle] = useState(DEFAULT_ART_STYLE);
+  const [defaultModelConfig, setDefaultModelConfig] = useState<ModelConfig>(
     DEFAULT_MODEL_CONFIG
   );
 
   const [passcode, setPasscode] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const parallaxRef = useRef<HTMLDivElement>(null);
+  const menuNavRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    setDefaultModelConfig(loadDefaultConfig());
+  }, []);
+
+  // Gentle pointer parallax on the painted panorama (respects reduced motion)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const handleMove = (event: PointerEvent) => {
+      const el = parallaxRef.current;
+      if (!el) return;
+      const nx = event.clientX / Math.max(window.innerWidth, 1) - 0.5;
+      const ny = event.clientY / Math.max(window.innerHeight, 1) - 0.5;
+      el.style.transform = `translate3d(${(-nx * 14).toFixed(1)}px, ${(-ny * 10).toFixed(1)}px, 0)`;
+    };
+    window.addEventListener("pointermove", handleMove, { passive: true });
+    return () => window.removeEventListener("pointermove", handleMove);
+  }, []);
+
+  // Escape closes Load Story gallery back to the bare Title Screen
+  useEffect(() => {
+    if (panel !== "load") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPanel("title");
+        setHoverBackdropUrl(null);
+        setConfirmDeleteId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [panel]);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -62,8 +201,11 @@ export function LibraryView() {
       }
       const data = (await storiesRes.json()) as { stories: StorySummary[] };
       setStories(data.stories);
+      if (data.stories.length > 0) {
+        setSelectedLoadId((curr) => curr ?? data.stories[0].id);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load archive.");
+      setError(err instanceof Error ? err.message : "Failed to load stories.");
     } finally {
       setLoading(false);
     }
@@ -89,14 +231,67 @@ export function LibraryView() {
     await fetchAll();
   };
 
-  const applyPreset = (presetId: string) => {
-    setSelectedPreset(presetId);
-    const preset = STORY_PRESETS.find((p) => p.id === presetId);
+  const applySeed = (seedId: string) => {
+    setSelectedSeed(seedId);
+    if (seedId === "blank") {
+      setTitle("");
+      setGenre("");
+      setPremise("");
+      setArtStyle(DEFAULT_ART_STYLE);
+      return;
+    }
+    const preset = STORY_PRESETS.find((p) => p.id === seedId);
     if (!preset) return;
     setTitle(preset.title);
     setGenre(preset.genre);
     setPremise(preset.premise);
     setArtStyle(preset.artStyle);
+  };
+
+  const handleSaveDefaultConfig = async (next: ModelConfig) => {
+    setDefaultModelConfig(next);
+    try {
+      window.localStorage.setItem(
+        DEFAULT_CONFIG_STORAGE_KEY,
+        JSON.stringify(next)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const cycleTextProvider = (dir: 1 | -1) => {
+    const idx = TEXT_PROVIDERS.findIndex(
+      (p) => p.id === defaultModelConfig.textProvider
+    );
+    const next =
+      TEXT_PROVIDERS[(idx + dir + TEXT_PROVIDERS.length) % TEXT_PROVIDERS.length];
+    setDefaultModelConfig((prev) => ({
+      ...prev,
+      textProvider: next.id as TextProviderId,
+      textModel: next.models[0]?.id ?? "",
+      ...(next.id === "custom"
+        ? {
+            customBaseUrl:
+              prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1",
+          }
+        : {}),
+    }));
+  };
+
+  const cycleImageProvider = (dir: 1 | -1) => {
+    const idx = IMAGE_PROVIDERS.findIndex(
+      (p) => p.id === defaultModelConfig.imageProvider
+    );
+    const next =
+      IMAGE_PROVIDERS[
+        (idx + dir + IMAGE_PROVIDERS.length) % IMAGE_PROVIDERS.length
+      ];
+    setDefaultModelConfig((prev) => ({
+      ...prev,
+      imageProvider: next.id as ImageProviderId,
+      imageModel: next.models[0]?.id ?? "",
+    }));
   };
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -109,16 +304,16 @@ export function LibraryView() {
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(
-            modelConfig.textProvider,
-            modelConfig.imageProvider
+            defaultModelConfig.textProvider,
+            defaultModelConfig.imageProvider
           ),
         },
         body: JSON.stringify({
-          title,
-          genre,
-          premise,
-          artStyle,
-          modelConfig,
+          title: title.trim(),
+          genre: genre.trim(),
+          premise: premise.trim(),
+          artStyle: artStyle.trim() || DEFAULT_ART_STYLE,
+          modelConfig: defaultModelConfig,
         }),
       });
       const data = (await res.json()) as {
@@ -126,394 +321,691 @@ export function LibraryView() {
         error?: string;
       };
       if (!res.ok || !data.story) {
-        throw new Error(data.error || "Failed to create chronicle.");
+        throw new Error(data.error || "Failed to begin story.");
       }
       setCreateOpen(false);
       router.push(`/play/${data.story.id}`);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create chronicle."
-      );
+      setError(err instanceof Error ? err.message : "Failed to begin story.");
     } finally {
       setCreating(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
     const res = await fetch(`/api/stories/${id}`, { method: "DELETE" });
     if (res.ok) {
-      setStories((prev) => prev.filter((s) => s.id !== id));
+      setConfirmDeleteId(null);
+      setStories((prev) => {
+        const remaining = prev.filter((s) => s.id !== id);
+        if (remaining.length === 0) {
+          setPanel("title");
+          setSelectedLoadId(null);
+          setHoverBackdropUrl(null);
+        } else if (selectedLoadId === id) {
+          setSelectedLoadId(remaining[0].id);
+        }
+        return remaining;
+      });
+    }
+  };
+
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    const items = Array.from(
+      menuNavRef.current?.querySelectorAll<HTMLElement>("a, button") ?? []
+    );
+    if (items.length === 0) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
     }
   };
 
   const isLocked = Boolean(status?.authRequired && !status.authenticated);
+  const latestStory = stories[0] ?? null;
+  const focusedLoadStory = useMemo(
+    () =>
+      stories.find((s) => s.id === selectedLoadId) ?? stories[0] ?? null,
+    [stories, selectedLoadId]
+  );
+
+  const selectedSeedCover =
+    selectedSeed === "blank"
+      ? TITLE_CANVAS_URL
+      : (STORY_PRESETS.find((p) => p.id === selectedSeed)?.coverImage ??
+        TITLE_CANVAS_URL);
+
+  const activeBackdropUrl =
+    panel === "load"
+      ? (focusedLoadStory?.coverImageUrl ?? TITLE_CANVAS_URL)
+      : createOpen || settingsOpen
+        ? TITLE_CANVAS_URL
+        : (hoverBackdropUrl ?? TITLE_CANVAS_URL);
+
+  const menuItemClass =
+    "group relative flex min-h-[44px] w-fit items-center gap-3 py-1.5 text-left font-display text-[1.45rem] sm:text-[1.65rem] font-medium uppercase leading-none tracking-[0.14em] text-[#cfc6b6] drop-shadow-[0_2px_16px_rgba(0,0,0,0.88)] transition-all duration-200 hover:translate-x-1.5 hover:text-[#faf4e8] focus-visible:translate-x-1.5 focus-visible:text-[#faf4e8] focus-visible:outline-none";
 
   return (
-    <div className="relative min-h-[100dvh] bg-[#0f0e0d] text-[#dcd5c7]">
-      <div className="loom-grain pointer-events-none fixed inset-0 z-0" />
-
-      <div className="relative z-10 mx-auto max-w-5xl px-5 py-10 sm:px-8 sm:py-14">
-        <header className="flex flex-col gap-6 border-b border-[#2a2622] pb-8 sm:flex-row sm:items-end sm:justify-between">
-          <div className="space-y-2.5">
-            <div className="font-sans text-[10px] font-bold uppercase tracking-[0.26em] text-[#8c8579]">
-              {status?.backend === "supabase"
-                ? "Cloud Case Archive · Supabase"
-                : "Case Archive · Local Sync"}
-            </div>
-            <h1 className="font-serif text-5xl font-semibold tracking-tight text-[#efe8d8]">
-              Loom
-            </h1>
-            <p className="max-w-lg font-serif text-[15.5px] leading-relaxed text-[#a99e90]">
-              An oil-painted interactive mystery engine. Every choice buffers
-              behind the curtain while you read; every turn unfolds line by
-              line.
-            </p>
-          </div>
-
-          {!isLocked ? (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="min-h-[44px] shrink-0 bg-[#8e3226] px-5 py-3 font-sans text-[11px] font-extrabold uppercase tracking-[0.2em] text-[#f5f0e5] transition-colors hover:bg-[#a83b2d]"
-            >
-              New Chronicle
-            </button>
-          ) : null}
-        </header>
-
-        {isLocked ? (
-          <section className="mx-auto mt-14 max-w-sm border border-[#2e2a25] bg-[#151312] p-6">
-            <div className="flex items-center gap-2 font-sans text-[11px] font-bold uppercase tracking-[0.18em] text-[#d9a952]">
-              <Lock className="h-3.5 w-3.5" />
-              Private Archive
-            </div>
-            <p className="mt-2 font-serif text-sm text-[#9c9486]">
-              Enter your passcode to unlock synced chronicles.
-            </p>
-            <form onSubmit={handleUnlock} className="mt-4 space-y-3">
-              <input
-                type="password"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Passcode"
-                required
-                className="w-full border border-[#342f29] bg-[#0f0e0d] px-3 py-2 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
-              />
-              {authError ? (
-                <p className="text-xs text-[#d05147]">{authError}</p>
-              ) : null}
-              <button
-                type="submit"
-                className="w-full bg-[#8e3226] px-4 py-2 font-sans text-[11px] font-bold uppercase tracking-[0.18em] text-[#f5f0e5] hover:bg-[#a83b2d]"
-              >
-                Unlock
-              </button>
-            </form>
-          </section>
-        ) : (
-          <main className="mt-10 space-y-12">
-            {error ? (
-              <div className="border border-[#d05147]/60 bg-[#231413] px-4 py-3 font-serif text-sm text-[#f0bdb8]">
-                {error}
-              </div>
-            ) : null}
-
-            {loading ? (
-              <div className="flex items-center gap-2 font-sans text-xs uppercase tracking-[0.18em] text-[#8c8579]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c95d43]" />
-                Opening archive
-              </div>
-            ) : (
-              <>
-                {stories.length > 0 ? (
-                  <section className="space-y-4">
-                    <h2 className="font-sans text-[10.5px] font-bold uppercase tracking-[0.22em] text-[#8c8579]">
-                      Active Case Files ({stories.length})
-                    </h2>
-                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                      {stories.map((story) => (
-                        <article
-                          key={story.id}
-                          className="group flex flex-col border border-[#2a2622] bg-[#141311] transition-colors hover:border-[#6e685f]"
-                        >
-                          <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#0b0a09]">
-                            {story.coverImageUrl ? (
-                              <img
-                                src={story.coverImageUrl}
-                                alt={story.title}
-                                loading="lazy"
-                                className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
-                              />
-                            ) : null}
-                          </div>
-                          <div className="flex flex-1 flex-col justify-between gap-4 p-4">
-                            <div className="space-y-1">
-                              <div className="font-sans text-[9.5px] font-bold uppercase tracking-[0.18em] text-[#d9a952]">
-                                Turn {story.currentTurn} · {story.nodeCount} nodes
-                              </div>
-                              <h3 className="font-serif text-xl font-semibold text-[#efe8d8]">
-                                {story.title}
-                              </h3>
-                              <p className="font-serif text-xs italic text-[#9c9486]">
-                                {story.currentSceneTitle}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <Link
-                                href={`/play/${story.id}`}
-                                className="flex min-h-[44px] flex-1 items-center justify-center bg-[#8e3226] py-2 font-sans text-[10.5px] font-bold uppercase tracking-[0.18em] text-[#f5f0e5] transition-colors hover:bg-[#a83b2d]"
-                              >
-                                Resume
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={() => void handleDelete(story.id)}
-                                aria-label={`Delete ${story.title}`}
-                                className="inline-flex h-11 w-11 items-center justify-center border border-[#2e2a25] text-[#8c8579] transition-colors hover:border-[#d05147] hover:text-[#d05147]"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                <section className="space-y-4">
-                  <h2 className="font-sans text-[10.5px] font-bold uppercase tracking-[0.22em] text-[#8c8579]">
-                    Premises Ready to Begin
-                  </h2>
-                  <div className="grid gap-5 sm:grid-cols-3">
-                    {STORY_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          applyPreset(preset.id);
-                          setCreateOpen(true);
-                        }}
-                        className="group flex flex-col border border-[#2a2622] bg-[#141311] text-left transition-colors hover:border-[#c95d43]/80"
-                      >
-                        <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#0b0a09]">
-                          <img
-                            src={preset.coverImage}
-                            alt={preset.title}
-                            loading="lazy"
-                            className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
-                          />
-                        </div>
-                        <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                          <div className="space-y-1">
-                            <span
-                              className="block font-sans text-[9.5px] font-bold uppercase tracking-[0.18em]"
-                              style={{ color: preset.accent }}
-                            >
-                              {preset.genre}
-                            </span>
-                            <h3 className="font-serif text-xl font-semibold text-[#efe8d8] group-hover:text-[#f8f3e8]">
-                              {preset.title}
-                            </h3>
-                            <p className="font-serif text-[13.5px] leading-relaxed text-[#9c9486]">
-                              {preset.tagline}
-                            </p>
-                          </div>
-                          <span className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#c95d43] group-hover:text-[#f5f0e5]">
-                            Open file &rarr;
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              </>
-            )}
-          </main>
-        )}
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#09090a] text-[#dcd5c7]">
+      {/* Living full-bleed painted panorama backdrop */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+        <div
+          ref={parallaxRef}
+          className="absolute -inset-6 transition-transform duration-300 ease-out"
+        >
+          <img
+            key={activeBackdropUrl}
+            src={activeBackdropUrl}
+            alt=""
+            aria-hidden="true"
+            className="loom-title-drift h-full w-full object-cover object-center transition-opacity duration-700"
+          />
+        </div>
+        {/* Subtle asymmetric dark-left vignette — keeps 80%+ of the painting breathing */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              panel === "load"
+                ? "linear-gradient(96deg, rgba(9,9,10,0.92) 0%, rgba(9,9,10,0.78) 38%, rgba(9,9,10,0.22) 72%, rgba(9,9,10,0.52) 100%), linear-gradient(180deg, rgba(9,9,10,0.5) 0%, rgba(9,9,10,0.12) 40%, rgba(9,9,10,0.86) 100%)"
+                : "linear-gradient(96deg, rgba(9,9,10,0.88) 0%, rgba(9,9,10,0.62) 30%, rgba(9,9,10,0.14) 64%, rgba(9,9,10,0.34) 100%), linear-gradient(180deg, rgba(9,9,10,0.35) 0%, rgba(9,9,10,0.04) 45%, rgba(9,9,10,0.52) 100%)",
+          }}
+        />
+        <div className="loom-grain absolute inset-0" />
       </div>
 
+      {/* Main prestige CRPG landing stage */}
+      {panel === "title" ? (
+        <div className="relative z-10 flex h-[100dvh] flex-col justify-between px-7 py-9 sm:px-14 sm:py-12 lg:px-20 lg:py-14">
+          <header className="space-y-3">
+            <div className="flex items-center gap-3">
+              <LoomEmblem />
+              <span className="h-px w-10 bg-[#d9a952]/55" aria-hidden="true" />
+            </div>
+
+            <h1
+              className="font-display font-bold uppercase leading-[0.9] tracking-[0.16em] text-[#f5efe2] drop-shadow-[0_6px_28px_rgba(0,0,0,0.82)]"
+              style={{ fontSize: "clamp(3.5rem, 2.4rem + 4.8vw, 5.5rem)" }}
+            >
+              LOOM
+            </h1>
+
+            <div className="h-px w-20 bg-[#d9a952]/65" aria-hidden="true" />
+
+            <p className="max-w-xs font-serif text-[0.92rem] italic leading-relaxed text-[#d4ccbc]/90 drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)]">
+              An infinite canvas for living stories.
+            </p>
+          </header>
+
+          {isLocked ? (
+            <section className="max-w-xs space-y-4">
+              <div className="flex items-center gap-2 font-display text-sm font-semibold uppercase tracking-[0.18em] text-[#d9a952]">
+                <Lock className="h-3.5 w-3.5" />
+                Unlock Loom
+              </div>
+              <p className="font-serif text-xs italic leading-relaxed text-[#b5aa98]">
+                Enter your passcode to access synced worlds.
+              </p>
+              <form onSubmit={handleUnlock} className="space-y-4">
+                <input
+                  type="password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Passcode..."
+                  required
+                  className="loom-ink-input w-full py-2 text-sm"
+                />
+                {authError ? (
+                  <p className="font-mono text-xs text-[#e06a61]">{authError}</p>
+                ) : null}
+                <button
+                  type="submit"
+                  className="loom-cut-corner inline-flex min-h-[44px] items-center gap-3 bg-[#8e3226] px-6 py-2 font-display text-xs font-semibold uppercase tracking-[0.2em] text-[#f5f0e5] transition-colors hover:bg-[#a63a2c]"
+                >
+                  <span>Enter</span>
+                  <span aria-hidden="true">&#9654;</span>
+                </button>
+              </form>
+            </section>
+          ) : (
+            <main className="space-y-4">
+              {error ? (
+                <p className="max-w-sm border-l-2 border-[#d05147] pl-3 font-serif text-xs text-[#f0bdb8] drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
+                  {error}
+                </p>
+              ) : null}
+
+              <nav
+                ref={menuNavRef}
+                aria-label="Main menu"
+                onKeyDown={handleMenuKeyDown}
+                onMouseLeave={() => setHoverBackdropUrl(null)}
+                className="flex flex-col items-start gap-2.5 sm:gap-3.5"
+              >
+                {latestStory ? (
+                  <div className="space-y-0.5">
+                    <Link
+                      href={`/play/${latestStory.id}`}
+                      onMouseEnter={() =>
+                        setHoverBackdropUrl(latestStory.coverImageUrl ?? null)
+                      }
+                      onFocus={() =>
+                        setHoverBackdropUrl(latestStory.coverImageUrl ?? null)
+                      }
+                      className={menuItemClass}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 rotate-45 bg-[#d9a952] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+                      />
+                      <span className="-ml-5 transition-[margin] duration-200 group-hover:ml-0 group-focus-visible:ml-0">
+                        Continue
+                      </span>
+                    </Link>
+                    <div className="pl-0.5 font-serif text-xs italic text-[#b9b09f]/80 drop-shadow-[0_1px_10px_rgba(0,0,0,0.9)]">
+                      {latestStory.title} · Turn{" "}
+                      {String(latestStory.currentTurn).padStart(2, "0")}
+                    </div>
+                  </div>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoverBackdropUrl(null);
+                    setCreateOpen(true);
+                  }}
+                  onMouseEnter={() => setHoverBackdropUrl(null)}
+                  className={menuItemClass}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rotate-45 bg-[#d9a952] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+                  />
+                  <span className="-ml-5 transition-[margin] duration-200 group-hover:ml-0 group-focus-visible:ml-0">
+                    New Story
+                  </span>
+                </button>
+
+                {stories.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLoadId(stories[0]?.id ?? null);
+                      setConfirmDeleteId(null);
+                      setPanel("load");
+                    }}
+                    onMouseEnter={() =>
+                      setHoverBackdropUrl(latestStory?.coverImageUrl ?? null)
+                    }
+                    className={menuItemClass}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 rotate-45 bg-[#d9a952] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+                    />
+                    <span className="-ml-5 flex items-baseline gap-2.5 transition-[margin] duration-200 group-hover:ml-0 group-focus-visible:ml-0">
+                      <span>Load Story</span>
+                      <span className="font-mono text-xs font-normal tracking-[0.08em] text-[#a99e90]/80">
+                        {String(stories.length).padStart(2, "0")}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoverBackdropUrl(null);
+                    setSettingsOpen(true);
+                  }}
+                  onMouseEnter={() => setHoverBackdropUrl(null)}
+                  className={menuItemClass}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rotate-45 bg-[#d9a952] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+                  />
+                  <span className="-ml-5 transition-[margin] duration-200 group-hover:ml-0 group-focus-visible:ml-0">
+                    Settings
+                  </span>
+                </button>
+
+                {loading ? (
+                  <div className="flex items-center gap-2 pt-2 font-mono text-[0.7rem] uppercase tracking-[0.14em] text-[#b5aa98]/75">
+                    <Loader2 className="h-3 w-3 animate-spin text-[#d9a952]" />
+                    Loading
+                  </div>
+                ) : null}
+              </nav>
+            </main>
+          )}
+
+          <footer className="flex items-center gap-2 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#b5aa98]/65 drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]">
+            <span
+              className={`inline-block h-1.5 w-1.5 rounded-full ${
+                status?.backend === "supabase" ? "bg-[#7f9468]" : "bg-[#d9a952]"
+              }`}
+            />
+            <span>
+              {status?.backend === "supabase" ? "Cloud Sync" : "Local Sync"}
+            </span>
+          </footer>
+        </div>
+      ) : null}
+
+      {/* FULL-BLEED LOAD STORY GALLERY (ZERO cards, ZERO embedded mini-thumbnails) */}
+      {panel === "load" && !isLocked ? (
+        <div className="fixed inset-0 z-30 flex h-[100dvh] flex-col justify-between">
+          <header className="border-b border-[#342e27]/70">
+            <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-4 px-5 py-3 sm:px-10 lg:px-14">
+              <div className="flex min-w-0 items-center gap-4 sm:gap-5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanel("title");
+                    setHoverBackdropUrl(null);
+                    setConfirmDeleteId(null);
+                  }}
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#c8bfb0] transition-colors hover:text-[#faf4e8]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 text-[#d9a952]" />
+                  <span>Return</span>
+                </button>
+                <span className="h-6 w-px bg-[#363028]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h2 className="font-display text-xl font-semibold uppercase tracking-[0.09em] text-[#f5efe2] sm:text-2xl">
+                    Saved Worlds
+                  </h2>
+                  <p className="font-mono text-[0.66rem] uppercase tracking-[0.14em] text-[#a99e90]">
+                    {stories.length} saved
+                  </p>
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className="hidden border border-[#3a332b] px-1.5 py-0.5 font-mono text-[0.62rem] uppercase tracking-[0.12em] text-[#8c8579] sm:inline"
+              >
+                ESC
+              </span>
+            </div>
+          </header>
+
+          <div className="mx-auto grid min-h-0 w-full max-w-[1440px] flex-1 gap-8 px-5 py-6 sm:px-10 lg:grid-cols-[minmax(300px,420px)_minmax(0,1fr)] lg:gap-16 lg:px-14 lg:py-10">
+            {/* Left unboxed numbered vertical list */}
+            <div className="loom-scroll min-h-0 overflow-y-auto pr-1 pb-[env(safe-area-inset-bottom)]">
+              <ul className="divide-y divide-[#2f2922]/85 border-t border-b border-[#2f2922]/85">
+                {stories.map((story, idx) => {
+                  const active = focusedLoadStory?.id === story.id;
+                  const confirming = confirmDeleteId === story.id;
+                  return (
+                    <li
+                      key={story.id}
+                      onMouseEnter={() => {
+                        setSelectedLoadId(story.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="py-3.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedLoadId(story.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        onFocus={() => setSelectedLoadId(story.id)}
+                        className="group flex min-h-[44px] w-full items-start gap-3.5 text-left focus-visible:outline-none"
+                      >
+                        <span className="mt-1 flex w-6 shrink-0 items-center justify-center">
+                          {active ? (
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rotate-45 bg-[#d9a952]"
+                            />
+                          ) : (
+                            <span className="font-mono text-xs text-[#8a8174]">
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span
+                            className={`block truncate font-display text-lg uppercase tracking-[0.07em] transition-colors ${
+                              active
+                                ? "font-semibold text-[#faf4e8]"
+                                : "font-medium text-[#cfc6b6] group-hover:text-[#f5efe2]"
+                            }`}
+                          >
+                            {story.title}
+                          </span>
+                          <span className="mt-0.5 block truncate font-serif text-xs italic text-[#a99e90]">
+                            {story.currentSceneTitle} &mdash; Turn{" "}
+                            {String(story.currentTurn).padStart(2, "0")}
+                          </span>
+                        </span>
+                      </button>
+
+                      {/* Mobile inline actions when selected */}
+                      {active ? (
+                        <div className="mt-3 flex items-center gap-5 pl-9 lg:hidden">
+                          <Link
+                            href={`/play/${story.id}`}
+                            className="inline-flex min-h-[44px] items-center gap-2 font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#f5efe2]"
+                          >
+                            <span className="h-1.5 w-1.5 rotate-45 bg-[#c95d43]" />
+                            <span>Enter World &#9654;</span>
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(story.id)}
+                            className={`min-h-[44px] font-mono text-[0.68rem] uppercase tracking-[0.12em] ${
+                              confirming
+                                ? "text-[#f07d73]"
+                                : "text-[#8c8579] hover:text-[#e06a61]"
+                            }`}
+                          >
+                            {confirming ? "Confirm Delete?" : "Delete"}
+                          </button>
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            {/* Right unobstructed painted panorama + lower-right unboxed vignette */}
+            {focusedLoadStory ? (
+              <div className="hidden flex-col justify-end lg:flex">
+                <div className="ml-auto max-w-md space-y-3 text-right drop-shadow-[0_4px_20px_rgba(0,0,0,0.92)]">
+                  <div className="font-mono text-[0.7rem] uppercase tracking-[0.18em] text-[#e5be6d]">
+                    Turn {String(focusedLoadStory.currentTurn).padStart(2, "0")} ·{" "}
+                    {focusedLoadStory.nodeCount} Scenes
+                  </div>
+                  <h3 className="loom-headline font-display text-4xl font-semibold uppercase tracking-[0.06em] text-[#faf4e8]">
+                    {focusedLoadStory.title}
+                  </h3>
+                  <p className="font-serif text-sm italic text-[#d9d0bf]">
+                    {focusedLoadStory.currentSceneTitle}
+                  </p>
+                  <p className="loom-prose line-clamp-3 font-serif text-[0.88rem] leading-relaxed text-[#c6beae]">
+                    {focusedLoadStory.premise}
+                  </p>
+
+                  <div className="flex items-center justify-end gap-6 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(focusedLoadStory.id)}
+                      className={`min-h-[44px] font-mono text-xs uppercase tracking-[0.14em] transition-colors ${
+                        confirmDeleteId === focusedLoadStory.id
+                          ? "text-[#f07d73] underline"
+                          : "text-[#9c9486] hover:text-[#e06a61]"
+                      }`}
+                    >
+                      {confirmDeleteId === focusedLoadStory.id
+                        ? "Confirm Delete?"
+                        : "Delete"}
+                    </button>
+                    <Link
+                      href={`/play/${focusedLoadStory.id}`}
+                      className="loom-cut-corner inline-flex min-h-[46px] items-center gap-3 bg-[#8e3226] px-7 py-2.5 font-display text-sm font-semibold uppercase tracking-[0.2em] text-[#faf4e8] transition-colors hover:bg-[#a63a2c]"
+                    >
+                      <span>Enter World</span>
+                      <span aria-hidden="true" className="text-xs">
+                        &#9654;
+                      </span>
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* FULL-BLEED NEW STORY OPEN FOLIO SPREAD */}
       <ModalDialog
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Open New Chronicle"
-        subtitle="Demo mode ships with local impasto oil paintings. Swap live providers anytime in Settings."
-        maxWidthClass="max-w-2xl"
+        title="Begin a New Story"
+        subtitle="Start from a blank canvas in any genre, or pick a ready-made story seed."
+        maxWidthClass="max-w-5xl"
+        backdropImageUrl={selectedSeedCover}
       >
-        <form onSubmit={handleCreate} className="space-y-4">
-          <div className="grid gap-2 sm:grid-cols-3">
-            {STORY_PRESETS.map((preset) => (
+        <form
+          onSubmit={handleCreate}
+          className="grid gap-10 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-16"
+        >
+          {/* Left bare-text Spark & Rules rail (ZERO boxes) */}
+          <div className="space-y-7">
+            <div className="space-y-2.5">
+              <div className="font-mono text-[0.68rem] uppercase tracking-[0.18em] text-[#9c9486]">
+                Choose a Spark
+              </div>
+              <div className="flex flex-col items-start gap-1">
+                {[
+                  {
+                    id: "blank",
+                    num: "00",
+                    label: "Blank Canvas",
+                    sub: "Any Genre",
+                  },
+                  ...STORY_PRESETS.map((p, i) => ({
+                    id: p.id,
+                    num: String(i + 1).padStart(2, "0"),
+                    label: p.title,
+                    sub: p.genre,
+                  })),
+                ].map((seed) => {
+                  const active = selectedSeed === seed.id;
+                  return (
+                    <button
+                      key={seed.id}
+                      type="button"
+                      onClick={() => applySeed(seed.id)}
+                      className="group flex min-h-[44px] w-full items-start gap-3 py-1.5 text-left focus-visible:outline-none"
+                    >
+                      <span className="mt-1.5 flex w-5 shrink-0 items-center justify-center">
+                        {active ? (
+                          <span className="h-2 w-2 rotate-45 bg-[#d9a952]" />
+                        ) : (
+                          <span className="font-mono text-[0.68rem] text-[#7d7468]">
+                            {seed.num}
+                          </span>
+                        )}
+                      </span>
+                      <span className="min-w-0">
+                        <span
+                          className={`block truncate font-display text-sm uppercase tracking-[0.09em] transition-colors ${
+                            active
+                              ? "font-semibold text-[#faf4e8]"
+                              : "font-medium text-[#b5aa98] group-hover:text-[#f2ebdc]"
+                          }`}
+                        >
+                          {seed.label}
+                        </span>
+                        <span className="block font-serif text-[0.72rem] italic text-[#8a8174]">
+                          {seed.sub}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
+              <InlineStepper
+                label="Rules"
+                value={
+                  defaultModelConfig.enableSkillChecks ? "2d6 Checks" : "Narrative"
+                }
+                onPrev={() =>
+                  setDefaultModelConfig((p) => ({
+                    ...p,
+                    enableSkillChecks: !p.enableSkillChecks,
+                  }))
+                }
+                onNext={() =>
+                  setDefaultModelConfig((p) => ({
+                    ...p,
+                    enableSkillChecks: !p.enableSkillChecks,
+                  }))
+                }
+              />
+              <InlineStepper
+                label="Text"
+                value={
+                  defaultModelConfig.textProvider === "custom"
+                    ? "Custom"
+                    : getTextProviderMeta(
+                        defaultModelConfig.textProvider
+                      ).label.split(" ")[0]
+                }
+                onPrev={() => cycleTextProvider(-1)}
+                onNext={() => cycleTextProvider(1)}
+              />
+              <InlineStepper
+                label="Art"
+                value={
+                  defaultModelConfig.imageProvider === "mock"
+                    ? "Demo Oil"
+                    : getImageProviderMeta(
+                        defaultModelConfig.imageProvider
+                      ).label.split(" ")[0]
+                }
+                onPrev={() => cycleImageProvider(-1)}
+                onNext={() => cycleImageProvider(1)}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCreateOpen(false);
+                setSettingsOpen(true);
+              }}
+              className="font-mono text-[0.7rem] uppercase tracking-[0.14em] text-[#a99e90] transition-colors hover:text-[#d9a952]"
+            >
+              All Settings &rarr;
+            </button>
+          </div>
+
+          {/* Right Open Folio — write directly onto dark linen */}
+          <div className="flex flex-col justify-between gap-8">
+            <div className="space-y-7">
+              <div>
+                <label
+                  htmlFor="new-story-title"
+                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
+                >
+                  Title
+                </label>
+                <input
+                  id="new-story-title"
+                  type="text"
+                  required
+                  placeholder="Untitled Story..."
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="loom-ink-input w-full py-2 font-display text-3xl font-semibold uppercase tracking-[0.06em] sm:text-4xl"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-story-genre"
+                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
+                >
+                  Genre &amp; Tone
+                </label>
+                <input
+                  id="new-story-genre"
+                  type="text"
+                  required
+                  placeholder="Any world — fantasy, sci-fi, slice of life, horror, romance..."
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  className="loom-ink-input w-full py-2 font-serif text-base italic"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-story-premise"
+                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
+                >
+                  Premise
+                </label>
+                <textarea
+                  id="new-story-premise"
+                  rows={4}
+                  required
+                  minLength={10}
+                  placeholder="Describe the world, who you are, and the moment the story begins..."
+                  value={premise}
+                  onChange={(e) => setPremise(e.target.value)}
+                  className="loom-ink-input w-full resize-none py-2 font-serif text-[0.98rem] leading-[1.75]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-story-art"
+                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
+                >
+                  Art Direction
+                </label>
+                <textarea
+                  id="new-story-art"
+                  rows={2}
+                  required
+                  value={artStyle}
+                  onChange={(e) => setArtStyle(e.target.value)}
+                  className="loom-ink-input w-full resize-none py-1.5 font-serif text-sm italic leading-relaxed text-[#d4ccbc]"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end border-t border-[#2b251f] pt-5">
               <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyPreset(preset.id)}
-                className={`border px-3 py-2 text-left text-xs transition-colors ${
-                  selectedPreset === preset.id
-                    ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
-                    : "border-[#2a2622] bg-[#171513] text-[#9c9486] hover:text-[#ebe4d6]"
-                }`}
+                type="submit"
+                disabled={creating}
+                className="loom-cut-corner inline-flex min-h-[48px] items-center gap-3 bg-[#8e3226] px-8 py-2.5 font-display text-sm font-semibold uppercase tracking-[0.2em] text-[#faf4e8] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
               >
-                <div className="font-serif text-sm font-semibold">
-                  {preset.title}
-                </div>
-                <div className="mt-0.5 font-sans text-[9.5px] uppercase tracking-[0.12em] opacity-75">
-                  {preset.genre}
-                </div>
+                <span>{creating ? "Opening Scene..." : "Begin Story"}</span>
+                <span aria-hidden="true" className="text-xs">
+                  &#9654;
+                </span>
               </button>
-            ))}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block space-y-1 text-xs">
-              <span className="text-[#8c8579]">Title</span>
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
-              />
-            </label>
-            <label className="block space-y-1 text-xs">
-              <span className="text-[#8c8579]">Genre</span>
-              <input
-                type="text"
-                required
-                value={genre}
-                onChange={(e) => setGenre(e.target.value)}
-                className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
-              />
-            </label>
-          </div>
-
-          <label className="block space-y-1 text-xs">
-            <span className="text-[#8c8579]">Premise</span>
-            <textarea
-              rows={3}
-              required
-              minLength={10}
-              value={premise}
-              onChange={(e) => setPremise(e.target.value)}
-              className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 font-serif text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1 text-xs">
-            <span className="text-[#8c8579]">Painting Direction</span>
-            <input
-              type="text"
-              required
-              value={artStyle}
-              onChange={(e) => setArtStyle(e.target.value)}
-              className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 text-sm text-[#f2ece0] focus:border-[#d9a952] focus:outline-none"
-            />
-          </label>
-
-          <div className="grid gap-3 border border-[#2a2622] bg-[#171513] p-3.5 sm:grid-cols-2">
-            <label className="block space-y-1 text-xs">
-              <span className="text-[#8c8579]">Text Provider</span>
-              <select
-                value={modelConfig.textProvider}
-                onChange={(e) => {
-                  const provider = e.target.value as TextProviderId;
-                  const meta = getTextProviderMeta(provider);
-                  setModelConfig((prev) => ({
-                    ...prev,
-                    textProvider: provider,
-                    textModel: meta.models[0]?.id ?? "",
-                  }));
-                }}
-                className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 text-sm text-[#f2ece0]"
-              >
-                {TEXT_PROVIDERS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1 text-xs">
-              <span className="text-[#8c8579]">Image Provider</span>
-              <select
-                value={modelConfig.imageProvider}
-                onChange={(e) => {
-                  const provider = e.target.value as ImageProviderId;
-                  const meta = getImageProviderMeta(provider);
-                  setModelConfig((prev) => ({
-                    ...prev,
-                    imageProvider: provider,
-                    imageModel: meta.models[0]?.id ?? "",
-                  }));
-                }}
-                className="w-full border border-[#342f29] bg-[#100f0e] px-3 py-2 text-sm text-[#f2ece0]"
-              >
-                {IMAGE_PROVIDERS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                setModelConfig((prev) => ({ ...prev, enableSkillChecks: true }))
-              }
-              className={`border px-3 py-2.5 text-left text-xs transition-colors ${
-                modelConfig.enableSkillChecks
-                  ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
-                  : "border-[#2a2622] bg-[#171513] text-[#9c9486] hover:text-[#ebe4d6]"
-              }`}
-            >
-              <div className="font-sans text-[10.5px] font-bold uppercase tracking-[0.12em]">
-                Skill Checks (2d6)
-              </div>
-              <div className="mt-0.5 text-[11px] opacity-80">
-                White &amp; Red dice checks with live odds
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setModelConfig((prev) => ({ ...prev, enableSkillChecks: false }))
-              }
-              className={`border px-3 py-2.5 text-left text-xs transition-colors ${
-                !modelConfig.enableSkillChecks
-                  ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
-                  : "border-[#2a2622] bg-[#171513] text-[#9c9486] hover:text-[#ebe4d6]"
-              }`}
-            >
-              <div className="font-sans text-[10.5px] font-bold uppercase tracking-[0.12em]">
-                Narrative Only
-              </div>
-              <div className="mt-0.5 text-[11px] opacity-80">
-                Pure CYOA choices — no dice rolls
-              </div>
-            </button>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setCreateOpen(false)}
-              className="border border-[#342f29] px-4 py-2 font-sans text-[11px] font-bold uppercase tracking-[0.14em] text-[#9c9486] hover:text-[#f2ece0]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={creating}
-              className="bg-[#8e3226] px-5 py-2 font-sans text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#f5f0e5] hover:bg-[#a83b2d] disabled:opacity-60"
-            >
-              {creating ? "Painting Scene..." : "Begin"}
-            </button>
+            </div>
           </div>
         </form>
       </ModalDialog>
+
+      {/* Full-bleed Settings screen right from Title Screen */}
+      <ModelSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        modelConfig={defaultModelConfig}
+        serverStatus={status}
+        backdropImageUrl={TITLE_CANVAS_URL}
+        onSaveConfig={handleSaveDefaultConfig}
+      />
     </div>
   );
 }

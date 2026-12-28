@@ -32,6 +32,70 @@ export function getAnthropicApiKey(override?: string): string {
   return key;
 }
 
+export const DEFAULT_CUSTOM_OPENAI_BASE_URL = "https://api.refuseless.com/v1";
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "[::1]" ||
+    normalized === "::1"
+  );
+}
+
+export function getCustomOpenAIBaseUrl(override?: string): string {
+  const raw =
+    override?.trim() ||
+    process.env.CUSTOM_OPENAI_BASE_URL?.trim() ||
+    DEFAULT_CUSTOM_OPENAI_BASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      `Invalid custom OpenAI-compatible Base URL: "${raw}". Provide a full URL such as https://api.refuseless.com/v1.`
+    );
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "https:") {
+    return parsed.href.replace(/\/+$/, "");
+  }
+  if (protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
+    return parsed.href.replace(/\/+$/, "");
+  }
+  throw new Error(
+    `Unsafe custom Base URL protocol (${parsed.protocol}) for "${parsed.hostname}". Use https:// or a loopback address (localhost, 127.0.0.1, [::1]).`
+  );
+}
+
+export function getCustomOpenAIApiKey(
+  override?: string,
+  baseUrl?: string
+): string {
+  const key =
+    override?.trim() ||
+    process.env.CUSTOM_OPENAI_API_KEY?.trim() ||
+    process.env.REFUSELESS_API_KEY?.trim();
+  if (key) return key;
+
+  if (baseUrl) {
+    try {
+      const parsed = new URL(baseUrl);
+      if (isLoopbackHostname(parsed.hostname)) {
+        return "local-no-key";
+      }
+    } catch {
+      // Fall through to MissingApiKeyError below.
+    }
+  }
+
+  throw new MissingApiKeyError(
+    "Custom OpenAI-Compatible",
+    "CUSTOM_OPENAI_API_KEY"
+  );
+}
+
 export function getOpenRouterApiKey(override?: string): string {
   const key = override?.trim() || process.env.OPENROUTER_API_KEY?.trim();
   if (!key) throw new MissingApiKeyError("OpenRouter", "OPENROUTER_API_KEY");
@@ -50,7 +114,8 @@ export function getFalApiKey(override?: string): string {
 export function resolveTextModel(
   provider: Exclude<TextProviderId, "mock">,
   modelId: string,
-  apiKeyOverride?: string
+  apiKeyOverride?: string,
+  customBaseUrl?: string
 ) {
   switch (provider) {
     case "google": {
@@ -81,6 +146,15 @@ export function resolveTextModel(
         },
       });
       return openrouter.chatModel(modelId);
+    }
+    case "custom": {
+      const baseURL = getCustomOpenAIBaseUrl(customBaseUrl);
+      const custom = createOpenAICompatible({
+        name: "custom",
+        baseURL,
+        apiKey: getCustomOpenAIApiKey(apiKeyOverride, baseURL),
+      });
+      return custom.chatModel(modelId);
     }
   }
 }
