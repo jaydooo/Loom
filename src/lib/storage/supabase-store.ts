@@ -1,0 +1,455 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type {
+  AssetTarget,
+  CharacterProfile,
+  LocationProfile,
+  ModelConfig,
+  Story,
+  StoryNode,
+  StorySummary,
+} from "../game/types";
+import type { StoryStore } from "./types";
+
+const ASSET_BUCKET = "loom-assets";
+
+interface StoryRow {
+  id: string;
+  title: string;
+  genre: string;
+  premise: string;
+  art_style: string;
+  current_node_id: string;
+  root_node_id: string;
+  model_config: ModelConfig;
+  characters: Record<string, CharacterProfile>;
+  locations: Record<string, LocationProfile>;
+  visited_node_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+interface NodeRow {
+  id: string;
+  story_id: string;
+  parent_node_id: string | null;
+  from_choice_id: string | null;
+  from_choice_label: string | null;
+  depth: number;
+  scene_title: string;
+  location_id: string;
+  mood: StoryNode["mood"];
+  narration: string;
+  dialogue: StoryNode["dialogue"];
+  choices: StoryNode["choices"];
+  state_patch: StoryNode["statePatch"];
+  state_snapshot: StoryNode["stateSnapshot"];
+  memory_summary: string;
+  generated_by: string;
+  created_at: string;
+}
+
+function rowToNode(row: NodeRow): StoryNode {
+  return {
+    id: row.id,
+    parentNodeId: row.parent_node_id,
+    fromChoiceId: row.from_choice_id,
+    fromChoiceLabel: row.from_choice_label,
+    depth: row.depth,
+    sceneTitle: row.scene_title,
+    locationId: row.location_id,
+    mood: row.mood,
+    narration: row.narration,
+    dialogue: row.dialogue,
+    choices: row.choices,
+    statePatch: row.state_patch,
+    stateSnapshot: row.state_snapshot,
+    memorySummary: row.memory_summary,
+    generatedBy: row.generated_by,
+    createdAt: row.created_at,
+  };
+}
+
+function nodeToRow(storyId: string, node: StoryNode): NodeRow {
+  return {
+    id: node.id,
+    story_id: storyId,
+    parent_node_id: node.parentNodeId,
+    from_choice_id: node.fromChoiceId,
+    from_choice_label: node.fromChoiceLabel,
+    depth: node.depth,
+    scene_title: node.sceneTitle,
+    location_id: node.locationId,
+    mood: node.mood,
+    narration: node.narration,
+    dialogue: node.dialogue,
+    choices: node.choices,
+    state_patch: node.statePatch,
+    state_snapshot: node.stateSnapshot,
+    memory_summary: node.memorySummary,
+    generated_by: node.generatedBy,
+    created_at: node.createdAt,
+  };
+}
+
+export class SupabaseStoryStore implements StoryStore {
+  readonly backend = "supabase" as const;
+  private client: SupabaseClient;
+
+  constructor(url: string, key: string) {
+    this.client = createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+
+  async listStories(): Promise<StorySummary[]> {
+    const { data, error } = await this.client
+      .from("stories")
+      .select("*")
+      .order("updated_at", { ascending: false });
+    if (error) throw new Error(`Supabase listStories failed: ${error.message}`);
+
+    const rows = (data ?? []) as StoryRow[];
+    const summaries: StorySummary[] = [];
+
+    for (const row of rows) {
+      const { data: currentNodeRow } = await this.client
+        .from("story_nodes")
+        .select("scene_title, depth, location_id")
+        .eq("id", row.current_node_id)
+        .maybeSingle();
+
+      const { count } = await this.client
+        .from("story_nodes")
+        .select("id", { count: "exact", head: true })
+        .eq("story_id", row.id);
+
+      const locId = (currentNodeRow as { location_id?: string } | null)?.location_id;
+      const loc = locId ? row.locations?.[locId] : undefined;
+
+      summaries.push({
+        id: row.id,
+        title: row.title,
+        genre: row.genre,
+        premise: row.premise,
+        artStyle: row.art_style,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        currentNodeId: row.current_node_id,
+        currentSceneTitle:
+          (currentNodeRow as { scene_title?: string } | null)?.scene_title ?? "Prologue",
+        currentTurn:
+          ((currentNodeRow as { depth?: number } | null)?.depth ?? 0) + 1,
+        nodeCount: count ?? 1,
+        coverImageUrl: loc?.imageUrl,
+        modelConfig: row.model_config,
+      });
+    }
+
+    return summaries;
+  }
+
+  async getStory(id: string): Promise<Story | null> {
+    const { data: storyData, error: storyError } = await this.client
+      .from("stories")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (storyError) {
+      throw new Error(`Supabase getStory failed: ${storyError.message}`);
+    }
+    if (!storyData) return null;
+
+    const { data: nodeData, error: nodeError } = await this.client
+      .from("story_nodes")
+      .select("*")
+      .eq("story_id", id);
+    if (nodeError) {
+      throw new Error(`Supabase getStory nodes failed: ${nodeError.message}`);
+    }
+
+    const row = storyData as StoryRow;
+    const nodes: Record<string, StoryNode> = {};
+    for (const nodeRow of (nodeData ?? []) as NodeRow[]) {
+      nodes[nodeRow.id] = rowToNode(nodeRow);
+    }
+
+    return {
+      id: row.id,
+      title: row.title,
+      genre: row.genre,
+      premise: row.premise,
+      artStyle: row.art_style,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      currentNodeId: row.current_node_id,
+      rootNodeId: row.root_node_id,
+      modelConfig: row.model_config,
+      characters: row.characters ?? {},
+      locations: row.locations ?? {},
+      nodes,
+      visitedNodeIds: row.visited_node_ids ?? [row.root_node_id],
+    };
+  }
+
+  async createStory(story: Story): Promise<Story> {
+    const { error: storyError } = await this.client.from("stories").insert({
+      id: story.id,
+      title: story.title,
+      genre: story.genre,
+      premise: story.premise,
+      art_style: story.artStyle,
+      current_node_id: story.currentNodeId,
+      root_node_id: story.rootNodeId,
+      model_config: story.modelConfig,
+      characters: story.characters,
+      locations: story.locations,
+      visited_node_ids: story.visitedNodeIds,
+      created_at: story.createdAt,
+      updated_at: story.updatedAt,
+    });
+    if (storyError) {
+      throw new Error(`Supabase createStory failed: ${storyError.message}`);
+    }
+
+    const nodeRows = Object.values(story.nodes).map((node) =>
+      nodeToRow(story.id, node)
+    );
+    if (nodeRows.length > 0) {
+      const { error: nodeError } = await this.client
+        .from("story_nodes")
+        .insert(nodeRows);
+      if (nodeError) {
+        throw new Error(`Supabase createStory nodes failed: ${nodeError.message}`);
+      }
+    }
+
+    return story;
+  }
+
+  async upsertNodeAndRegistries(
+    storyId: string,
+    node: StoryNode,
+    newCharacters?: Record<string, CharacterProfile>,
+    newLocations?: Record<string, LocationProfile>,
+    options?: { replaceExisting?: boolean }
+  ): Promise<StoryNode | null> {
+    let nodeToSave = node;
+    // Check existing branch first to guarantee idempotent concurrent prefetches or in-place replacement.
+    if (node.parentNodeId && node.fromChoiceId) {
+      const { data: existing } = await this.client
+        .from("story_nodes")
+        .select("*")
+        .eq("story_id", storyId)
+        .eq("parent_node_id", node.parentNodeId)
+        .eq("from_choice_id", node.fromChoiceId)
+        .maybeSingle();
+      if (existing) {
+        if (!options?.replaceExisting) {
+          return rowToNode(existing as NodeRow);
+        }
+        nodeToSave = { ...node, id: (existing as NodeRow).id };
+      }
+    }
+
+    const row = nodeToRow(storyId, nodeToSave);
+    const { error: writeError } = options?.replaceExisting
+      ? await this.client
+          .from("story_nodes")
+          .upsert(row, { onConflict: "id" })
+      : await this.client.from("story_nodes").insert(row);
+
+    if (writeError) {
+      // Unique index collision from concurrent identical prefetch — fetch winner.
+      if (!options?.replaceExisting && node.parentNodeId && node.fromChoiceId) {
+        const { data: winner } = await this.client
+          .from("story_nodes")
+          .select("*")
+          .eq("story_id", storyId)
+          .eq("parent_node_id", node.parentNodeId)
+          .eq("from_choice_id", node.fromChoiceId)
+          .maybeSingle();
+        if (winner) return rowToNode(winner as NodeRow);
+      }
+      throw new Error(`Supabase write node failed: ${writeError.message}`);
+    }
+
+    if (
+      (newCharacters && Object.keys(newCharacters).length > 0) ||
+      (newLocations && Object.keys(newLocations).length > 0)
+    ) {
+      const { data: storyRow } = await this.client
+        .from("stories")
+        .select("characters, locations")
+        .eq("id", storyId)
+        .maybeSingle();
+
+      if (storyRow) {
+        const typed = storyRow as {
+          characters: Record<string, CharacterProfile>;
+          locations: Record<string, LocationProfile>;
+        };
+        const mergedCharacters = {
+          ...(newCharacters ?? {}),
+          ...(typed.characters ?? {}),
+        };
+        const mergedLocations = {
+          ...(newLocations ?? {}),
+          ...(typed.locations ?? {}),
+        };
+        await this.client
+          .from("stories")
+          .update({
+            characters: mergedCharacters,
+            locations: mergedLocations,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", storyId);
+      }
+    } else {
+      await this.client
+        .from("stories")
+        .update({ updated_at: new Date().toISOString() })
+        .eq("id", storyId);
+    }
+
+    return nodeToSave;
+  }
+
+  async updateCursor(
+    storyId: string,
+    nodeId: string
+  ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
+    const { data: storyRow } = await this.client
+      .from("stories")
+      .select("visited_node_ids")
+      .eq("id", storyId)
+      .maybeSingle();
+    if (!storyRow) return null;
+
+    const { data: nodeExists } = await this.client
+      .from("story_nodes")
+      .select("id")
+      .eq("story_id", storyId)
+      .eq("id", nodeId)
+      .maybeSingle();
+    if (!nodeExists) return null;
+
+    const visited = [
+      ...((storyRow as { visited_node_ids: string[] }).visited_node_ids ?? []),
+    ];
+    if (!visited.includes(nodeId)) visited.push(nodeId);
+    const updatedAt = new Date().toISOString();
+
+    const { error } = await this.client
+      .from("stories")
+      .update({
+        current_node_id: nodeId,
+        visited_node_ids: visited,
+        updated_at: updatedAt,
+      })
+      .eq("id", storyId);
+    if (error) throw new Error(`Supabase updateCursor failed: ${error.message}`);
+
+    return { currentNodeId: nodeId, visitedNodeIds: visited, updatedAt };
+  }
+
+  async updateModelConfig(
+    storyId: string,
+    modelConfig: ModelConfig
+  ): Promise<ModelConfig | null> {
+    const { data, error } = await this.client
+      .from("stories")
+      .update({
+        model_config: modelConfig,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", storyId)
+      .select("model_config")
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Supabase updateModelConfig failed: ${error.message}`);
+    }
+    return data ? (data as { model_config: ModelConfig }).model_config : null;
+  }
+
+  async updateAssetUrl(
+    storyId: string,
+    target: AssetTarget,
+    url: string
+  ): Promise<boolean> {
+    const { data: storyRow } = await this.client
+      .from("stories")
+      .select("characters, locations")
+      .eq("id", storyId)
+      .maybeSingle();
+    if (!storyRow) return false;
+
+    const typed = storyRow as {
+      characters: Record<string, CharacterProfile>;
+      locations: Record<string, LocationProfile>;
+    };
+
+    if (target.kind === "location") {
+      const loc = typed.locations[target.targetId];
+      if (!loc) return false;
+      loc.imageUrl = url;
+      await this.client
+        .from("stories")
+        .update({ locations: typed.locations, updated_at: new Date().toISOString() })
+        .eq("id", storyId);
+      return true;
+    }
+
+    const char = typed.characters[target.targetId];
+    if (!char || !target.expression) return false;
+    char.portraits[target.expression] = url;
+    await this.client
+      .from("stories")
+      .update({ characters: typed.characters, updated_at: new Date().toISOString() })
+      .eq("id", storyId);
+    return true;
+  }
+
+  async deleteStory(id: string): Promise<boolean> {
+    const { error } = await this.client.from("stories").delete().eq("id", id);
+    if (error) throw new Error(`Supabase deleteStory failed: ${error.message}`);
+    return true;
+  }
+
+  async saveAsset(
+    storyId: string,
+    key: string,
+    buffer: Buffer,
+    contentType: string
+  ): Promise<string> {
+    const safeKey = key.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const storagePath = `${storyId}/${safeKey}`;
+
+    const { error } = await this.client.storage
+      .from(ASSET_BUCKET)
+      .upload(storagePath, buffer, {
+        contentType,
+        upsert: true,
+        cacheControl: "31536000",
+      });
+
+    if (error) {
+      // Fallback gracefully to data URI if the storage bucket hasn't been created yet.
+      return `data:${contentType};base64,${buffer.toString("base64")}`;
+    }
+
+    const { data } = this.client.storage
+      .from(ASSET_BUCKET)
+      .getPublicUrl(storagePath);
+
+    await this.client.from("story_assets").upsert({
+      id: `${storyId}:${safeKey}`,
+      story_id: storyId,
+      asset_key: safeKey,
+      url: data.publicUrl,
+      content_type: contentType,
+    });
+
+    return data.publicUrl;
+  }
+}

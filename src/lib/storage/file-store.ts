@@ -1,0 +1,284 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import type {
+  AssetTarget,
+  CharacterProfile,
+  LocationProfile,
+  ModelConfig,
+  Story,
+  StoryNode,
+  StorySummary,
+} from "../game/types";
+import type { StoryStore } from "./types";
+
+const DATA_ROOT = path.join(process.cwd(), ".loom-data");
+const STORIES_DIR = path.join(DATA_ROOT, "stories");
+const ASSETS_DIR = path.join(DATA_ROOT, "assets");
+
+function sanitizeId(raw: string): string {
+  const clean = raw.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!clean) {
+    throw new Error("Invalid identifier.");
+  }
+  return clean;
+}
+
+function storyPath(id: string): string {
+  return path.join(STORIES_DIR, `${sanitizeId(id)}.json`);
+}
+
+// Per-story async mutex so concurrent Depth-1 prefetch writes merge safely.
+const storyLocks = new Map<string, Promise<unknown>>();
+
+async function withStoryLock<T>(storyId: string, fn: () => Promise<T>): Promise<T> {
+  const key = sanitizeId(storyId);
+  const previous = storyLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => gate);
+  storyLocks.set(key, chained);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (storyLocks.get(key) === chained) {
+      storyLocks.delete(key);
+    }
+  }
+}
+
+async function ensureDirs(): Promise<void> {
+  await fs.mkdir(STORIES_DIR, { recursive: true });
+  await fs.mkdir(ASSETS_DIR, { recursive: true });
+}
+
+async function readStoryRaw(id: string): Promise<Story | null> {
+  try {
+    const raw = await fs.readFile(storyPath(id), "utf8");
+    return JSON.parse(raw) as Story;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+async function writeStoryAtomic(story: Story): Promise<void> {
+  await ensureDirs();
+  const target = storyPath(story.id);
+  const temp = `${target}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(temp, JSON.stringify(story, null, 2), "utf8");
+  await fs.rename(temp, target);
+}
+
+export class LocalFileStoryStore implements StoryStore {
+  readonly backend = "local" as const;
+
+  async listStories(): Promise<StorySummary[]> {
+    await ensureDirs();
+    const files = await fs.readdir(STORIES_DIR);
+    const summaries: StorySummary[] = [];
+
+    for (const file of files) {
+      if (!file.endsWith(".json")) continue;
+      const id = file.slice(0, -5);
+      const story = await readStoryRaw(id);
+      if (!story) continue;
+      const current = story.nodes[story.currentNodeId] ?? story.nodes[story.rootNodeId];
+      const coverLocation = current ? story.locations[current.locationId] : undefined;
+      summaries.push({
+        id: story.id,
+        title: story.title,
+        genre: story.genre,
+        premise: story.premise,
+        artStyle: story.artStyle,
+        createdAt: story.createdAt,
+        updatedAt: story.updatedAt,
+        currentNodeId: story.currentNodeId,
+        currentSceneTitle: current?.sceneTitle ?? "Prologue",
+        currentTurn: current ? current.depth + 1 : 1,
+        nodeCount: Object.keys(story.nodes).length,
+        coverImageUrl: coverLocation?.imageUrl,
+        modelConfig: story.modelConfig,
+      });
+    }
+
+    return summaries.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  }
+
+  async getStory(id: string): Promise<Story | null> {
+    await ensureDirs();
+    return readStoryRaw(id);
+  }
+
+  async createStory(story: Story): Promise<Story> {
+    return withStoryLock(story.id, async () => {
+      await writeStoryAtomic(story);
+      return story;
+    });
+  }
+
+  async upsertNodeAndRegistries(
+    storyId: string,
+    node: StoryNode,
+    newCharacters?: Record<string, CharacterProfile>,
+    newLocations?: Record<string, LocationProfile>,
+    options?: { replaceExisting?: boolean }
+  ): Promise<StoryNode | null> {
+    return withStoryLock(storyId, async () => {
+      const story = await readStoryRaw(storyId);
+      if (!story) return null;
+
+      let nodeToSave = node;
+      if (node.parentNodeId && node.fromChoiceId) {
+        const existing = Object.values(story.nodes).find(
+          (candidate) =>
+            candidate.parentNodeId === node.parentNodeId &&
+            candidate.fromChoiceId === node.fromChoiceId
+        );
+        if (existing) {
+          if (!options?.replaceExisting) return existing;
+          // Preserve existing branch ID when regenerating so references/cursors stay clean.
+          nodeToSave = { ...node, id: existing.id };
+        }
+      }
+
+      story.nodes[nodeToSave.id] = nodeToSave;
+
+      if (newCharacters) {
+        for (const [charId, profile] of Object.entries(newCharacters)) {
+          if (!story.characters[charId]) {
+            story.characters[charId] = profile;
+          }
+        }
+      }
+
+      if (newLocations) {
+        for (const [locId, profile] of Object.entries(newLocations)) {
+          if (!story.locations[locId]) {
+            story.locations[locId] = profile;
+          }
+        }
+      }
+
+      story.updatedAt = new Date().toISOString();
+      await writeStoryAtomic(story);
+      return nodeToSave;
+    });
+  }
+
+  async updateCursor(
+    storyId: string,
+    nodeId: string
+  ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
+    return withStoryLock(storyId, async () => {
+      const story = await readStoryRaw(storyId);
+      if (!story || !story.nodes[nodeId]) return null;
+
+      story.currentNodeId = nodeId;
+      if (!story.visitedNodeIds.includes(nodeId)) {
+        story.visitedNodeIds.push(nodeId);
+      }
+      story.updatedAt = new Date().toISOString();
+      await writeStoryAtomic(story);
+
+      return {
+        currentNodeId: story.currentNodeId,
+        visitedNodeIds: story.visitedNodeIds,
+        updatedAt: story.updatedAt,
+      };
+    });
+  }
+
+  async updateModelConfig(
+    storyId: string,
+    modelConfig: ModelConfig
+  ): Promise<ModelConfig | null> {
+    return withStoryLock(storyId, async () => {
+      const story = await readStoryRaw(storyId);
+      if (!story) return null;
+
+      story.modelConfig = modelConfig;
+      story.updatedAt = new Date().toISOString();
+      await writeStoryAtomic(story);
+      return story.modelConfig;
+    });
+  }
+
+  async updateAssetUrl(
+    storyId: string,
+    target: AssetTarget,
+    url: string
+  ): Promise<boolean> {
+    return withStoryLock(storyId, async () => {
+      const story = await readStoryRaw(storyId);
+      if (!story) return false;
+
+      if (target.kind === "location") {
+        const loc = story.locations[target.targetId];
+        if (!loc) return false;
+        loc.imageUrl = url;
+      } else {
+        const char = story.characters[target.targetId];
+        if (!char || !target.expression) return false;
+        char.portraits[target.expression] = url;
+      }
+
+      story.updatedAt = new Date().toISOString();
+      await writeStoryAtomic(story);
+      return true;
+    });
+  }
+
+  async deleteStory(id: string): Promise<boolean> {
+    return withStoryLock(id, async () => {
+      let deleted = false;
+      try {
+        await fs.unlink(storyPath(id));
+        deleted = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      const assetDir = path.join(ASSETS_DIR, sanitizeId(id));
+      await fs.rm(assetDir, { recursive: true, force: true });
+      return deleted;
+    });
+  }
+
+  async saveAsset(
+    storyId: string,
+    key: string,
+    buffer: Buffer,
+    _contentType: string
+  ): Promise<string> {
+    const safeStoryId = sanitizeId(storyId);
+    const safeKey = path.basename(key).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const dir = path.join(ASSETS_DIR, safeStoryId);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, safeKey), buffer);
+    return `/api/assets/${safeStoryId}/${safeKey}`;
+  }
+}
+
+export function getLocalAssetPath(storyId: string, filename: string): string | null {
+  const safeStoryId = storyId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const safeFile = path.basename(filename);
+  if (!safeStoryId || safeStoryId !== storyId || safeFile !== filename) {
+    return null;
+  }
+  if (!/^[a-zA-Z0-9._-]+$/.test(safeFile)) {
+    return null;
+  }
+  const resolved = path.resolve(ASSETS_DIR, safeStoryId, safeFile);
+  if (!resolved.startsWith(path.resolve(ASSETS_DIR) + path.sep)) {
+    return null;
+  }
+  return resolved;
+}

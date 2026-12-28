@@ -1,0 +1,106 @@
+import { NextResponse } from "next/server";
+import { isRequestAuthorized } from "@/lib/auth";
+import { PrefetchSchema } from "@/lib/game/schema";
+import { generateBeat } from "@/lib/ai/story-generator";
+import { MissingApiKeyError } from "@/lib/ai/providers";
+import { getStoryStore } from "@/lib/storage";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!(await isRequestAuthorized())) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const parsed = PrefetchSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid prefetch payload.", issues: parsed.error.issues },
+      { status: 400 }
+    );
+  }
+
+  const { parentNodeId, choiceId, force = false } = parsed.data;
+  const store = getStoryStore();
+  const story = await store.getStory(id);
+  if (!story) {
+    return NextResponse.json({ error: "Story not found." }, { status: 404 });
+  }
+
+  const parentNode = story.nodes[parentNodeId];
+  if (!parentNode) {
+    return NextResponse.json({ error: "Parent node not found." }, { status: 404 });
+  }
+
+  const choice = parentNode.choices.find((c) => c.id === choiceId);
+  if (!choice) {
+    return NextResponse.json({ error: "Choice not found on node." }, { status: 404 });
+  }
+
+  // Idempotent cache hit if this branch was already pre-generated (unless force-regenerating).
+  if (!force) {
+    const cached = Object.values(story.nodes).find(
+      (n) => n.parentNodeId === parentNodeId && n.fromChoiceId === choiceId
+    );
+    if (cached) {
+      return NextResponse.json({ node: cached, cached: true });
+    }
+  }
+
+  const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
+  const textKeyOverride = request.headers.get("x-loom-text-key") ?? undefined;
+
+  try {
+    const generated = await generateBeat(
+      story,
+      parentNode,
+      choice,
+      modelConfig,
+      textKeyOverride,
+      request.signal
+    );
+
+    if (request.signal.aborted) {
+      return new NextResponse(null, { status: 499 });
+    }
+
+    const storedNode = await store.upsertNodeAndRegistries(
+      story.id,
+      generated.node,
+      generated.newCharacters,
+      generated.newLocations,
+      { replaceExisting: force }
+    );
+
+    return NextResponse.json({
+      node: storedNode ?? generated.node,
+      newCharacters: generated.newCharacters,
+      newLocations: generated.newLocations,
+      cached: false,
+    });
+  } catch (err) {
+    if (
+      request.signal.aborted ||
+      (err instanceof Error && err.name === "AbortError")
+    ) {
+      return new NextResponse(null, { status: 499 });
+    }
+    if (err instanceof MissingApiKeyError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    const message =
+      err instanceof Error ? err.message : "Failed to generate branch.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
