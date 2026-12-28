@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { isRequestAuthorized } from "@/lib/auth";
+import {
+  computeCheckModifiers,
+  getEffectiveCheck,
+  normalizeStats,
+  roll2d6Check,
+} from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
 import { generateBeat } from "@/lib/ai/story-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
@@ -60,6 +66,17 @@ export async function POST(
 
   const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
   const textKeyOverride = request.headers.get("x-loom-text-key") ?? undefined;
+  const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
+
+  let checkResult = undefined;
+  if (enableSkillChecks) {
+    const check = getEffectiveCheck(choice);
+    if (check) {
+      const modifiers = computeCheckModifiers(story, parentNode, choice, check);
+      const statValue = normalizeStats(parentNode.stateSnapshot.stats)[check.stat];
+      checkResult = roll2d6Check(check, statValue, modifiers);
+    }
+  }
 
   try {
     const generated = await generateBeat(
@@ -68,7 +85,8 @@ export async function POST(
       choice,
       modelConfig,
       textKeyOverride,
-      request.signal
+      request.signal,
+      checkResult
     );
 
     if (request.signal.aborted) {

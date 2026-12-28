@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { generateText, Output } from "ai";
+import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import {
   NextBeatSchema,
   OpeningBeatSchema,
@@ -13,9 +14,14 @@ import {
   createInitialGameState,
   type OpeningPromptInput,
 } from "../game/state-engine";
+import { inferCheckStat } from "../game/theme-styles";
 import type {
   CharacterProfile,
+  CheckDifficultyLabel,
+  CheckRollResult,
   Choice,
+  ChoiceCheck,
+  InnerVoiceStat,
   LocationProfile,
   ModelConfig,
   PrimitiveFlagValue,
@@ -51,18 +57,35 @@ function normalizeChoices(
     tone: string;
     hint: string | null;
     risk: "low" | "medium" | "high" | null;
-  }>
+    checkKind: "none" | "white" | "red";
+    checkStat: InnerVoiceStat | null;
+    checkDifficulty: CheckDifficultyLabel | null;
+  }>,
+  enableSkillChecks: boolean
 ): Choice[] {
   const mapped: Choice[] = rawChoices
     .filter((c) => c.label.trim().length > 0)
     .slice(0, 4)
-    .map((c, idx) => ({
-      id: c.id.trim() || `choice-${idx + 1}`,
-      label: c.label.trim(),
-      tone: c.tone.trim() || "bold",
-      hint: c.hint?.trim() || undefined,
-      risk: c.risk ?? undefined,
-    }));
+    .map((c, idx) => {
+      let check: ChoiceCheck | undefined;
+      if (enableSkillChecks && c.checkKind !== "none") {
+        const diffLabel: CheckDifficultyLabel = c.checkDifficulty ?? (c.checkKind === "red" ? "Challenging" : "Medium");
+        check = {
+          kind: c.checkKind,
+          stat: c.checkStat ?? inferCheckStat(c.tone),
+          difficulty: DIFFICULTY_TARGET[diffLabel],
+          difficultyLabel: diffLabel,
+        };
+      }
+      return {
+        id: c.id.trim() || `choice-${idx + 1}`,
+        label: c.label.trim(),
+        tone: c.tone.trim() || "insight",
+        hint: c.hint?.trim() || undefined,
+        risk: enableSkillChecks ? (c.risk ?? undefined) : undefined,
+        check,
+      };
+    });
 
   if (mapped.length >= 2) return mapped;
   const fallbackChoices: Choice[] = [
@@ -70,14 +93,14 @@ function normalizeChoices(
     {
       id: "press-forward",
       label: "Press forward and confront what waits ahead",
-      tone: "bold",
-      risk: "medium",
+      tone: "resolve",
+      risk: enableSkillChecks ? "medium" : undefined,
     },
     {
       id: "observe-carefully",
       label: "Step back and study the surroundings carefully",
-      tone: "analytical",
-      risk: "low",
+      tone: "insight",
+      risk: enableSkillChecks ? "low" : undefined,
     },
   ];
   return fallbackChoices.slice(0, 2);
@@ -102,6 +125,7 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
     statDeltas: {
       resolve: clampInt(input.statDeltas?.resolve ?? 0, -3, 3),
       insight: clampInt(input.statDeltas?.insight ?? 0, -3, 3),
+      psyche: clampInt(input.statDeltas?.psyche ?? 0, -3, 3),
       clout: clampInt(input.statDeltas?.clout ?? 0, -3, 3),
     },
   };
@@ -120,7 +144,7 @@ export async function generateOpening(
   abortSignal?: AbortSignal
 ): Promise<GeneratedOpeningResult> {
   if (modelConfig.textProvider === "mock") {
-    return buildMockOpening(input);
+    return buildMockOpening(input, modelConfig.enableSkillChecks ?? true);
   }
 
   const model = resolveTextModel(
@@ -129,10 +153,12 @@ export async function generateOpening(
     apiKeyOverride
   );
 
+  const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
+
   const result = await generateText({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
-    prompt: buildOpeningPrompt(input),
+    prompt: buildOpeningPrompt(input, enableSkillChecks),
     output: Output.object({
       schema: OpeningBeatSchema,
     }),
@@ -194,7 +220,7 @@ export async function generateOpening(
     narration: data.narration,
     dialogue,
     innerVoices,
-    choices: normalizeChoices(data.choices),
+    choices: normalizeChoices(data.choices, enableSkillChecks),
     statePatch,
     stateSnapshot,
     memorySummary: data.memorySummary,
@@ -217,15 +243,19 @@ export async function generateBeat(
   choice: Choice,
   modelConfig: ModelConfig,
   apiKeyOverride?: string,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  checkResult?: CheckRollResult
 ): Promise<GeneratedBeatResult> {
+  const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
   if (modelConfig.textProvider === "mock") {
     return buildMockContinuation(
       story,
       parentNode,
       choice,
       modelConfig.mockLatencyMs,
-      abortSignal
+      abortSignal,
+      checkResult,
+      enableSkillChecks
     );
   }
 
@@ -238,7 +268,13 @@ export async function generateBeat(
   const result = await generateText({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
-    prompt: buildContinuationPrompt(story, parentNode, choice),
+    prompt: buildContinuationPrompt(
+      story,
+      parentNode,
+      choice,
+      checkResult,
+      enableSkillChecks
+    ),
     output: Output.object({
       schema: NextBeatSchema,
     }),
@@ -289,11 +325,15 @@ export async function generateBeat(
 
   const statePatch = toStatePatch(data.statePatch);
   const nextDepth = parentNode.depth + 1;
+  const checkOutcome = checkResult
+    ? { checkKey: makeCheckKey(parentNode.id, choice.id), result: checkResult }
+    : undefined;
   const stateSnapshot = applyStatePatch(
     parentNode.stateSnapshot,
     statePatch,
     data.memorySummary,
-    nextDepth + 1
+    nextDepth + 1,
+    checkOutcome
   );
 
   const innerVoices = (data.innerVoices ?? [])
@@ -313,7 +353,8 @@ export async function generateBeat(
     narration: data.narration,
     dialogue,
     innerVoices,
-    choices: normalizeChoices(data.choices),
+    choices: normalizeChoices(data.choices, enableSkillChecks),
+    checkResult,
     statePatch,
     stateSnapshot,
     memorySummary: data.memorySummary,

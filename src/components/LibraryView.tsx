@@ -457,6 +457,45 @@ export function LibraryView() {
             </label>
           </div>
 
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setModelConfig((prev) => ({ ...prev, enableSkillChecks: true }))
+              }
+              className={`border px-3 py-2.5 text-left text-xs transition-colors ${
+                modelConfig.enableSkillChecks
+                  ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
+                  : "border-[#2a2622] bg-[#171513] text-[#9c9486] hover:text-[#ebe4d6]"
+              }`}
+            >
+              <div className="font-sans text-[10.5px] font-bold uppercase tracking-[0.12em]">
+                Skill Checks (2d6)
+              </div>
+              <div className="mt-0.5 text-[11px] opacity-80">
+                White &amp; Red dice checks with live odds
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setModelConfig((prev) => ({ ...prev, enableSkillChecks: false }))
+              }
+              className={`border px-3 py-2.5 text-left text-xs transition-colors ${
+                !modelConfig.enableSkillChecks
+                  ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
+                  : "border-[#2a2622] bg-[#171513] text-[#9c9486] hover:text-[#ebe4d6]"
+              }`}
+            >
+              <div className="font-sans text-[10.5px] font-bold uppercase tracking-[0.12em]">
+                Narrative Only
+              </div>
+              <div className="mt-0.5 text-[11px] opacity-80">
+                Pure CYOA choices — no dice rolls
+              </div>
+            </button>
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

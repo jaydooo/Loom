@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
+import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import { applyStatePatch, createInitialGameState } from "../game/state-engine";
 import type { OpeningPromptInput } from "../game/state-engine";
 import type {
   CharacterProfile,
+  CheckRollResult,
   Choice,
   Expression,
   InnerVoiceLine,
@@ -48,7 +50,10 @@ export interface MockOpeningResult {
   rootNode: StoryNode;
 }
 
-export function buildMockOpening(input: OpeningPromptInput): MockOpeningResult {
+export function buildMockOpening(
+  input: OpeningPromptInput,
+  enableSkillChecks = true
+): MockOpeningResult {
   const titleLower = input.title.toLowerCase();
   const isCinder = titleLower.includes("cinder");
   const isOrbital = titleLower.includes("orbital");
@@ -246,8 +251,7 @@ export function buildMockOpening(input: OpeningPromptInput): MockOpeningResult {
             ? "Follow the power spike down into the reactor service duct."
             : "Hold the receiver against the brass dividers and isolate the tower's frequency.",
         tone: "insight",
-        hint: "INSIGHT · Low",
-        risk: "low",
+        risk: enableSkillChecks ? "low" : undefined,
       },
       {
         id: "press-ally",
@@ -257,8 +261,15 @@ export function buildMockOpening(input: OpeningPromptInput): MockOpeningResult {
             ? `Demand ${charB.name}'s raw cold-sleep telemetry without the filter.`
             : `Look at Maren's thumb on the margin. \"Move your hand off tonight's entry.\"`,
         tone: "psyche",
-        hint: "PSYCHE · Medium",
-        risk: "medium",
+        risk: enableSkillChecks ? "medium" : undefined,
+        check: enableSkillChecks
+          ? {
+              kind: "white",
+              stat: "psyche",
+              difficulty: DIFFICULTY_TARGET.Medium,
+              difficultyLabel: "Medium",
+            }
+          : undefined,
       },
       {
         id: "slip-away",
@@ -268,8 +279,15 @@ export function buildMockOpening(input: OpeningPromptInput): MockOpeningResult {
             ? "Cross the unlit glass corridor before the bulkheads cycle shut."
             : "Take Kestrel's skiff across the black swell to the lighthouse rocks right now.",
         tone: "resolve",
-        hint: "RESOLVE · Hard",
-        risk: "high",
+        risk: enableSkillChecks ? "high" : undefined,
+        check: enableSkillChecks
+          ? {
+              kind: "red",
+              stat: "resolve",
+              difficulty: DIFFICULTY_TARGET.Challenging,
+              difficultyLabel: "Challenging",
+            }
+          : undefined,
       },
     ],
     statePatch: openingPatch,
@@ -342,7 +360,7 @@ const DISCOVERED_CHARS: Array<Omit<CharacterProfile, "portraits">> = [
   {
     id: "warden-solis",
     name: "Warden Solis",
-    role: "Harbor Signal Inspector",
+    role: "Signal Inspector",
     bio: "Carries an outdated warrant, wet wool, and a patience ground down to iron.",
     visualPrompt: "Gaunt stoic harbor signal inspector in dark charcoal greatcoat, impasto oil portrait",
     accentColor: "#a578d6",
@@ -354,7 +372,9 @@ export async function buildMockContinuation(
   parentNode: StoryNode,
   choice: Choice,
   latencyMs: number,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  checkResult?: CheckRollResult,
+  enableSkillChecks = true
 ): Promise<MockBranchResult> {
   const seed = hash(`${story.id}:${parentNode.id}:${choice.id}`);
   const jitter = (seed % 450) - 180;
@@ -395,24 +415,29 @@ export async function buildMockContinuation(
   const charA = newCharacters[primarySpeaker] ?? story.characters[primarySpeaker];
   const charB = newCharacters[secondarySpeaker] ?? story.characters[secondarySpeaker];
 
-  const mood: SceneMood =
-    choice.risk === "high"
-      ? "danger"
+  const isFailedCheck = Boolean(checkResult && !checkResult.passed);
+  const isCriticalSuccess = checkResult?.critical === "success";
+  const isCriticalFailure = checkResult?.critical === "failure";
+
+  const mood: SceneMood = isFailedCheck
+    ? "danger"
+    : choice.risk === "high"
+      ? "tense"
       : choice.tone === "insight"
         ? "mysterious"
         : choice.tone === "psyche"
           ? "melancholy"
           : MOODS[seed % MOODS.length];
 
-  const expressionA: Expression =
-    choice.risk === "high"
+  const expressionA: Expression = isFailedCheck
+    ? "guarded"
+    : isCriticalSuccess
       ? "shocked"
       : choice.tone === "psyche"
-        ? "guarded"
+        ? "warm"
         : EXPRESSIONS[seed % EXPRESSIONS.length];
 
-  const expressionB: Expression =
-    EXPRESSIONS[(seed + 2) % EXPRESSIONS.length];
+  const expressionB: Expression = EXPRESSIONS[(seed + 2) % EXPRESSIONS.length];
 
   const itemsPool = [
     "Salt-Glass Prism",
@@ -421,56 +446,83 @@ export async function buildMockContinuation(
     "Harbor Master Token",
   ];
   const foundItem = itemsPool[seed % itemsPool.length];
-  const grantsItem = seed % 2 === 0;
+  const grantsItem = isCriticalSuccess || (!isFailedCheck && seed % 2 === 0);
 
   const statePatch: StatePatch = {
     addInventory: grantsItem ? [foundItem] : [],
     setFlags: {
       [`turn_${nextTurn}_path`]: choice.tone,
-      ...(choice.risk === "high" ? { alarm_raised: true } : {}),
+      ...(isFailedCheck ? { complication_active: true } : {}),
+      ...(choice.risk === "high" && isFailedCheck ? { alarm_raised: true } : {}),
     },
     relationshipDeltas: charA
       ? [
           {
             characterId: charA.id,
-            delta: choice.tone === "psyche" || choice.tone === "social" ? 1 : choice.risk === "high" ? -1 : 0,
-            note: `Remembered your move on turn ${nextTurn}`,
+            delta: isCriticalSuccess
+              ? 2
+              : isCriticalFailure
+                ? -2
+                : isFailedCheck
+                  ? -1
+                  : choice.tone === "psyche" || choice.tone === "social"
+                    ? 1
+                    : 0,
+            note: isFailedCheck
+              ? `Pushed back after your failed ${checkResult?.stat ?? "attempt"}`
+              : `Remembered your move on turn ${nextTurn}`,
           },
         ]
       : [],
     statDeltas: {
-      insight: choice.tone === "insight" || choice.tone === "analytical" ? 1 : 0,
-      clout: choice.tone === "clout" || choice.tone === "deceptive" ? 1 : 0,
-      resolve: choice.risk === "high" ? 1 : 0,
+      insight: !isFailedCheck && choice.tone === "insight" ? 1 : 0,
+      psyche: !isFailedCheck && choice.tone === "psyche" ? 1 : 0,
+      clout: !isFailedCheck && choice.tone === "clout" ? 1 : 0,
+      resolve: isCriticalSuccess || (!isFailedCheck && choice.risk === "high") ? 1 : 0,
     },
   };
 
-  const titles = [
-    "The Second Frequency",
-    "Cold Brass & Wet Salt",
-    "Margin Notes",
-    "What the Tide Kept",
-    "A Lantern Without Power",
-  ];
-  const sceneTitle = titles[seed % titles.length];
+  const sceneTitle = isCriticalFailure
+    ? "Salt in the Mechanism"
+    : isCriticalSuccess
+      ? "The Frequency Breaks Open"
+      : isFailedCheck
+        ? "A Slip on Wet Stone"
+        : [
+            "The Second Frequency",
+            "Cold Brass & Wet Salt",
+            "Margin Notes",
+            "What the Tide Kept",
+            "A Lantern Without Power",
+          ][seed % 5];
 
-  const narration =
-    choice.risk === "high"
-      ? `The door slams harder than you intended, throwing rust dust down across the damp glass. Out on the breakwater the dark water eats the sound whole—yet inside ${locationObj?.name ?? "the room"}, a relay snaps awake with the dull crack of a knuckle against teeth.`
-      : choice.tone === "psyche" || choice.tone === "social"
-        ? `A long wet silence settles between the map table and the window glass. Someone exhales once through the nose, not anger anymore—tiredness. Whatever secret kept ${locationObj?.name ?? "this room"} shuttered all winter is already slipping out through the cracks.`
-        : `Beneath the oil-slick glass of ${locationObj?.name ?? "the chamber"}, tiny brass teeth tick backward against the storm wind. The frequency doesn't come from the lighthouse lamp—it climbs up out of the floorboards, wet and steady as an old heart.`;
+  const narration = isCriticalFailure
+    ? `Everything catches on the wrong edge at once. Your hand slips against the damp steel of ${locationObj?.name ?? "the room"}, knocking the relay dead and echoing a harsh metallic bark out across the harbor fog. Somewhere beneath the pier, an iron hatch answers back.`
+    : isCriticalSuccess
+      ? `For half a heartbeat, the noise inside ${locationObj?.name ?? "the room"} folds completely flat. You catch the exact seam beneath the oil-slick glass before anyone can hide it—fresh wax, coiled wire, and a name scratched right beneath tomorrow's date.`
+      : isFailedCheck
+        ? `It almost lands—then slides half an inch short. Inside ${locationObj?.name ?? "the room"}, the silence sharpens instead of softening. You don't get the clean confession you wanted, only the sudden certainty that whoever pulled the strings already expected you to push there.`
+        : choice.risk === "high"
+          ? `The door slams harder than you intended, throwing rust dust down across the damp glass. Out on the breakwater the dark water eats the sound whole—yet inside ${locationObj?.name ?? "the room"}, a relay snaps awake with the dull crack of a knuckle against teeth.`
+          : choice.tone === "psyche" || choice.tone === "social"
+            ? `A long wet silence settles between the map table and the window glass. Someone exhales once through the nose, not anger anymore—tiredness. Whatever secret kept ${locationObj?.name ?? "this room"} shuttered all winter is already slipping out through the cracks.`
+            : `Beneath the oil-slick glass of ${locationObj?.name ?? "the chamber"}, tiny brass teeth tick backward against the storm wind. The frequency doesn't come from the lighthouse lamp—it climbs up out of the floorboards, wet and steady as an old heart.`;
 
   const dialogue = [
     {
       speakerId: primarySpeaker,
       expression: expressionA,
-      text:
-        choice.risk === "high"
-          ? "Kill the lamp. You didn't trip a warning bell—you just answered it."
-          : choice.tone === "psyche" || choice.tone === "social"
-            ? "Look closely at the ink. That wasn't written by a lighthouse keeper. It's your handwriting, three tides from now."
-            : "Listen past the static. The carrier wave matches the old fog-bell under the stone pier.",
+      text: isCriticalFailure
+        ? "Brilliant. Every lookout on the breakwater just heard that. Move—unless you want to explain it in handcuffs."
+        : isCriticalSuccess
+          ? "How did you catch that? Nobody outside the harbor board even knew that cipher existed."
+          : isFailedCheck
+            ? "Careful where you lean, inspector. You're asking the right question with entirely the wrong leverage."
+            : choice.risk === "high"
+              ? "Kill the lamp. You didn't trip a warning bell—you just answered it."
+              : choice.tone === "psyche" || choice.tone === "social"
+                ? "Look closely at the ink. That wasn't written by a lighthouse keeper. It's your handwriting, three tides from now."
+                : "Listen past the static. The carrier wave matches the old fog-bell under the stone pier.",
     },
     ...(secondarySpeaker && secondarySpeaker !== primarySpeaker
       ? [
@@ -479,26 +531,44 @@ export async function buildMockContinuation(
             expression: expressionB,
             text: grantsItem
               ? `Take the ${foundItem} before anyone sweeps the quay. Nobody leaves this archive empty-handed.`
-              : "Two minutes until the bell tolls again. Don't stand under the glass when it does.",
+              : isFailedCheck
+                ? "Still salvageable. Find another angle before the shutters drop for good."
+                : "Two minutes until the bell tolls again. Don't stand under the glass when it does.",
           },
         ]
       : []),
   ];
 
-  const innerVoices: InnerVoiceLine[] =
-    choice.risk === "high"
+  const innerVoices: InnerVoiceLine[] = isFailedCheck
+    ? [
+        {
+          stat: checkResult?.stat ?? "resolve",
+          difficulty: checkResult?.difficultyLabel ?? "Medium",
+          outcome: "Failure",
+          text: isCriticalFailure
+            ? "The worst kind of silence is the one right after you realize the lock clicked from the outside."
+            : "Missed the beat by a breath. Failure isn't an ending—it's just a louder way of learning what the room is hiding.",
+        },
+        {
+          stat: "insight",
+          difficulty: "Easy",
+          outcome: "Success",
+          text: "Look at how fast they covered the slip. You can retry a door once you know what key it wants.",
+        },
+      ]
+    : isCriticalSuccess
       ? [
           {
-            stat: "resolve",
-            difficulty: "Hard",
+            stat: checkResult?.stat ?? "insight",
+            difficulty: checkResult?.difficultyLabel ?? "Challenging",
             outcome: "Success",
-            text: "Your pulse strikes the inside of your throat like an oarlock. Good. Let the cold salt wake the rest of you up.",
+            text: "Six and six. Pure signal through a gale of static. Every hidden seam in this place just lit up at once.",
           },
           {
-            stat: "insight",
-            difficulty: "Medium",
-            outcome: "Failure",
-            text: "Too fast. You missed the second latch clicking shut behind the stairs—you'll meet it again on the way out.",
+            stat: "psyche",
+            difficulty: "Easy",
+            outcome: "Success",
+            text: "Their breath caught before the answer left their teeth. You own the tempo of this room now.",
           },
         ]
       : choice.tone === "psyche" || choice.tone === "social"
@@ -537,39 +607,66 @@ export async function buildMockContinuation(
       id: `c-${nextTurn}-decode`,
       label: "Trace the red wax mark down to the floor conduit.",
       tone: "insight",
-      hint: "INSIGHT · Low",
-      risk: "low",
+      risk: enableSkillChecks ? "low" : undefined,
     },
     {
       id: `c-${nextTurn}-trust`,
-      label: `Hold ${charA?.name ?? "their"}'s gaze. \"Who else knew this bell still worked?\"`,
+      label: `Hold ${charA ? `${charA.name}'s` : "their"} gaze. \"Who else knew this bell still worked?\"`,
       tone: "psyche",
-      hint: "PSYCHE · Medium",
-      risk: "medium",
+      risk: enableSkillChecks ? "medium" : undefined,
+      check: enableSkillChecks
+        ? {
+            kind: "white",
+            stat: "psyche",
+            difficulty: DIFFICULTY_TARGET.Medium,
+            difficultyLabel: "Medium",
+          }
+        : undefined,
     },
     {
       id: `c-${nextTurn}-force`,
       label: "Pull the breaker bar straight down and plunge the room into black.",
       tone: "resolve",
-      hint: "RESOLVE · Hard",
-      risk: "high",
+      risk: enableSkillChecks ? "high" : undefined,
+      check: enableSkillChecks
+        ? {
+            kind: "red",
+            stat: "resolve",
+            difficulty: DIFFICULTY_TARGET.Hard,
+            difficultyLabel: "Hard",
+          }
+        : undefined,
     },
     {
       id: `c-${nextTurn}-bluff`,
       label: "Key the mic once and send the wrong harbor code back out.",
       tone: "clout",
-      hint: "CLOUT · Medium",
-      risk: "medium",
+      risk: enableSkillChecks ? "medium" : undefined,
+      check: enableSkillChecks
+        ? {
+            kind: "white",
+            stat: "clout",
+            difficulty: DIFFICULTY_TARGET.Easy,
+            difficultyLabel: "Easy",
+          }
+        : undefined,
     },
   ];
 
   const choices = candidateChoices.slice(0, choiceCount);
-  const memorySummary = `Moved to ${locationObj?.name ?? locationId}; ${grantsItem ? `took ${foundItem}` : "pressed the silence"}.`;
+  const memorySummary = isFailedCheck
+    ? `Failed ${checkResult?.stat ?? "check"} at ${locationObj?.name ?? locationId}; tension sharpened.`
+    : `Moved to ${locationObj?.name ?? locationId}; ${grantsItem ? `took ${foundItem}` : "pressed the silence"}.`;
+
+  const checkOutcome = checkResult
+    ? { checkKey: makeCheckKey(parentNode.id, choice.id), result: checkResult }
+    : undefined;
   const stateSnapshot = applyStatePatch(
     parentNode.stateSnapshot,
     statePatch,
     memorySummary,
-    nextTurn
+    nextTurn,
+    checkOutcome
   );
 
   const node: StoryNode = {
@@ -585,6 +682,7 @@ export async function buildMockContinuation(
     dialogue,
     innerVoices,
     choices,
+    checkResult,
     statePatch,
     stateSnapshot,
     memorySummary,

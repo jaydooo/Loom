@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeStats } from "@/lib/game/checks";
 import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
 import type { Story, StoryNode } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
@@ -18,6 +19,8 @@ export function StateDrawerModal({
   currentNode,
 }: StateDrawerModalProps) {
   const { stateSnapshot } = currentNode;
+  const stats = normalizeStats(stateSnapshot.stats);
+  const enableSkillChecks = story.modelConfig.enableSkillChecks ?? true;
   const characters = Object.values(story.characters);
   const flags = Object.entries(stateSnapshot.flags);
 
@@ -30,36 +33,43 @@ export function StateDrawerModal({
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-6">
-        <section className="grid grid-cols-3 gap-3">
-          {(
-            [
-              { key: "insight" as const, value: stateSnapshot.stats.insight },
-              { key: "resolve" as const, value: stateSnapshot.stats.resolve },
-              { key: "clout" as const, value: stateSnapshot.stats.clout },
-            ] as const
-          ).map((stat) => {
-            const meta = ATTRIBUTE_META[stat.key];
-            return (
-              <div
-                key={stat.key}
-                className="border border-[#2a2622] bg-[#171513] p-3"
-              >
-                <div className="flex flex-col gap-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.14em] sm:flex-row sm:items-center sm:justify-between">
-                  <span className={meta.text}>{meta.label}</span>
-                  <span className="tabular-nums text-[#ebe4d6]">
-                    {stat.value}/10
-                  </span>
+        {enableSkillChecks ? (
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(
+              [
+                { key: "insight" as const, value: stats.insight },
+                { key: "psyche" as const, value: stats.psyche },
+                { key: "resolve" as const, value: stats.resolve },
+                { key: "clout" as const, value: stats.clout },
+              ] as const
+            ).map((stat) => {
+              const meta = ATTRIBUTE_META[stat.key];
+              return (
+                <div
+                  key={stat.key}
+                  className="border border-[#2a2622] bg-[#171513] p-3"
+                >
+                  <div className="flex flex-col gap-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.14em] sm:flex-row sm:items-center sm:justify-between">
+                    <span className={meta.text}>{meta.label}</span>
+                    <span className="tabular-nums text-[#ebe4d6]">
+                      {stat.value}/10
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 bg-[#2a2622]">
+                    <div
+                      className={`h-full ${meta.bar}`}
+                      style={{ width: `${stat.value * 10}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="mt-2 h-1.5 bg-[#2a2622]">
-                  <div
-                    className={`h-full ${meta.bar}`}
-                    style={{ width: `${stat.value * 10}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </section>
+              );
+            })}
+          </section>
+        ) : (
+          <section className="border border-[#2a2622] bg-[#171513] px-3.5 py-2.5 font-serif text-sm italic text-[#9c9486]">
+            Narrative-Only Mode — dice checks disabled. Toggle anytime in Settings.
+          </section>
+        )}
 
         <section className="space-y-2">
           <h2 className="font-sans text-[10px] font-bold uppercase tracking-[0.18em] text-[#8c8579]">

@@ -1,4 +1,6 @@
+import { normalizeStats } from "./checks";
 import type {
+  CheckRollResult,
   Choice,
   GameState,
   StatePatch,
@@ -16,12 +18,15 @@ export function createInitialGameState(): GameState {
     stats: {
       resolve: 5,
       insight: 5,
+      psyche: 5,
       clout: 4,
     },
     inventory: [],
     flags: {},
     relationships: {},
     arcNotes: [],
+    failedWhiteChecks: {},
+    spentRedChecks: {},
   };
 }
 
@@ -29,7 +34,8 @@ export function applyStatePatch(
   prev: GameState,
   patch: StatePatch,
   memorySummary: string,
-  nextTurn: number
+  nextTurn: number,
+  checkOutcome?: { checkKey: string; result: CheckRollResult }
 ): GameState {
   const inventorySet = new Set(prev.inventory);
   for (const item of patch.addInventory ?? []) {
@@ -51,11 +57,33 @@ export function applyStatePatch(
     };
   }
 
+  const prevStats = normalizeStats(prev.stats);
   const stats = {
-    resolve: clamp(prev.stats.resolve + (patch.statDeltas?.resolve ?? 0), 0, 10),
-    insight: clamp(prev.stats.insight + (patch.statDeltas?.insight ?? 0), 0, 10),
-    clout: clamp(prev.stats.clout + (patch.statDeltas?.clout ?? 0), 0, 10),
+    resolve: clamp(prevStats.resolve + (patch.statDeltas?.resolve ?? 0), 0, 10),
+    insight: clamp(prevStats.insight + (patch.statDeltas?.insight ?? 0), 0, 10),
+    psyche: clamp(prevStats.psyche + (patch.statDeltas?.psyche ?? 0), 0, 10),
+    clout: clamp(prevStats.clout + (patch.statDeltas?.clout ?? 0), 0, 10),
   };
+
+  const failedWhiteChecks = { ...(prev.failedWhiteChecks ?? {}) };
+  const spentRedChecks = { ...(prev.spentRedChecks ?? {}) };
+
+  if (checkOutcome) {
+    const { checkKey, result } = checkOutcome;
+    if (result.kind === "white") {
+      if (result.passed) {
+        delete failedWhiteChecks[checkKey];
+      } else {
+        failedWhiteChecks[checkKey] = {
+          failedAtTurn: nextTurn,
+          statAtFail: prevStats[result.stat],
+          inventoryCountAtFail: prev.inventory.length,
+        };
+      }
+    } else if (result.kind === "red") {
+      spentRedChecks[checkKey] = true;
+    }
+  }
 
   const arcNotes = [...prev.arcNotes];
   const trimmedSummary = memorySummary.trim();
@@ -71,6 +99,8 @@ export function applyStatePatch(
     flags,
     relationships,
     arcNotes: boundedNotes,
+    failedWhiteChecks,
+    spentRedChecks,
   };
 }
 
@@ -112,18 +142,24 @@ export interface OpeningPromptInput {
   artStyle: string;
 }
 
-export function buildOpeningPrompt(input: OpeningPromptInput): string {
+export function buildOpeningPrompt(
+  input: OpeningPromptInput,
+  enableSkillChecks = true
+): string {
   return [
     `Create the opening scene for a new interactive CYOA / semi-visual novel.`,
     `Title: ${input.title}`,
     `Genre: ${input.genre}`,
     `Art Style: ${input.artStyle}`,
     `Premise: ${input.premise}`,
+    enableSkillChecks
+      ? `MODE: SKILL CHECKS ENABLED (2d6 + attribute). Assign checkKind="white" or "red" (with checkStat & checkDifficulty) to 1–2 daring/persuasive opening choices and checkKind="none" to steady investigative ones.`
+      : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on every choice. Do not reference dice rolls or skill checks.`,
     ``,
     `Return:`,
-    `- 2 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent portrait generation.`,
-    `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 atmospheric backdrop.`,
-    `- An atmospheric opening scene (narration + 1–2 dialogue lines using those character IDs) and 3 distinct opening choices (varied risk & tone).`,
+    `- 2 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
+    `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 oil-painted backdrop.`,
+    `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices) and 3 distinct opening choices.`,
     `- Starting statePatch (1–2 signature starting inventory items and 1–2 initial flags if helpful).`,
   ].join("\n");
 }
@@ -179,9 +215,34 @@ export function buildContinuationPrefix(
 export function buildContinuationPrompt(
   story: Story,
   parentNode: StoryNode,
-  choice: Choice
+  choice: Choice,
+  checkResult?: CheckRollResult,
+  enableSkillChecks = true
 ): string {
   const prefix = buildContinuationPrefix(story, parentNode);
+  const checkBlock = checkResult
+    ? [
+        ``,
+        `SKILL CHECK ROLL RESULT:`,
+        `- kind: ${checkResult.kind.toUpperCase()} CHECK (${checkResult.stat.toUpperCase()}, ${checkResult.difficultyLabel} ${checkResult.difficulty})`,
+        `- roll: ${checkResult.die1} + ${checkResult.die2} + ${checkResult.totalBonus} bonus = ${checkResult.total} vs ${checkResult.difficulty} (${checkResult.oddsPercent}% odds)`,
+        `- OUTCOME: ${
+          checkResult.critical === "success"
+            ? "CRITICAL SUCCESS (Boxcars 6+6 — brilliant breakthrough!)"
+            : checkResult.critical === "failure"
+              ? "CRITICAL FAILURE (Snake Eyes 1+1 — dramatic, memorable backfire that still propels the story forward!)"
+              : checkResult.passed
+                ? "SUCCESS (earned advantage, insight, or leverage)"
+                : "FAILURE (messy setback, complication, or revealing cost — NEVER a dead end!)"
+        }`,
+        `Write the scene so it directly pays off this roll outcome.`,
+      ]
+    : [];
+
+  const modeLine = enableSkillChecks
+    ? `MODE: SKILL CHECKS ENABLED (2d6 + attribute). Include 1–2 meaningful white (retryable) or red (one-shot irreversible) checks alongside checkKind="none" options.`
+    : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on all choices and do not reference dice rolls or skill checks.`;
+
   return [
     prefix,
     ``,
@@ -191,7 +252,9 @@ export function buildContinuationPrompt(
     `- tone: ${choice.tone}`,
     choice.risk ? `- risk: ${choice.risk}` : "",
     choice.hint ? `- hint: ${choice.hint}` : "",
+    ...checkBlock,
     ``,
+    modeLine,
     `Write the immediate next beat resulting from this choice (Turn ${parentNode.depth + 2}).`,
     `Include 2 to 4 new choices (vary count naturally based on the tension — tight moments can have 2, open hubs 3–4).`,
     `Provide empty arrays/omitted optional fields if nothing new is added. Only add newCharacters or newLocations if the scene actually introduces a brand-new person or place.`,

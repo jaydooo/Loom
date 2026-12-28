@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
 import { useLookaheadEngine } from "@/hooks/useLookaheadEngine";
+import { normalizeStats } from "@/lib/game/checks";
 import { DEFAULT_MODEL_CONFIG } from "@/lib/game/model-catalog";
 import { getLineageNodes } from "@/lib/game/state-engine";
 import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
@@ -47,6 +48,11 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [treeOpen, setTreeOpen] = useState(false);
   const [stateOpen, setStateOpen] = useState(false);
   const [generatingArt, setGeneratingArt] = useState<string | null>(null);
+  const [pendingRollTransition, setPendingRollTransition] = useState<{
+    nextNode: StoryNode;
+    newCharacters?: Record<string, CharacterProfile>;
+    newLocations?: Record<string, LocationProfile>;
+  } | null>(null);
 
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
   const artRequestedRef = useRef<Set<string>>(new Set());
@@ -268,7 +274,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     []
   );
 
-  const handleAdvance = useCallback(
+  const commitAdvance = useCallback(
     (
       nextNode: StoryNode,
       newCharacters?: Record<string, CharacterProfile>,
@@ -305,13 +311,37 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     [applyTransition, persistCursor, storyId]
   );
 
+  const handleAdvance = useCallback(
+    (
+      nextNode: StoryNode,
+      newCharacters?: Record<string, CharacterProfile>,
+      newLocations?: Record<string, LocationProfile>
+    ) => {
+      const checksOn = latestConfigRef.current?.enableSkillChecks ?? true;
+      if (checksOn && nextNode.checkResult) {
+        setPendingRollTransition({ nextNode, newCharacters, newLocations });
+        return;
+      }
+      commitAdvance(nextNode, newCharacters, newLocations);
+    },
+    [commitAdvance]
+  );
+
+  const handleFinishRoll = useCallback(() => {
+    const pending = pendingRollTransition;
+    setPendingRollTransition(null);
+    if (!pending) return;
+    commitAdvance(pending.nextNode, pending.newCharacters, pending.newLocations);
+  }, [pendingRollTransition, commitAdvance]);
+
   const handleSaveModelConfig = useCallback(
     async (nextConfig: ModelConfig) => {
       if (!story) return;
       const normalized = normalizeConfig(nextConfig);
-      const modelChanged =
+      const shouldRegenerate =
         normalized.textProvider !== story.modelConfig.textProvider ||
-        normalized.textModel !== story.modelConfig.textModel;
+        normalized.textModel !== story.modelConfig.textModel ||
+        normalized.enableSkillChecks !== story.modelConfig.enableSkillChecks;
 
       setStory((prev) =>
         prev ? { ...prev, modelConfig: normalized } : prev
@@ -326,7 +356,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         });
         if (!res.ok) throw new Error("Failed to sync config");
         setSyncState("synced");
-        if (modelChanged) {
+        if (shouldRegenerate) {
           regenerateBranchesRef.current?.(normalized);
         }
       } catch {
@@ -445,9 +475,11 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         Object.values(activeSpeaker.portraits)[0])
       : undefined;
 
-  const { stats, inventory } = currentNode.stateSnapshot;
+  const { inventory } = currentNode.stateSnapshot;
+  const stats = normalizeStats(currentNode.stateSnapshot.stats);
   const statBars = [
     { key: "insight" as const, value: stats.insight },
+    { key: "psyche" as const, value: stats.psyche },
     { key: "resolve" as const, value: stats.resolve },
     { key: "clout" as const, value: stats.clout },
   ];
@@ -534,32 +566,39 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
 
         {/* Desktop bottom-left matte attribute ledger & utility controls */}
         <div className="hidden items-end justify-between gap-4 md:flex">
-          <div className="flex flex-wrap items-center gap-4 border border-[#2e2a25] bg-[#121110]/90 px-3.5 py-2 backdrop-blur-[2px]">
-            <div className="flex items-center gap-3.5">
-              {statBars.map((s) => {
-                const meta = ATTRIBUTE_META[s.key];
-                return (
-                  <div key={s.key} className="w-[54px] space-y-1">
-                    <div className="flex items-baseline justify-between font-sans text-[9.5px] font-bold tracking-[0.1em]">
-                      <span className={meta.text}>{meta.label.slice(0, 3)}</span>
-                      <span className="tabular-nums text-[#dcd5c7]">{s.value}</span>
-                    </div>
-                    <div className="h-[3px] w-full bg-[#2a2622]">
-                      <div
-                        className={`h-full ${meta.bar}`}
-                        style={{ width: `${s.value * 10}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="h-5 w-px bg-[#2e2a25]" />
+          <div className="flex flex-nowrap items-center gap-3 whitespace-nowrap border border-[#2e2a25] bg-[#121110]/90 px-3 py-2 backdrop-blur-[2px]">
+            {config.enableSkillChecks ? (
+              <>
+                <div className="flex items-center gap-2.5">
+                  {statBars.map((s) => {
+                    const meta = ATTRIBUTE_META[s.key];
+                    return (
+                      <div key={s.key} className="w-[38px] space-y-1 lg:w-[44px]">
+                        <div className="flex items-baseline justify-between font-sans text-[9.5px] font-bold tracking-[0.1em]">
+                          <span className={meta.text}>
+                            {meta.label.slice(0, 3)}
+                          </span>
+                          <span className="tabular-nums text-[#dcd5c7]">
+                            {s.value}
+                          </span>
+                        </div>
+                        <div className="h-[3px] w-full bg-[#2a2622]">
+                          <div
+                            className={`h-full ${meta.bar}`}
+                            style={{ width: `${s.value * 10}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="h-5 w-px bg-[#2e2a25]" />
+              </>
+            ) : null}
 
             <nav
               aria-label="Story tools"
-              className="flex items-center gap-3 font-sans text-[10px] font-bold uppercase tracking-[0.15em] text-[#a99e90]"
+              className="flex items-center gap-2.5 font-sans text-[10px] font-bold uppercase tracking-[0.15em] text-[#a99e90]"
             >
               <button
                 type="button"
@@ -674,9 +713,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             onSelectChoice={(id) => void selectChoice(id)}
             onRetryChoice={retryChoice}
             enableInnerVoices={config.enableInnerVoices}
+            enableSkillChecks={config.enableSkillChecks}
             stepReveal={config.stepReveal}
             showLookaheadPips={config.showLookaheadPips}
             revealCount={revealCount}
+            rollingCheck={pendingRollTransition?.nextNode.checkResult ?? null}
+            onFinishRoll={handleFinishRoll}
             onAdvanceBeat={advanceBeat}
             onSkipToChoices={skipToChoices}
             sceneHeadingRef={sceneHeadingRef}
@@ -698,7 +740,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         open={treeOpen}
         onClose={() => setTreeOpen(false)}
         story={story}
-        onJumpToNode={handleAdvance}
+        onJumpToNode={commitAdvance}
       />
 
       <StateDrawerModal

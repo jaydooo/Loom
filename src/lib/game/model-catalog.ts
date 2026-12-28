@@ -278,6 +278,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   dialogueLayout: "disco-tape",
   visualTheme: "disco-noir",
   enableInnerVoices: true,
+  enableSkillChecks: true,
   stepReveal: true,
   showLookaheadPips: true,
   mockLatencyMs: 900,

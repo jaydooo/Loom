@@ -30,6 +30,7 @@ create table if not exists public.story_nodes (
   narration text not null,
   dialogue jsonb not null default '[]'::jsonb,
   choices jsonb not null default '[]'::jsonb,
+  check_result jsonb,
   state_patch jsonb not null default '{}'::jsonb,
   state_snapshot jsonb not null default '{}'::jsonb,
   memory_summary text not null default '',

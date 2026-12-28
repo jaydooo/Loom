@@ -49,6 +49,7 @@ export const InnerVoiceDifficultySchema = z.enum([
   "Trivial",
   "Easy",
   "Medium",
+  "Challenging",
   "Hard",
   "Legendary",
 ]);
@@ -64,6 +65,7 @@ export const ModelConfigSchema = z.object({
   dialogueLayout: DialogueLayoutSchema.default("disco-tape"),
   visualTheme: VisualThemeSchema.default("disco-noir"),
   enableInnerVoices: z.boolean().default(true),
+  enableSkillChecks: z.boolean().default(true),
   stepReveal: z.boolean().default(true),
   showLookaheadPips: z.boolean(),
   mockLatencyMs: z.number().int().min(100).max(5000),
@@ -73,10 +75,13 @@ export const ModelConfigSchema = z.object({
 // so OpenAI strict structured outputs, Gemini, Claude, and OpenRouter all accept them cleanly).
 export const LLMChoiceSchema = z.object({
   id: z.string().describe("Short kebab-case choice identifier."),
-  label: z.string().describe("Punchy player choice text (under 15 words)."),
-  tone: z.string().describe("One-word tone such as analytical, social, bold, or deceptive."),
+  label: z.string().describe("Punchy player choice text (under 15 words). Do not wrap the entire action in outer quotation marks."),
+  tone: z.string().describe("Attribute or tone: insight, psyche, resolve, or clout."),
   hint: z.string().nullable().describe("Optional short mechanical hint, or null."),
   risk: z.enum(["low", "medium", "high"]).nullable().describe("Risk level, or null."),
+  checkKind: z.enum(["none", "white", "red"]).describe("Skill check type: none, white (retryable), or red (one-shot irreversible)."),
+  checkStat: InnerVoiceStatSchema.nullable().describe("Attribute rolled for the check, or null when checkKind is none."),
+  checkDifficulty: z.enum(["Easy", "Medium", "Challenging", "Hard"]).nullable().describe("Target difficulty, or null when checkKind is none."),
 });
 
 export const LLMDialogueLineSchema = z.object({
@@ -125,6 +130,7 @@ export const LLMStatePatchSchema = z.object({
   statDeltas: z.object({
     resolve: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
     insight: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
+    psyche: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
     clout: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
   }),
 });

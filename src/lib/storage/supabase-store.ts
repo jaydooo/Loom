@@ -41,6 +41,7 @@ interface NodeRow {
   narration: string;
   dialogue: StoryNode["dialogue"];
   choices: StoryNode["choices"];
+  check_result?: StoryNode["checkResult"] | null;
   state_patch: StoryNode["statePatch"];
   state_snapshot: StoryNode["stateSnapshot"];
   memory_summary: string;
@@ -61,6 +62,7 @@ function rowToNode(row: NodeRow): StoryNode {
     narration: row.narration,
     dialogue: row.dialogue,
     choices: row.choices,
+    checkResult: row.check_result ?? undefined,
     statePatch: row.state_patch,
     stateSnapshot: row.state_snapshot,
     memorySummary: row.memory_summary,
@@ -83,6 +85,7 @@ function nodeToRow(storyId: string, node: StoryNode): NodeRow {
     narration: node.narration,
     dialogue: node.dialogue,
     choices: node.choices,
+    check_result: node.checkResult ?? null,
     state_patch: node.statePatch,
     state_snapshot: node.stateSnapshot,
     memory_summary: node.memorySummary,

@@ -35,6 +35,7 @@ export type InnerVoiceDifficulty =
   | "Trivial"
   | "Easy"
   | "Medium"
+  | "Challenging"
   | "Hard"
   | "Legendary";
 
@@ -49,6 +50,44 @@ export interface InnerVoiceLine {
 
 export type ChoiceRisk = "low" | "medium" | "high";
 
+export type CheckKind = "white" | "red";
+
+export type CheckDifficultyLabel = "Easy" | "Medium" | "Challenging" | "Hard";
+
+export interface ChoiceCheck {
+  kind: CheckKind;
+  stat: InnerVoiceStat;
+  difficulty: number;
+  difficultyLabel: CheckDifficultyLabel;
+}
+
+export interface CheckModifier {
+  label: string;
+  delta: number;
+}
+
+export interface CheckRollResult {
+  kind: CheckKind;
+  stat: InnerVoiceStat;
+  difficulty: number;
+  difficultyLabel: CheckDifficultyLabel;
+  die1: number;
+  die2: number;
+  statValue: number;
+  modifiers: CheckModifier[];
+  totalBonus: number;
+  total: number;
+  oddsPercent: number;
+  passed: boolean;
+  critical: "success" | "failure" | null;
+}
+
+export interface FailedWhiteCheckRecord {
+  failedAtTurn: number;
+  statAtFail: number;
+  inventoryCountAtFail: number;
+}
+
 export type PrimitiveFlagValue = boolean | string | number;
 
 export interface ModelConfig {
@@ -60,6 +99,7 @@ export interface ModelConfig {
   dialogueLayout: DialogueLayout;
   visualTheme: VisualTheme;
   enableInnerVoices: boolean;
+  enableSkillChecks: boolean;
   stepReveal: boolean;
   showLookaheadPips: boolean;
   mockLatencyMs: number;
@@ -90,6 +130,7 @@ export interface Choice {
   tone: string;
   hint?: string;
   risk?: ChoiceRisk;
+  check?: ChoiceCheck;
 }
 
 export interface DialogueLine {
@@ -112,6 +153,7 @@ export interface FlagEntry {
 export interface StatDeltas {
   resolve?: number;
   insight?: number;
+  psyche?: number;
   clout?: number;
 }
 
@@ -133,12 +175,15 @@ export interface GameState {
   stats: {
     resolve: number;
     insight: number;
+    psyche?: number;
     clout: number;
   };
   inventory: string[];
   flags: Record<string, PrimitiveFlagValue>;
   relationships: Record<string, RelationshipState>;
   arcNotes: string[];
+  failedWhiteChecks?: Record<string, FailedWhiteCheckRecord>;
+  spentRedChecks?: Record<string, boolean>;
 }
 
 export interface StoryNode {
@@ -154,6 +199,7 @@ export interface StoryNode {
   dialogue: DialogueLine[];
   innerVoices?: InnerVoiceLine[];
   choices: Choice[];
+  checkResult?: CheckRollResult;
   statePatch: StatePatch;
   stateSnapshot: GameState;
   memorySummary: string;

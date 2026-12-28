@@ -107,6 +107,45 @@ export function ModelSettingsModal({
             Dialogue Pacing & Voices
           </h2>
           <div className="space-y-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({ ...prev, enableSkillChecks: true }))
+                }
+                className={`border px-3 py-2.5 text-left transition-colors ${
+                  draft.enableSkillChecks
+                    ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
+                    : "border-[#2a2622] bg-[#121110] text-[#9c9486] hover:text-[#ebe4d6]"
+                }`}
+              >
+                <div className="font-sans text-[11px] font-bold uppercase tracking-[0.12em]">
+                  Skill Checks (2d6)
+                </div>
+                <div className="mt-0.5 text-[11px] opacity-80">
+                  White &amp; Red checks with live odds and dice rolls
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({ ...prev, enableSkillChecks: false }))
+                }
+                className={`border px-3 py-2.5 text-left transition-colors ${
+                  !draft.enableSkillChecks
+                    ? "border-[#c95d43] bg-[#211715] text-[#f5f0e5]"
+                    : "border-[#2a2622] bg-[#121110] text-[#9c9486] hover:text-[#ebe4d6]"
+                }`}
+              >
+                <div className="font-sans text-[11px] font-bold uppercase tracking-[0.12em]">
+                  Narrative Only
+                </div>
+                <div className="mt-0.5 text-[11px] opacity-80">
+                  Pure story choices with no dice or skill checks
+                </div>
+              </button>
+            </div>
+
             <label className="flex cursor-pointer items-center justify-between border border-[#2a2622] bg-[#121110] px-3 py-2.5">
               <span>
                 <strong className="text-[#ebe4d6]">
