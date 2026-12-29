@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   decryptApiKeys,
@@ -18,6 +19,7 @@ import type {
   StoryNode,
   StorySummary,
   StoryVoice,
+  UsageEventRecord,
   UserProfileRecord,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
@@ -699,6 +701,100 @@ export class SupabaseStoryStore implements StoryStore {
       apiKeys: nextApiKeys,
       updatedAt,
     };
+  }
+
+  async recordUsageEvent(
+    event: Omit<UsageEventRecord, "id" | "createdAt">
+  ): Promise<void> {
+    const { error } = await this.client.from("usage_events").insert({
+      id: `u_${crypto.randomUUID()}`,
+      user_id: event.userId ?? null,
+      story_id: event.storyId ?? null,
+      kind: event.kind,
+      operation: event.operation,
+      provider: event.provider,
+      model: event.model,
+      input_tokens: Math.max(0, Math.round(event.inputTokens)),
+      output_tokens: Math.max(0, Math.round(event.outputTokens)),
+      cached_input_tokens: Math.max(0, Math.round(event.cachedInputTokens)),
+      reasoning_tokens: Math.max(0, Math.round(event.reasoningTokens)),
+      characters: Math.max(0, Math.round(event.characters)),
+      images: Math.max(0, Math.round(event.images)),
+      cost_usd: Number.isFinite(event.costUsd) ? Math.max(0, event.costUsd) : 0,
+      cost_source: event.costSource,
+    });
+    if (error) {
+      throw new Error(`Supabase recordUsageEvent failed: ${error.message}`);
+    }
+  }
+
+  async listUsageEvents(
+    userId: string,
+    options?: { storyId?: string; limit?: number }
+  ): Promise<UsageEventRecord[]> {
+    const limit = Math.min(Math.max(options?.limit ?? 1000, 1), 2000);
+    let query = this.client
+      .from("usage_events")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (options?.storyId) {
+      query = query.eq("story_id", options.storyId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      throw new Error(`Supabase listUsageEvents failed: ${error.message}`);
+    }
+    return ((data ?? []) as Array<{
+      id: string;
+      user_id: string | null;
+      story_id: string | null;
+      kind: UsageEventRecord["kind"];
+      operation: string;
+      provider: string;
+      model: string;
+      input_tokens: number;
+      output_tokens: number;
+      cached_input_tokens: number;
+      reasoning_tokens: number;
+      characters: number;
+      images: number;
+      cost_usd: number;
+      cost_source: UsageEventRecord["costSource"];
+      created_at: string;
+    }>).map((row) => ({
+      id: row.id,
+      userId: row.user_id ?? undefined,
+      storyId: row.story_id,
+      kind: row.kind,
+      operation: row.operation ?? "",
+      provider: row.provider,
+      model: row.model ?? "",
+      inputTokens: Number(row.input_tokens ?? 0),
+      outputTokens: Number(row.output_tokens ?? 0),
+      cachedInputTokens: Number(row.cached_input_tokens ?? 0),
+      reasoningTokens: Number(row.reasoning_tokens ?? 0),
+      characters: Number(row.characters ?? 0),
+      images: Number(row.images ?? 0),
+      costUsd: Number(row.cost_usd ?? 0),
+      costSource: row.cost_source ?? "estimated",
+      createdAt: row.created_at,
+    }));
+  }
+
+  async clearUsageEvents(userId: string, storyId?: string): Promise<void> {
+    let query = this.client
+      .from("usage_events")
+      .delete()
+      .eq("user_id", userId);
+    if (storyId) {
+      query = query.eq("story_id", storyId);
+    }
+    const { error } = await query;
+    if (error) {
+      throw new Error(`Supabase clearUsageEvents failed: ${error.message}`);
+    }
   }
 
   async saveAsset(

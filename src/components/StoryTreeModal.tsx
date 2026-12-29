@@ -1,7 +1,25 @@
 "use client";
 
-import type { Story, StoryNode } from "@/lib/game/types";
+import { useEffect, useState } from "react";
+import type {
+  Story,
+  StoryNode,
+  UsageBucketSummary,
+  UsageSummaryResponse,
+} from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
+
+function formatUsd(amount: number): string {
+  if (amount <= 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
+}
+
+function formatCompact(num: number): string {
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+  return String(num);
+}
 
 interface StoryTreeModalProps {
   open: boolean;
@@ -16,6 +34,26 @@ export function StoryTreeModal({
   story,
   onJumpToNode,
 }: StoryTreeModalProps) {
+  const [storyUsage, setStoryUsage] = useState<UsageBucketSummary | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    fetch(`/api/usage?storyId=${encodeURIComponent(story.id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: UsageSummaryResponse | null) => {
+        if (active && data?.storyTotal) {
+          setStoryUsage(data.storyTotal);
+        }
+      })
+      .catch(() => {
+        // Non-blocking spend readout.
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, story.id]);
+
   const allNodes = Object.values(story.nodes).sort(
     (a, b) => a.depth - b.depth || a.createdAt.localeCompare(b.createdAt)
   );
@@ -32,6 +70,26 @@ export function StoryTreeModal({
       maxWidthClass="max-w-3xl"
       backdropImageUrl={currentLoc?.imageUrl}
     >
+      {storyUsage && storyUsage.calls > 0 ? (
+        <div className="mb-6 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 border-t border-b border-[#2b251f] py-3">
+          <div className="flex items-baseline gap-2.5">
+            <span className="font-mono text-[0.66rem] uppercase tracking-[0.14em] text-[#8a8174]">
+              Story Spend
+            </span>
+            <span className="font-display text-base font-semibold text-[#e9c476]">
+              {formatUsd(storyUsage.costUsd)}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[0.68rem] uppercase tracking-[0.1em] text-[#b8ae9c]">
+            <span>
+              {formatCompact(storyUsage.inputTokens + storyUsage.outputTokens)} tok
+            </span>
+            <span>{storyUsage.images} art</span>
+            <span>{formatCompact(storyUsage.characters)} chars</span>
+          </div>
+        </div>
+      ) : null}
+
       <ol className="relative ml-3 border-l border-[#3d352b] pl-7 space-y-1">
         {allNodes.map((node) => {
           const isCurrent = node.id === story.currentNodeId;

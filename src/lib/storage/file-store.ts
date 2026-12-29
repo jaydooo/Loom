@@ -20,6 +20,7 @@ import type {
   StoryNode,
   StorySummary,
   StoryVoice,
+  UsageEventRecord,
   UserProfileRecord,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
@@ -28,6 +29,7 @@ const DATA_ROOT = path.join(process.cwd(), ".loom-data");
 const STORIES_DIR = path.join(DATA_ROOT, "stories");
 const ASSETS_DIR = path.join(DATA_ROOT, "assets");
 const PROFILES_DIR = path.join(DATA_ROOT, "profiles");
+const USAGE_DIR = path.join(DATA_ROOT, "usage");
 
 function sanitizeId(raw: string): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -69,6 +71,22 @@ async function ensureDirs(): Promise<void> {
   await fs.mkdir(STORIES_DIR, { recursive: true });
   await fs.mkdir(ASSETS_DIR, { recursive: true });
   await fs.mkdir(PROFILES_DIR, { recursive: true });
+  await fs.mkdir(USAGE_DIR, { recursive: true });
+}
+
+function usagePath(userId: string): string {
+  return path.join(USAGE_DIR, `${sanitizeId(userId)}.json`);
+}
+
+async function readUsageList(userId: string): Promise<UsageEventRecord[]> {
+  try {
+    const raw = await fs.readFile(usagePath(userId), "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as UsageEventRecord[]) : [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
 }
 
 interface StoredLocalProfile {
@@ -456,6 +474,61 @@ export class LocalFileStoryStore implements StoryStore {
       apiKeys: nextApiKeys,
       updatedAt,
     };
+  }
+
+  async recordUsageEvent(
+    event: Omit<UsageEventRecord, "id" | "createdAt">
+  ): Promise<void> {
+    const userId = event.userId || "local-user";
+    await withStoryLock(`usage_${userId}`, async () => {
+      await ensureDirs();
+      const existing = await readUsageList(userId);
+      const next: UsageEventRecord = {
+        ...event,
+        userId,
+        id: `u_${crypto.randomUUID()}`,
+        createdAt: new Date().toISOString(),
+      };
+      const merged = [next, ...existing].slice(0, 2000);
+      const target = usagePath(userId);
+      const temp = `${target}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(temp, JSON.stringify(merged, null, 2), "utf8");
+      await fs.rename(temp, target);
+    });
+  }
+
+  async listUsageEvents(
+    userId: string,
+    options?: { storyId?: string; limit?: number }
+  ): Promise<UsageEventRecord[]> {
+    await ensureDirs();
+    const list = await readUsageList(userId);
+    const filtered = options?.storyId
+      ? list.filter((e) => e.storyId === options.storyId)
+      : list;
+    filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const limit = Math.min(Math.max(options?.limit ?? 1000, 1), 2000);
+    return filtered.slice(0, limit);
+  }
+
+  async clearUsageEvents(userId: string, storyId?: string): Promise<void> {
+    await withStoryLock(`usage_${userId}`, async () => {
+      await ensureDirs();
+      const target = usagePath(userId);
+      if (!storyId) {
+        try {
+          await fs.unlink(target);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        }
+        return;
+      }
+      const existing = await readUsageList(userId);
+      const remaining = existing.filter((e) => e.storyId !== storyId);
+      const temp = `${target}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(temp, JSON.stringify(remaining, null, 2), "utf8");
+      await fs.rename(temp, target);
+    });
   }
 
   async saveAsset(

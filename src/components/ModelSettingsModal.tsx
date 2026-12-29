@@ -20,6 +20,7 @@ import type {
   ProviderDiscoveryResult,
   ServerStatus,
   TextProviderId,
+  UsageSummaryResponse,
   VoiceProviderId,
   VoiceScope,
 } from "@/lib/game/types";
@@ -31,7 +32,20 @@ export type SettingsCategory =
   | "text"
   | "painting"
   | "voice"
+  | "usage"
   | "account";
+
+function formatUsd(amount: number): string {
+  if (amount <= 0) return "$0.00";
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
+}
+
+function formatCompact(num: number): string {
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+  return String(num);
+}
 
 interface ModelSettingsModalProps {
   open: boolean;
@@ -237,8 +251,63 @@ export function ModelSettingsModal({
   const [textModelFilter, setTextModelFilter] = useState("");
   const [imageModelFilter, setImageModelFilter] = useState("");
   const [runwareSearchBusy, setRunwareSearchBusy] = useState(false);
+  const [usageSummary, setUsageSummary] = useState<UsageSummaryResponse | null>(
+    null
+  );
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [confirmClearUsage, setConfirmClearUsage] = useState(false);
   const autoScanRanRef = useRef(false);
   const wasOpenRef = useRef(false);
+
+  const loadUsage = useCallback(async () => {
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      const res = await fetch("/api/usage");
+      const body = (await res.json().catch(() => ({}))) as UsageSummaryResponse & {
+        error?: string;
+      };
+      if (!res.ok) {
+        setUsageError(body.error || `Could not load usage (${res.status}).`);
+        return;
+      }
+      setUsageSummary(body);
+    } catch (err) {
+      setUsageError(
+        err instanceof Error ? err.message : "Could not load usage."
+      );
+    } finally {
+      setUsageLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && category === "usage") {
+      setConfirmClearUsage(false);
+      void loadUsage();
+    }
+  }, [open, category, loadUsage]);
+
+  const handleClearUsage = async () => {
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      const res = await fetch("/api/usage", { method: "DELETE" });
+      if (!res.ok) {
+        setUsageError("Could not reset usage history.");
+        return;
+      }
+      setConfirmClearUsage(false);
+      await loadUsage();
+    } catch (err) {
+      setUsageError(
+        err instanceof Error ? err.message : "Could not reset usage history."
+      );
+    } finally {
+      setUsageLoading(false);
+    }
+  };
 
   const runDiscovery = useCallback(
     async (
@@ -828,6 +897,7 @@ export function ModelSettingsModal({
     { id: "text", label: "Text Model" },
     { id: "painting", label: "Painting Model" },
     { id: "voice", label: "Voice" },
+    { id: "usage", label: "Usage & Spend" },
     { id: "account", label: "Account & Sync" },
   ];
 
@@ -2231,6 +2301,247 @@ export function ModelSettingsModal({
                       );
                     })()}
                   </>
+                ) : null}
+              </>
+            ) : null}
+
+            {category === "usage" ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 py-5">
+                  <p className="font-serif text-sm italic leading-relaxed text-[#b9ae9c]">
+                    Tracks exact and estimated tokens, paintings, voice characters, and USD spend across your stories.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={usageLoading}
+                    onClick={() => void loadUsage()}
+                    className="shrink-0 font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#d9a952] transition-colors hover:text-[#f7dba0] disabled:opacity-40"
+                  >
+                    {usageLoading ? "Refreshing..." : "Refresh"}
+                  </button>
+                </div>
+
+                {usageError ? (
+                  <p className="py-4 font-serif text-xs text-[#f0bdb8]">
+                    {usageError}
+                  </p>
+                ) : null}
+
+                {usageSummary ? (
+                  <>
+                    <div className="grid grid-cols-1 gap-6 py-5 sm:grid-cols-3">
+                      {(
+                        [
+                          { label: "Today", bucket: usageSummary.today },
+                          { label: "This Month", bucket: usageSummary.thisMonth },
+                          { label: "All Time", bucket: usageSummary.allTime },
+                        ] as const
+                      ).map(({ label, bucket }) => (
+                        <div key={label} className="space-y-1">
+                          <div className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                            {label}
+                          </div>
+                          <div className="font-display text-2xl font-semibold tabular-nums text-[#e9c476]">
+                            {formatUsd(bucket.costUsd)}
+                          </div>
+                          <div className="font-mono text-[0.66rem] text-[#b8ae9c]">
+                            {formatCompact(
+                              bucket.inputTokens + bucket.outputTokens
+                            )}{" "}
+                            tok · {bucket.images} art ·{" "}
+                            {formatCompact(bucket.characters)} chars
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="space-y-3 py-5">
+                      <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        By Category
+                      </div>
+                      <ul className="divide-y divide-[#25201b] border-t border-[#25201b]">
+                        {(
+                          [
+                            {
+                              key: "text" as const,
+                              label: "Text & Lookahead",
+                              detail: `${formatCompact(usageSummary.byKind.text.inputTokens)} in · ${formatCompact(usageSummary.byKind.text.outputTokens)} out${usageSummary.byKind.text.cachedInputTokens > 0 ? ` · ${formatCompact(usageSummary.byKind.text.cachedInputTokens)} cached` : ""}`,
+                              bucket: usageSummary.byKind.text,
+                            },
+                            {
+                              key: "image" as const,
+                              label: "Paintings",
+                              detail: `${usageSummary.byKind.image.images} generated`,
+                              bucket: usageSummary.byKind.image,
+                            },
+                            {
+                              key: "voice" as const,
+                              label: "Voice Narration",
+                              detail: `${formatCompact(usageSummary.byKind.voice.characters)} chars · ${usageSummary.byKind.voice.calls} lines`,
+                              bucket: usageSummary.byKind.voice,
+                            },
+                          ]
+                        ).map(({ key, label, detail, bucket }) => (
+                          <li
+                            key={key}
+                            className="flex flex-wrap items-baseline justify-between gap-3 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-display text-xs uppercase tracking-[0.12em] text-[#e5dccb]">
+                                {label}
+                              </div>
+                              <div className="font-mono text-[0.68rem] text-[#8a8174]">
+                                {detail}
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-mono text-xs tabular-nums text-[#e9c476]">
+                              {formatUsd(bucket.costUsd)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="space-y-3 py-5">
+                      <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        By Provider &amp; Model
+                      </div>
+                      {usageSummary.byModel.length > 0 ? (
+                        <ul className="divide-y divide-[#25201b] border-t border-[#25201b]">
+                          {usageSummary.byModel.map((row) => {
+                            const badge =
+                              row.exactCostUsd > 0 && row.estimatedCostUsd === 0
+                                ? "EXACT"
+                                : row.exactCostUsd > 0 &&
+                                    row.estimatedCostUsd > 0
+                                  ? "MIXED"
+                                  : "EST";
+                            return (
+                              <li
+                                key={`${row.kind}-${row.provider}-${row.model}`}
+                                className="flex flex-wrap items-baseline justify-between gap-3 py-2.5"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-display text-xs uppercase tracking-[0.08em] text-[#e5dccb]">
+                                    {row.provider} / {row.model}
+                                  </div>
+                                  <div className="font-mono text-[0.66rem] text-[#8a8174]">
+                                    {row.kind} · {row.calls} calls
+                                    {row.inputTokens + row.outputTokens > 0
+                                      ? ` · ${formatCompact(row.inputTokens + row.outputTokens)} tok`
+                                      : ""}
+                                    {row.images > 0
+                                      ? ` · ${row.images} art`
+                                      : ""}
+                                    {row.characters > 0
+                                      ? ` · ${formatCompact(row.characters)} chars`
+                                      : ""}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2.5">
+                                  <span
+                                    className={`font-mono text-[0.58rem] uppercase tracking-[0.14em] ${
+                                      badge === "EXACT"
+                                        ? "text-[#d9a952]"
+                                        : "text-[#786f63]"
+                                    }`}
+                                  >
+                                    {badge}
+                                  </span>
+                                  <span className="font-mono text-xs tabular-nums text-[#e9c476]">
+                                    {formatUsd(row.costUsd)}
+                                  </span>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="font-serif text-xs italic text-[#8a8174]">
+                          No live API usage recorded yet. Play a story with a live text, painting, or voice key to populate this ledger.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-3 py-5">
+                      <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        By Story
+                      </div>
+                      {usageSummary.byStory.length > 0 ? (
+                        <ul className="divide-y divide-[#25201b] border-t border-[#25201b]">
+                          {usageSummary.byStory.map((row) => (
+                            <li
+                              key={row.storyId}
+                              className="flex flex-wrap items-baseline justify-between gap-3 py-2.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-display text-xs uppercase tracking-[0.08em] text-[#e5dccb]">
+                                  {row.storyTitle}
+                                </div>
+                                <div className="font-mono text-[0.66rem] text-[#8a8174]">
+                                  {formatCompact(
+                                    row.inputTokens + row.outputTokens
+                                  )}{" "}
+                                  tok · {row.images} art ·{" "}
+                                  {formatCompact(row.characters)} chars
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-xs tabular-nums text-[#e9c476]">
+                                {formatUsd(row.costUsd)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="font-serif text-xs italic text-[#8a8174]">
+                          No story-linked spend recorded yet.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-4 py-5">
+                      <div className="min-w-0">
+                        <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                          Reset History
+                        </div>
+                        <p className="mt-1 font-serif text-xs italic text-[#999080]">
+                          Clear recorded usage logs from your account. Does not delete stories or assets.
+                        </p>
+                      </div>
+                      {confirmClearUsage ? (
+                        <div className="flex shrink-0 items-center gap-4">
+                          <button
+                            type="button"
+                            disabled={usageLoading}
+                            onClick={() => void handleClearUsage()}
+                            className="min-h-[40px] font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#e06a61] transition-colors hover:text-[#f59f97] disabled:opacity-40"
+                          >
+                            Confirm Clear
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearUsage(false)}
+                            className="min-h-[40px] font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#faf4e8]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={usageSummary.allTime.calls === 0}
+                          onClick={() => setConfirmClearUsage(true)}
+                          className="min-h-[40px] shrink-0 font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#a99e90] transition-colors hover:text-[#e06a61] disabled:opacity-40"
+                        >
+                          Reset History
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : usageLoading ? (
+                  <p className="py-6 font-serif text-xs italic text-[#8a8174]">
+                    Loading usage ledger...
+                  </p>
                 ) : null}
               </>
             ) : null}

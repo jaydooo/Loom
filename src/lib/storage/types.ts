@@ -13,6 +13,7 @@ import type {
   StoryNode,
   StorySummary,
   StoryVoice,
+  UsageEventRecord,
   UserProfileRecord,
 } from "../game/types";
 
@@ -73,6 +74,14 @@ export interface StoryStore {
   deleteStory(id: string, userId?: string): Promise<boolean>;
   getProfile(userId: string): Promise<UserProfileRecord | null>;
   upsertProfile(userId: string, patch: ProfilePatch): Promise<UserProfileRecord>;
+  recordUsageEvent(
+    event: Omit<UsageEventRecord, "id" | "createdAt">
+  ): Promise<void>;
+  listUsageEvents(
+    userId: string,
+    options?: { storyId?: string; limit?: number }
+  ): Promise<UsageEventRecord[]>;
+  clearUsageEvents(userId: string, storyId?: string): Promise<void>;
   saveAsset(
     storyId: string,
     key: string,

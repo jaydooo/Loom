@@ -7,6 +7,10 @@ import type { Story } from "@/lib/game/types";
 import { generateOpening } from "@/lib/ai/story-generator";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
+import {
+  estimateImageCostUsd,
+  estimateTextCostUsd,
+} from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -81,6 +85,15 @@ export async function POST(request: Request) {
       : Object.values(opening.characters)[0];
     const firstExpr = firstDialogue?.expression ?? "neutral";
 
+    // Collect image usage until after createStory so the story_id FK exists.
+    const pendingImageUsage: Array<{
+      operation: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      images: number;
+      exactCostUsd?: number;
+    }> = [];
+
     // Generate initial backdrop & speaker portrait in parallel (non-fatal if image provider fails).
     const assetTasks: Promise<void>[] = [];
     if (startLoc) {
@@ -94,6 +107,9 @@ export async function POST(request: Request) {
           mood: opening.rootNode.mood,
           modelConfig,
           apiKeyOverride: imageKeyOverride,
+          onUsage: (u) => {
+            pendingImageUsage.push({ operation: "opening-location", ...u });
+          },
         })
           .then((url) => {
             startLoc.imageUrl = url;
@@ -115,6 +131,9 @@ export async function POST(request: Request) {
           expression: firstExpr,
           modelConfig,
           apiKeyOverride: imageKeyOverride,
+          onUsage: (u) => {
+            pendingImageUsage.push({ operation: "opening-portrait", ...u });
+          },
         })
           .then((url) => {
             firstChar.portraits[firstExpr] = url;
@@ -146,6 +165,9 @@ export async function POST(request: Request) {
         conditionNote: startCondition,
         modelConfig,
         apiKeyOverride: imageKeyOverride,
+        onUsage: (u) => {
+          pendingImageUsage.push({ operation: "opening-protagonist", ...u });
+        },
       })
         .then((url) => {
           opening.protagonist.bodyPortraitUrl = url;
@@ -184,6 +206,74 @@ export async function POST(request: Request) {
     };
 
     const created = await store.createStory(story, auth.user.id);
+
+    // Record usage telemetry after story creation so story_id FK exists.
+    try {
+      const telemetryTasks: Promise<void>[] = [];
+      if (modelConfig.textProvider !== "mock" && opening.usage) {
+        const { costUsd, costSource } = estimateTextCostUsd({
+          provider: modelConfig.textProvider,
+          model: modelConfig.textModel,
+          inputTokens: opening.usage.inputTokens,
+          outputTokens: opening.usage.outputTokens,
+          cachedInputTokens: opening.usage.cachedInputTokens,
+          exactCostUsd: opening.usage.exactCostUsd,
+        });
+        telemetryTasks.push(
+          store.recordUsageEvent({
+            userId: auth.user.id,
+            storyId: created.id,
+            kind: "text",
+            operation: "opening",
+            provider: modelConfig.textProvider,
+            model: modelConfig.textModel,
+            inputTokens: opening.usage.inputTokens,
+            outputTokens: opening.usage.outputTokens,
+            cachedInputTokens: opening.usage.cachedInputTokens,
+            reasoningTokens: opening.usage.reasoningTokens,
+            characters: 0,
+            images: 0,
+            costUsd,
+            costSource,
+          })
+        );
+      }
+      if (modelConfig.imageProvider !== "mock") {
+        for (const imgUsage of pendingImageUsage) {
+          const { costUsd, costSource } = estimateImageCostUsd({
+            provider: modelConfig.imageProvider,
+            model: modelConfig.imageModel,
+            images: imgUsage.images,
+            outputTokens: imgUsage.outputTokens,
+            exactCostUsd: imgUsage.exactCostUsd,
+          });
+          telemetryTasks.push(
+            store.recordUsageEvent({
+              userId: auth.user.id,
+              storyId: created.id,
+              kind: "image",
+              operation: imgUsage.operation,
+              provider: modelConfig.imageProvider,
+              model: modelConfig.imageModel,
+              inputTokens: imgUsage.inputTokens ?? 0,
+              outputTokens: imgUsage.outputTokens ?? 0,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              characters: 0,
+              images: imgUsage.images,
+              costUsd,
+              costSource,
+            })
+          );
+        }
+      }
+      if (telemetryTasks.length > 0) {
+        await Promise.allSettled(telemetryTasks);
+      }
+    } catch {
+      // Telemetry failures must never block story creation.
+    }
+
     return NextResponse.json({ story: created }, { status: 201 });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {

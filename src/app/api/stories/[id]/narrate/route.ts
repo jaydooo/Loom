@@ -7,6 +7,7 @@ import {
   resolveVoiceIdForRole,
   synthesizeSpeech,
 } from "@/lib/ai/voice-synthesis";
+import { estimateVoiceCostUsd } from "@/lib/ai/usage-pricing";
 import { NarrateBeatSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 import { getLocalAssetPath } from "@/lib/storage/file-store";
@@ -102,7 +103,7 @@ export async function POST(
   }
 
   try {
-    const { bytes, contentType, ext } = await synthesizeSpeech({
+    const { bytes, contentType, ext, usage } = await synthesizeSpeech({
       provider,
       model: effectiveConfig.voiceModel || "",
       voiceId,
@@ -114,6 +115,36 @@ export async function POST(
 
     const fileKey = `audio_${hash}.${ext}`;
     const url = await store.saveAsset(id, fileKey, bytes, contentType);
+
+    try {
+      const { costUsd, costSource } = estimateVoiceCostUsd({
+        provider,
+        model: effectiveConfig.voiceModel || "",
+        characters: parsed.data.text.length,
+        inputTokens: usage?.inputTokens,
+        outputTokens: usage?.outputTokens,
+        cached: false,
+      });
+      await store.recordUsageEvent({
+        userId: auth.user.id,
+        storyId: story.id,
+        kind: "voice",
+        operation: parsed.data.speakerType,
+        provider,
+        model: effectiveConfig.voiceModel || "",
+        inputTokens: usage?.inputTokens ?? 0,
+        outputTokens: usage?.outputTokens ?? 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        characters: parsed.data.text.length,
+        images: 0,
+        costUsd,
+        costSource,
+      });
+    } catch {
+      // Telemetry failures must never block audio playback.
+    }
+
     return NextResponse.json({ url, voiceId, cached: false });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {

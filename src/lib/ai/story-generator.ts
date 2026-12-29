@@ -110,6 +110,62 @@ function isNonRetryableModelError(err: unknown, abortSignal?: AbortSignal): bool
   );
 }
 
+export interface TextUsageMetrics {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  reasoningTokens: number;
+  exactCostUsd?: number;
+}
+
+function extractTextUsage(result: {
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+    reasoningTokens?: number;
+    inputTokenDetails?: { cacheReadTokens?: number };
+    outputTokenDetails?: { reasoningTokens?: number };
+  };
+  providerMetadata?: Record<string, unknown>;
+}): TextUsageMetrics {
+  const u = result.usage;
+  const inputTokens =
+    typeof u?.inputTokens === "number" && Number.isFinite(u.inputTokens)
+      ? Math.max(0, Math.round(u.inputTokens))
+      : 0;
+  const outputTokens =
+    typeof u?.outputTokens === "number" && Number.isFinite(u.outputTokens)
+      ? Math.max(0, Math.round(u.outputTokens))
+      : 0;
+  const rawCached = u?.cachedInputTokens ?? u?.inputTokenDetails?.cacheReadTokens;
+  const cachedInputTokens =
+    typeof rawCached === "number" && Number.isFinite(rawCached)
+      ? Math.max(0, Math.round(rawCached))
+      : 0;
+  const rawReasoning = u?.reasoningTokens ?? u?.outputTokenDetails?.reasoningTokens;
+  const reasoningTokens =
+    typeof rawReasoning === "number" && Number.isFinite(rawReasoning)
+      ? Math.max(0, Math.round(rawReasoning))
+      : 0;
+
+  let exactCostUsd: number | undefined;
+  const orMeta = result.providerMetadata?.openrouter as
+    | { usage?: { cost?: number } }
+    | undefined;
+  if (typeof orMeta?.usage?.cost === "number" && Number.isFinite(orMeta.usage.cost)) {
+    exactCostUsd = Math.max(0, orMeta.usage.cost);
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningTokens,
+    ...(exactCostUsd !== undefined ? { exactCostUsd } : {}),
+  };
+}
+
 async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   model,
   system,
@@ -122,7 +178,7 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   prompt: string;
   schema: T;
   abortSignal?: AbortSignal;
-}): Promise<z.infer<T>> {
+}): Promise<{ data: z.infer<T>; usage: TextUsageMetrics }> {
   try {
     const result = await generateText({
       model,
@@ -133,7 +189,10 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       }),
       abortSignal,
     });
-    return schema.parse(result.output);
+    return {
+      data: schema.parse(result.output),
+      usage: extractTextUsage(result),
+    };
   } catch (primaryErr) {
     if (isNonRetryableModelError(primaryErr, abortSignal)) {
       throw primaryErr;
@@ -148,7 +207,10 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
     });
 
     const parsedJson = extractJsonObject(fallbackResult.text);
-    return schema.parse(parsedJson);
+    return {
+      data: schema.parse(parsedJson),
+      usage: extractTextUsage(fallbackResult),
+    };
   }
 }
 
@@ -315,6 +377,7 @@ export interface GeneratedOpeningResult {
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   rootNode: StoryNode;
+  usage?: TextUsageMetrics;
 }
 
 export async function generateOpening(
@@ -336,7 +399,7 @@ export async function generateOpening(
 
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
 
-  const data = await generateStructuredWithFallback({
+  const { data, usage } = await generateStructuredWithFallback({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildOpeningPrompt(input, enableSkillChecks),
@@ -491,7 +554,7 @@ export async function generateOpening(
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
   };
 
-  return { voices, protagonist, characters, locations, rootNode };
+  return { voices, protagonist, characters, locations, rootNode, usage };
 }
 
 export interface GeneratedBeatResult {
@@ -499,6 +562,7 @@ export interface GeneratedBeatResult {
   newCharacters: Record<string, CharacterProfile>;
   newLocations: Record<string, LocationProfile>;
   newVoices?: StoryVoice[];
+  usage?: TextUsageMetrics;
 }
 
 export async function generateBeat(
@@ -530,7 +594,7 @@ export async function generateBeat(
     modelConfig.customBaseUrl
   );
 
-  const data = await generateStructuredWithFallback({
+  const { data, usage } = await generateStructuredWithFallback({
     model,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildContinuationPrompt(
@@ -644,5 +708,6 @@ export async function generateBeat(
     newCharacters,
     newLocations,
     ...(newVoices.length > 0 ? { newVoices } : {}),
+    usage,
   };
 }

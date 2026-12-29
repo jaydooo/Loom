@@ -395,3 +395,61 @@ export interface ProviderDiscoveryResult {
   error?: string;
   fetchedAt: string;
 }
+
+export type UsageKind = "text" | "image" | "voice";
+
+export type UsageCostSource = "exact" | "estimated" | "free";
+
+export interface UsageEventRecord {
+  id: string;
+  userId?: string;
+  storyId?: string | null;
+  kind: UsageKind;
+  operation: string;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  reasoningTokens: number;
+  characters: number;
+  images: number;
+  costUsd: number;
+  costSource: UsageCostSource;
+  createdAt: string;
+}
+
+export interface UsageBucketSummary {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  reasoningTokens: number;
+  characters: number;
+  images: number;
+  costUsd: number;
+  exactCostUsd: number;
+  estimatedCostUsd: number;
+}
+
+export interface UsageModelBreakdown extends UsageBucketSummary {
+  provider: string;
+  model: string;
+  kind: UsageKind;
+}
+
+export interface UsageStoryBreakdown extends UsageBucketSummary {
+  storyId: string;
+  storyTitle: string;
+}
+
+export interface UsageSummaryResponse {
+  today: UsageBucketSummary;
+  thisMonth: UsageBucketSummary;
+  allTime: UsageBucketSummary;
+  byKind: Record<UsageKind, UsageBucketSummary>;
+  byModel: UsageModelBreakdown[];
+  byStory: UsageStoryBreakdown[];
+  recent: UsageEventRecord[];
+  storyTotal?: UsageBucketSummary;
+}

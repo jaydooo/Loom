@@ -105,6 +105,7 @@ export function buildRunwareInferenceTask({
     numberResults: 1,
     outputType: "base64Data",
     outputFormat: "PNG",
+    includeCost: true,
     ...(refImageDataUri
       ? { inputs: { referenceImages: [refImageDataUri] } }
       : {}),
@@ -113,7 +114,9 @@ export function buildRunwareInferenceTask({
 
 export function parseRunwareImageResponse(
   payload: unknown
-): { bytes: Buffer; mediaType: string } | { imageUrl: string } {
+):
+  | { bytes: Buffer; mediaType: string; costUsd?: number }
+  | { imageUrl: string; costUsd?: number } {
   if (!payload || typeof payload !== "object") {
     throw new Error("Runware returned an invalid JSON payload.");
   }
@@ -136,9 +139,18 @@ export function parseRunwareImageResponse(
     throw new Error("Runware did not return an image asset.");
   }
 
+  const costUsd =
+    typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0
+      ? item.cost
+      : undefined;
+
   if (typeof item.imageBase64Data === "string" && item.imageBase64Data.length > 0) {
     const bytes = Buffer.from(item.imageBase64Data, "base64");
-    return { bytes, mediaType: detectImageMimeType(bytes) };
+    return {
+      bytes,
+      mediaType: detectImageMimeType(bytes),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    };
   }
 
   if (typeof item.imageDataURI === "string") {
@@ -147,12 +159,16 @@ export function parseRunwareImageResponse(
       return {
         bytes: Buffer.from(match[2], "base64"),
         mediaType: match[1],
+        ...(costUsd !== undefined ? { costUsd } : {}),
       };
     }
   }
 
   if (typeof item.imageURL === "string" && item.imageURL.trim().length > 0) {
-    return { imageUrl: item.imageURL.trim() };
+    return {
+      imageUrl: item.imageURL.trim(),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    };
   }
 
   throw new Error("Runware did not return an image asset.");
@@ -486,6 +502,12 @@ export interface GenerateAssetParams {
   conditionNote?: string;
   modelConfig: ModelConfig;
   apiKeyOverride?: string;
+  onUsage?: (usage: {
+    inputTokens?: number;
+    outputTokens?: number;
+    images: number;
+    exactCostUsd?: number;
+  }) => void;
 }
 
 export async function generateAndStoreAsset(
@@ -507,6 +529,7 @@ export async function generateAndStoreAsset(
     conditionNote,
     modelConfig,
     apiKeyOverride,
+    onUsage,
   } = params;
 
   const transparent =
@@ -621,6 +644,11 @@ export async function generateAndStoreAsset(
     }
     bytes = Buffer.from(imageFile.uint8Array);
     mediaType = imageFile.mediaType;
+    onUsage?.({
+      inputTokens: result.usage?.inputTokens,
+      outputTokens: result.usage?.outputTokens,
+      images: 1,
+    });
   } else if (modelConfig.imageProvider === "openai") {
     const openai = createOpenAI({
       apiKey: getOpenAIApiKey(apiKeyOverride),
@@ -632,6 +660,7 @@ export async function generateAndStoreAsset(
     });
     bytes = Buffer.from(image.uint8Array);
     mediaType = image.mediaType || "image/png";
+    onUsage?.({ images: 1 });
   } else if (modelConfig.imageProvider === "runware") {
     const apiKey = getRunwareApiKey(apiKeyOverride);
     const refUrl =
@@ -672,7 +701,9 @@ export async function generateAndStoreAsset(
       payload = await callRunwareImageInference(apiKey, fallbackTask);
     }
 
-    let parsed: { bytes: Buffer; mediaType: string } | { imageUrl: string };
+    let parsed:
+      | { bytes: Buffer; mediaType: string; costUsd?: number }
+      | { imageUrl: string; costUsd?: number };
     try {
       parsed = parseRunwareImageResponse(payload);
     } catch (err) {
@@ -709,6 +740,10 @@ export async function generateAndStoreAsset(
       bytes = parsed.bytes;
       mediaType = parsed.mediaType;
     }
+    onUsage?.({
+      images: 1,
+      ...(parsed.costUsd !== undefined ? { exactCostUsd: parsed.costUsd } : {}),
+    });
   } else if (modelConfig.imageProvider === "openrouter") {
     const apiKey = getOpenRouterApiKey(apiKeyOverride);
     const result = await callOpenAICompatibleImageGeneration({
@@ -726,6 +761,7 @@ export async function generateAndStoreAsset(
     });
     bytes = result.bytes;
     mediaType = result.mediaType;
+    onUsage?.({ images: 1 });
   } else if (modelConfig.imageProvider === "custom") {
     const baseUrl = getCustomOpenAIBaseUrl(modelConfig.customBaseUrl);
     const apiKey = getCustomOpenAIApiKey(apiKeyOverride, baseUrl);
@@ -743,6 +779,7 @@ export async function generateAndStoreAsset(
     });
     bytes = result.bytes;
     mediaType = result.mediaType;
+    onUsage?.({ images: 1 });
   } else {
     const fal = createFal({
       apiKey: getFalApiKey(apiKeyOverride),
@@ -754,6 +791,7 @@ export async function generateAndStoreAsset(
     });
     bytes = Buffer.from(image.uint8Array);
     mediaType = image.mediaType || "image/png";
+    onUsage?.({ images: 1 });
   }
 
   const ext = extForMediaType(mediaType);

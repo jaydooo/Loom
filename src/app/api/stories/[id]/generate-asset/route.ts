@@ -8,6 +8,7 @@ import {
 } from "@/lib/game/protagonist";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
+import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,46 @@ export async function POST(
       ? profile?.apiKeys[modelConfig.imageProvider]
       : undefined);
 
+  const userId = auth.user.id;
+  const recordAssetUsage = async (
+    operation: string,
+    u: {
+      inputTokens?: number;
+      outputTokens?: number;
+      images: number;
+      exactCostUsd?: number;
+    }
+  ) => {
+    if (modelConfig.imageProvider === "mock") return;
+    try {
+      const { costUsd, costSource } = estimateImageCostUsd({
+        provider: modelConfig.imageProvider,
+        model: modelConfig.imageModel,
+        images: u.images,
+        outputTokens: u.outputTokens,
+        exactCostUsd: u.exactCostUsd,
+      });
+      await store.recordUsageEvent({
+        userId,
+        storyId: story.id,
+        kind: "image",
+        operation,
+        provider: modelConfig.imageProvider,
+        model: modelConfig.imageModel,
+        inputTokens: u.inputTokens ?? 0,
+        outputTokens: u.outputTokens ?? 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        characters: 0,
+        images: u.images,
+        costUsd,
+        costSource,
+      });
+    } catch {
+      // Telemetry failures must never block asset generation.
+    }
+  };
+
   if (kind === "location") {
     const location = story.locations[targetId];
     if (!location) {
@@ -67,6 +108,12 @@ export async function POST(
 
     try {
       const currentNode = story.nodes[story.currentNodeId];
+      let capturedUsage: {
+        inputTokens?: number;
+        outputTokens?: number;
+        images: number;
+        exactCostUsd?: number;
+      } | null = null;
       const url = await generateAndStoreAsset({
         store,
         storyId: story.id,
@@ -76,6 +123,9 @@ export async function POST(
         mood: currentNode?.mood ?? "mysterious",
         modelConfig,
         apiKeyOverride: imageKeyOverride,
+        onUsage: (u) => {
+          capturedUsage = u;
+        },
       });
       await store.updateAssetUrl(
         story.id,
@@ -83,6 +133,9 @@ export async function POST(
         url,
         auth.user.id
       );
+      if (capturedUsage) {
+        await recordAssetUsage("location", capturedUsage);
+      }
       return NextResponse.json({ url, cached: false });
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
@@ -113,6 +166,12 @@ export async function POST(
       return NextResponse.json({ url: cachedUrl, signature, cached: true });
     }
     try {
+      let capturedUsage: {
+        inputTokens?: number;
+        outputTokens?: number;
+        images: number;
+        exactCostUsd?: number;
+      } | null = null;
       const url = await generateAndStoreAsset({
         store,
         storyId: story.id,
@@ -125,6 +184,9 @@ export async function POST(
         conditionNote: loadout.conditionNote,
         modelConfig,
         apiKeyOverride: imageKeyOverride,
+        onUsage: (u) => {
+          capturedUsage = u;
+        },
       });
       await store.updateAssetUrl(
         story.id,
@@ -132,6 +194,9 @@ export async function POST(
         url,
         auth.user.id
       );
+      if (capturedUsage) {
+        await recordAssetUsage("protagonist", capturedUsage);
+      }
       return NextResponse.json({ url, signature, cached: false });
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
@@ -155,6 +220,12 @@ export async function POST(
   }
 
   try {
+    let capturedUsage: {
+      inputTokens?: number;
+      outputTokens?: number;
+      images: number;
+      exactCostUsd?: number;
+    } | null = null;
     const url = await generateAndStoreAsset({
       store,
       storyId: story.id,
@@ -164,6 +235,9 @@ export async function POST(
       expression,
       modelConfig,
       apiKeyOverride: imageKeyOverride,
+      onUsage: (u) => {
+        capturedUsage = u;
+      },
     });
     await store.updateAssetUrl(
       story.id,
@@ -171,6 +245,9 @@ export async function POST(
       url,
       auth.user.id
     );
+    if (capturedUsage) {
+      await recordAssetUsage("portrait", capturedUsage);
+    }
     return NextResponse.json({ url, cached: false });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {

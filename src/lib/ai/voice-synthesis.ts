@@ -207,7 +207,12 @@ export async function synthesizeSpeech(params: {
   apiKey?: string;
   customBaseUrl?: string;
   styleHint?: string;
-}): Promise<{ bytes: Buffer; contentType: string; ext: string }> {
+}): Promise<{
+  bytes: Buffer;
+  contentType: string;
+  ext: string;
+  usage?: { inputTokens?: number; outputTokens?: number };
+}> {
   const { provider, text } = params;
   const meta = getVoiceProviderMeta(provider);
   const model = params.model.trim() || meta.models[0]?.id || "";
@@ -302,6 +307,10 @@ export async function synthesizeSpeech(params: {
           }>;
         };
       }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+      };
     } | null;
 
     const part = payload?.candidates?.[0]?.content?.parts?.find(
@@ -319,7 +328,21 @@ export async function synthesizeSpeech(params: {
       mime.includes("l16") || mime.includes("pcm") || !hasRiffWavHeader(rawBytes)
         ? wrapPcmAsWav(rawBytes, sampleRate, 1, 16)
         : rawBytes;
-    return { bytes: wavBytes, contentType: "audio/wav", ext: "wav" };
+    const usageMeta = payload?.usageMetadata;
+    const usage =
+      typeof usageMeta?.promptTokenCount === "number" ||
+      typeof usageMeta?.candidatesTokenCount === "number"
+        ? {
+            inputTokens: usageMeta?.promptTokenCount,
+            outputTokens: usageMeta?.candidatesTokenCount,
+          }
+        : undefined;
+    return {
+      bytes: wavBytes,
+      contentType: "audio/wav",
+      ext: "wav",
+      ...(usage ? { usage } : {}),
+    };
   }
 
   if (provider === "deepinfra") {

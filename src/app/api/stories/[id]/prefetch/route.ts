@@ -9,6 +9,7 @@ import {
 import { PrefetchSchema } from "@/lib/game/schema";
 import { generateBeat } from "@/lib/ai/story-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
+import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -113,6 +114,37 @@ export async function POST(
       auth.user.id,
       generated.newVoices
     );
+
+    if (modelConfig.textProvider !== "mock" && generated.usage) {
+      try {
+        const { costUsd, costSource } = estimateTextCostUsd({
+          provider: modelConfig.textProvider,
+          model: modelConfig.textModel,
+          inputTokens: generated.usage.inputTokens,
+          outputTokens: generated.usage.outputTokens,
+          cachedInputTokens: generated.usage.cachedInputTokens,
+          exactCostUsd: generated.usage.exactCostUsd,
+        });
+        await store.recordUsageEvent({
+          userId: auth.user.id,
+          storyId: story.id,
+          kind: "text",
+          operation: "prefetch",
+          provider: modelConfig.textProvider,
+          model: modelConfig.textModel,
+          inputTokens: generated.usage.inputTokens,
+          outputTokens: generated.usage.outputTokens,
+          cachedInputTokens: generated.usage.cachedInputTokens,
+          reasoningTokens: generated.usage.reasoningTokens,
+          characters: 0,
+          images: 0,
+          costUsd,
+          costSource,
+        });
+      } catch {
+        // Telemetry failures must never fail branch generation.
+      }
+    }
 
     return NextResponse.json({
       node: storedNode ?? generated.node,

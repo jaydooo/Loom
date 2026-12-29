@@ -199,3 +199,46 @@ create policy "story_assets_delete_own" on public.story_assets
 insert into storage.buckets (id, name, public)
 values ('loom-assets', 'loom-assets', true)
 on conflict (id) do nothing;
+
+-- Usage & Spend telemetry table (per-user RLS).
+create table if not exists public.usage_events (
+  id text primary key,
+  user_id uuid references auth.users(id) on delete cascade,
+  story_id text references public.stories(id) on delete set null,
+  kind text not null check (kind in ('text', 'image', 'voice')),
+  operation text not null default '',
+  provider text not null,
+  model text not null default '',
+  input_tokens integer not null default 0,
+  output_tokens integer not null default 0,
+  cached_input_tokens integer not null default 0,
+  reasoning_tokens integer not null default 0,
+  characters integer not null default 0,
+  images integer not null default 0,
+  cost_usd double precision not null default 0,
+  cost_source text not null default 'estimated' check (cost_source in ('exact', 'estimated', 'free')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists usage_events_user_created_idx
+  on public.usage_events (user_id, created_at desc);
+
+create index if not exists usage_events_story_created_idx
+  on public.usage_events (story_id, created_at desc);
+
+alter table public.usage_events enable row level security;
+
+drop policy if exists "usage_events_select_own" on public.usage_events;
+create policy "usage_events_select_own" on public.usage_events
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "usage_events_insert_own" on public.usage_events;
+create policy "usage_events_insert_own" on public.usage_events
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "usage_events_delete_own" on public.usage_events;
+create policy "usage_events_delete_own" on public.usage_events
+  for delete to authenticated
+  using ((select auth.uid()) = user_id);
