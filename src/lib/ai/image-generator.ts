@@ -9,6 +9,10 @@ import {
   inferItemMeta,
   pickDemoProtagonistPortrait,
 } from "../game/protagonist";
+import {
+  pickDemoVoicePortrait,
+  synthesizeVoiceVisualPrompt,
+} from "../game/voices";
 import type {
   CharacterProfile,
   EquippedLoadout,
@@ -18,6 +22,7 @@ import type {
   ModelConfig,
   ProtagonistProfile,
   SceneMood,
+  StoryVoice,
 } from "../game/types";
 import { getLocalAssetPath } from "../storage/file-store";
 import type { StoryStore } from "../storage/types";
@@ -83,7 +88,7 @@ export function buildRunwareInferenceTask({
 }: {
   model: string;
   prompt: string;
-  kind: "location" | "portrait" | "protagonist";
+  kind: "location" | "portrait" | "protagonist" | "voice";
   refImageDataUri?: string;
   taskUUID: string;
 }): Record<string, unknown> {
@@ -508,12 +513,33 @@ async function fetchReferenceImageBytes(url: string): Promise<Uint8Array | null>
   }
 }
 
+export function buildVoicePortraitPrompt(
+  artStyle: string,
+  voice: StoryVoice,
+  storyGenre?: string,
+  storyPremise?: string
+): string {
+  const effectiveStyle = artStyle.trim() || FALLBACK_ART_STYLE;
+  const motif =
+    voice.visualPrompt?.trim() ||
+    synthesizeVoiceVisualPrompt(voice, storyGenre, storyPremise);
+  return [
+    `Vertical 3:4 expressionist surrealist psychological portrait inspired by Disco Elysium's iconic skill art — abstract-figurative painting of an inner psychological voice, NOT photorealism, NOT literal clip-art, NOT a generic human headshot.`,
+    `Harmonize brushwork and texture with the story's visual style: ${effectiveStyle}.`,
+    `Voice "${voice.name}" (${voice.persona}): ${motif}.`,
+    `Monochromatic dominant pigment glow anchored around ${voice.color || "#d9a952"} emerging starkly out of a deep matte charcoal-obsidian canvas (#0d0c0b), dramatic chiaroscuro, heavy raw texture and fractured contours, centered vertical composition with generous dark breathing room.`,
+    `Strictly ZERO text, ZERO letters, ZERO numbers, ZERO labels, ZERO borders, ZERO frames, ZERO UI.`,
+  ].join(" ");
+}
+
 export interface GenerateAssetParams {
   store: StoryStore;
   storyId: string;
   storyTitle?: string;
+  storyGenre?: string;
+  storyPremise?: string;
   artStyle: string;
-  kind: "location" | "portrait" | "protagonist";
+  kind: "location" | "portrait" | "protagonist" | "voice";
   mood?: SceneMood;
   location?: LocationProfile;
   character?: CharacterProfile;
@@ -522,6 +548,7 @@ export interface GenerateAssetParams {
   equipped?: EquippedLoadout;
   itemCatalog?: Record<string, EquippableItemMeta>;
   conditionNote?: string;
+  voice?: StoryVoice;
   demoArtHint?: string;
   modelConfig: ModelConfig;
   apiKeyOverride?: string;
@@ -540,6 +567,8 @@ export async function generateAndStoreAsset(
     store,
     storyId,
     storyTitle,
+    storyGenre,
+    storyPremise,
     artStyle,
     kind,
     mood = "mysterious",
@@ -550,6 +579,7 @@ export async function generateAndStoreAsset(
     equipped,
     itemCatalog,
     conditionNote,
+    voice,
     demoArtHint,
     modelConfig,
     apiKeyOverride,
@@ -563,6 +593,9 @@ export async function generateAndStoreAsset(
   if (modelConfig.imageProvider === "mock") {
     if (kind === "location" && location) {
       return pickDemoLocationArt(location, demoArtHint);
+    }
+    if (kind === "voice" && voice) {
+      return pickDemoVoicePortrait(voice);
     }
     if (kind === "protagonist") {
       return pickDemoProtagonistPortrait(
@@ -598,17 +631,19 @@ export async function generateAndStoreAsset(
   const prompt =
     kind === "location" && location
       ? buildLocationPrompt(artStyle, location, mood)
-      : kind === "protagonist" && protagonist
-        ? buildProtagonistBodyPrompt(
-            artStyle,
-            protagonist,
-            equipped ?? {},
-            itemCatalog ?? {},
-            conditionNote
-          )
-        : character
-          ? buildPortraitPrompt(artStyle, character, expression, transparent)
-          : "";
+      : kind === "voice" && voice
+        ? buildVoicePortraitPrompt(artStyle, voice, storyGenre, storyPremise)
+        : kind === "protagonist" && protagonist
+          ? buildProtagonistBodyPrompt(
+              artStyle,
+              protagonist,
+              equipped ?? {},
+              itemCatalog ?? {},
+              conditionNote
+            )
+          : character
+            ? buildPortraitPrompt(artStyle, character, expression, transparent)
+            : "";
 
   let bytes: Buffer;
   let mediaType = "image/png";
@@ -826,9 +861,11 @@ export async function generateAndStoreAsset(
   const fileKey =
     kind === "location" && location
       ? `loc_${location.id}_${cacheStamp}.${ext}`
-      : kind === "protagonist"
-        ? `protagonist_${cacheStamp}.${ext}`
-        : `char_${character?.id ?? "unknown"}_${expression}_${transparent ? "sprite" : "card"}_${cacheStamp}.${ext}`;
+      : kind === "voice" && voice
+        ? `voice_${voice.id}_${cacheStamp}.${ext}`
+        : kind === "protagonist"
+          ? `protagonist_${cacheStamp}.${ext}`
+          : `char_${character?.id ?? "unknown"}_${expression}_${transparent ? "sprite" : "card"}_${cacheStamp}.${ext}`;
 
   return store.saveAsset(storyId, fileKey, bytes, mediaType);
 }

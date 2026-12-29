@@ -6,6 +6,7 @@ import {
   mergeApiKeyBag,
 } from "../crypto/vault";
 import { buildDefaultProtagonist } from "../game/protagonist";
+import { resolveStoryVoices } from "../game/voices";
 import type {
   AssetTarget,
   CharacterProfile,
@@ -447,7 +448,7 @@ export class SupabaseStoryStore implements StoryStore {
   ): Promise<boolean> {
     let storyQuery = this.client
       .from("stories")
-      .select("title, genre, protagonist, characters, locations")
+      .select("title, genre, protagonist, voices, characters, locations")
       .eq("id", storyId);
     if (userId) storyQuery = storyQuery.eq("user_id", userId);
     const { data: storyRow } = await storyQuery.maybeSingle();
@@ -457,6 +458,7 @@ export class SupabaseStoryStore implements StoryStore {
       title: string;
       genre: string;
       protagonist?: ProtagonistProfile | null;
+      voices?: StoryVoice[] | null;
       characters: Record<string, CharacterProfile>;
       locations: Record<string, LocationProfile>;
     };
@@ -468,6 +470,20 @@ export class SupabaseStoryStore implements StoryStore {
       await this.client
         .from("stories")
         .update({ locations: typed.locations, updated_at: new Date().toISOString() })
+        .eq("id", storyId);
+      return true;
+    }
+
+    if (target.kind === "voice") {
+      const voices = resolveStoryVoices(typed.voices ?? undefined);
+      const idx = voices.findIndex((v) => v.id === target.targetId);
+      if (idx === -1) return false;
+      const nextVoices = voices.map((v, i) =>
+        i === idx ? { ...v, portraitUrl: url } : v
+      );
+      await this.client
+        .from("stories")
+        .update({ voices: nextVoices, updated_at: new Date().toISOString() })
         .eq("id", storyId);
       return true;
     }

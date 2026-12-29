@@ -56,6 +56,8 @@ export interface StoryVoice {
   persona: string;
   color: string;
   startingLevel: number;
+  visualPrompt?: string;
+  portraitUrl?: string;
 }
 
 export interface CustomVoiceInput {
@@ -63,6 +65,8 @@ export interface CustomVoiceInput {
   persona?: string;
   color?: string;
   startingLevel?: number;
+  visualPrompt?: string;
+  portraitUrl?: string;
 }
 
 export type InnerVoiceDifficulty =
@@ -345,7 +349,7 @@ export interface StorySummary {
 }
 
 export interface AssetTarget {
-  kind: "location" | "portrait" | "protagonist";
+  kind: "location" | "portrait" | "protagonist" | "voice";
   targetId: string;
   expression?: Expression;
   signature?: string;

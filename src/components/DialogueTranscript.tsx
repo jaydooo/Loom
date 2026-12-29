@@ -12,7 +12,11 @@ import {
   makeCheckKey,
   normalizeStats,
 } from "@/lib/game/checks";
-import { getVoiceMeta, resolveStoryVoices } from "@/lib/game/voices";
+import {
+  getVoiceMeta,
+  pickDemoVoicePortrait,
+  resolveStoryVoices,
+} from "@/lib/game/voices";
 import type {
   CheckRollResult,
   Choice,
@@ -137,6 +141,9 @@ interface DialogueTranscriptProps {
   currentNode: StoryNode;
   activeDialogueIndex: number;
   onSelectDialogueIndex: (index: number) => void;
+  activeVoiceId?: string | null;
+  onSelectVoice?: (voiceId: string) => void;
+  isMockImages?: boolean;
   branchMap: Record<string, BranchState>;
   pendingChoiceId: string | null;
   onSelectChoice: (choiceId: string) => void;
@@ -202,6 +209,9 @@ export function DialogueTranscript({
   currentNode,
   activeDialogueIndex,
   onSelectDialogueIndex,
+  activeVoiceId = null,
+  onSelectVoice,
+  isMockImages = false,
   branchMap,
   pendingChoiceId,
   onSelectChoice,
@@ -411,34 +421,69 @@ export function DialogueTranscript({
 
             const attr = getVoiceMeta(storyVoices, beat.voice.stat);
             const beatKey = `${currentNode.id}-v-${idx}`;
+            const voiceArtUrl =
+              attr.portraitUrl ||
+              (isMockImages
+                ? pickDemoVoicePortrait({
+                    id: attr.id,
+                    name: attr.name,
+                    persona: attr.persona,
+                    color: attr.hex,
+                  })
+                : null);
+            const isVoiceFocused = activeVoiceId === attr.id;
             return (
-              <p
+              <div
                 key={beatKey}
-                className="loom-beat-enter loom-prose font-serif text-[0.95rem] leading-[1.7] text-[#eae3d5]"
+                onClick={() => onSelectVoice?.(attr.id)}
+                className={`loom-beat-enter flex items-start gap-3 transition-colors ${
+                  onSelectVoice ? "cursor-pointer" : ""
+                }`}
               >
-                <span
-                  style={{ color: attr.hex }}
-                  title={attr.persona || undefined}
-                  className="font-display text-[0.86rem] font-semibold uppercase tracking-[0.08em]"
-                >
-                  {attr.label}
-                </span>
-                {enableSkillChecks ? (
-                  <span className="ml-1.5 font-mono text-[0.72rem] tracking-[0.02em] text-[#9c9486]">
-                    [{beat.voice.difficulty}: {beat.voice.outcome}]
+                {voiceArtUrl ? (
+                  <div
+                    className={`loom-oil-frame mt-0.5 aspect-[3/4] w-9 shrink-0 overflow-hidden transition-transform ${
+                      isVoiceFocused ? "scale-[1.05]" : "opacity-85 hover:opacity-100"
+                    }`}
+                    style={{
+                      borderColor: isVoiceFocused ? attr.hex : `${attr.hex}88`,
+                      boxShadow: isVoiceFocused
+                        ? `0 0 14px ${attr.hex}55`
+                        : undefined,
+                    }}
+                  >
+                    <img
+                      src={voiceArtUrl}
+                      alt={attr.name}
+                      className="h-full w-full object-cover object-top"
+                    />
+                  </div>
+                ) : null}
+                <p className="loom-prose min-w-0 flex-1 font-serif text-[0.95rem] leading-[1.7] text-[#eae3d5]">
+                  <span
+                    style={{ color: attr.hex }}
+                    title={attr.persona || undefined}
+                    className="font-display text-[0.86rem] font-semibold uppercase tracking-[0.08em]"
+                  >
+                    {attr.label}
                   </span>
-                ) : null}
-                <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
-                {beat.voice.text}
-                {voiceEnabled && onTogglePlayBeat ? (
-                  <BeatVoiceButton
-                    beatKey={beatKey}
-                    playingBeatKey={playingBeatKey}
-                    loadingBeatKey={loadingBeatKey}
-                    onToggle={onTogglePlayBeat}
-                  />
-                ) : null}
-              </p>
+                  {enableSkillChecks ? (
+                    <span className="ml-1.5 font-mono text-[0.72rem] tracking-[0.02em] text-[#9c9486]">
+                      [{beat.voice.difficulty}: {beat.voice.outcome}]
+                    </span>
+                  ) : null}
+                  <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
+                  {beat.voice.text}
+                  {voiceEnabled && onTogglePlayBeat ? (
+                    <BeatVoiceButton
+                      beatKey={beatKey}
+                      playingBeatKey={playingBeatKey}
+                      loadingBeatKey={loadingBeatKey}
+                      onToggle={onTogglePlayBeat}
+                    />
+                  ) : null}
+                </p>
+              </div>
             );
           })}
         </div>

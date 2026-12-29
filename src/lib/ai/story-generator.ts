@@ -446,6 +446,8 @@ export async function generateStoryBlueprint(
           persona: cv.persona,
           color: cv.color,
           startingLevel: cv.startingLevel ?? 5,
+          visualPrompt: cv.visualPrompt,
+          portraitUrl: cv.portraitUrl,
         }))
       : data.voices,
     input.title
@@ -919,7 +921,18 @@ export async function generateSessionZeroTurn(
 
   const normalizedVoices = normalizeStoryVoices(
     data.voices.length > 0
-      ? data.voices
+      ? data.voices.map((dv) => {
+          const prevMatch = prev?.voices.find(
+            (pv) =>
+              pv.id === dv.id ||
+              pv.name.trim().toLowerCase() === dv.name.trim().toLowerCase()
+          );
+          return {
+            ...dv,
+            visualPrompt: dv.visualPrompt?.trim() || prevMatch?.visualPrompt,
+            portraitUrl: prevMatch?.portraitUrl,
+          };
+        })
       : prev?.voices ?? CLASSIC_DEFAULT_VOICES,
     input.title || data.titleSuggestion || "Loom Story"
   );
@@ -1159,6 +1172,8 @@ export async function generateOpening(
                 persona: cv.persona?.trim() || matched?.persona,
                 color: cv.color?.trim() || matched?.color,
                 startingLevel: cv.startingLevel ?? matched?.startingLevel ?? 5,
+                visualPrompt: cv.visualPrompt?.trim() || matched?.visualPrompt,
+                portraitUrl: cv.portraitUrl?.trim() || matched?.portraitUrl,
               };
             }),
             input.title

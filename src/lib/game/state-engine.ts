@@ -524,7 +524,7 @@ export function buildCharacterPitchPrompt(input: CharacterPitchInput): string {
     ``,
     `REQUIREMENTS:`,
     `- Return EXACTLY 5 items in "characters".`,
-    `- Each character needs: kebab-case id, evocative name, archetype, short flaw (2–5 words), vivid appearance (1–2 sentences), full-body impasto oil visualPrompt, conditionNote, goalOrSecret, startingEquipped entries for all 6 slots (head, outerwear, outfit, accessory, leftHand, rightHand — use "" if empty/bare), and EXACTLY 4 bespoke Disco-Elysium-style inner voices whose startingLevel values sum to 18–22 (max 24; each level 1–8; distinct muted impasto hex colors).`,
+    `- Each character needs: kebab-case id, evocative name, archetype, short flaw (2–5 words), vivid appearance (1–2 sentences), full-body impasto oil visualPrompt, conditionNote, goalOrSecret, startingEquipped entries for all 6 slots (head, outerwear, outfit, accessory, leftHand, rightHand — use "" if empty/bare), and EXACTLY 4 bespoke Disco-Elysium-style inner voices whose startingLevel values sum to 18–22 (max 24; each level 1–8; distinct muted impasto hex colors; each with a premise-grounded surrealist psychological "visualPrompt" — fractured silhouette or symbolic apparition against dark obsidian ground, zero text/letters).`,
     `- gmReply: 2–3 sharp, evocative GM sentences presenting or refining the cast, ending with a short prompt to pick one or tweak them.`,
     `- quickReplies: 2–3 clickable player reply sparks, each under 14 words.`
   );
@@ -590,7 +590,7 @@ export function buildSessionZeroPrompt(input: SessionZeroChatInput): string {
     `- If Title, Genre, or Premise is blank (or the player asks you to pitch/rename/rewrite), populate titleSuggestion / genreSuggestion / premiseSuggestion; otherwise set them to null.`,
     `- For castMode="gm-auto", leave cast as [] unless the player explicitly asked to invent or pin specific NPCs in chat.`,
     `- Populate protagonist.startingEquipped with entries for head, outerwear, outfit, accessory, leftHand, and rightHand (use "" for bare/empty slots).`,
-    `- Keep voices bespoke (3 to 6 voices, startingLevel 1 to 8, muted impasto hex colors).`,
+    `- Keep voices bespoke (3 to 6 voices, startingLevel 1 to 8, muted impasto hex colors), each with a premise-grounded surrealist psychological "visualPrompt" (fractured silhouette or symbolic apparition against dark obsidian void, zero text/letters).`,
     `- patchSummary: one crisp receipt line naming what actually changed in the folio (e.g. "Updated Opening Hook, added Flaw & Outerwear, tuned 4 Inner Voices").`,
   ].filter(Boolean);
 
@@ -676,7 +676,7 @@ export function buildBlueprintPrompt(input: BlueprintPromptInput): string {
     `- location: 1 starting location (kebab-case id, name, description, moodColor hex, oil-painting visualPrompt).`,
     `- protagonist: name, archetype, appearance, visualPrompt, conditionNote, goalOrSecret, and 3–5 concise startingGear items.`,
     `- cast: 2–3 memorable starting NPCs (kebab-case id, name, role, bio with motive/secret, visualPrompt, accentColor hex, relationship: stranger|ally|rival|complicated).`,
-    `- voices: 3–6 bespoke Disco-Elysium-style inner voices tailored specifically to this story's psychology (no generic Insight/Psyche/Resolve/Clout names).`,
+    `- voices: 3–6 bespoke Disco-Elysium-style inner voices invented specifically from this story's premise, themes, and psychology (no generic Insight/Psyche/Resolve/Clout names). For each voice, also craft a "visualPrompt": 15–30 words describing a Disco-Elysium-inspired surrealist psychological portrait (fractured silhouette, anatomical metaphor, or symbolic apparition grounded in the premise, glowing in that voice's color against a dark obsidian void; zero text/letters).`,
     `- gmQuestions: 2–3 sharp Session Zero follow-up questions to let the player steer the story further, each paired with one concrete clickable suggestion.`
   );
 
@@ -701,7 +701,7 @@ export function buildOpeningPrompt(
           ),
         ]
       : [
-          `- Invent 3 to 6 bespoke, genre-fitting Disco-Elysium-style inner voices in the voices array (vary the count naturally based on the story's psychology — e.g. 3 for a tight thriller, 5–6 for a sprawling RPG). Give each a crisp kebab-case id, evocative 1–3 word name, 1-sentence persona describing what it obsesses over, distinct muted impasto hex color, and startingLevel (3–6). Do NOT use generic Insight/Psyche/Resolve/Clout names.`,
+          `- Invent 3 to 6 bespoke, genre-fitting Disco-Elysium-style inner voices in the voices array (vary the count naturally based on the story's psychology — e.g. 3 for a tight thriller, 5–6 for a sprawling RPG). Give each a crisp kebab-case id, evocative 1–3 word name tied to the premise, 1-sentence persona describing what it obsesses over, distinct muted impasto hex color, startingLevel (3–6), and a 15–30 word "visualPrompt" describing a surrealist psychological portrait inspired by Disco Elysium (fractured silhouette, anatomical echo, or symbolic apparition rooted in the story premise against dark obsidian canvas; zero text/letters). Do NOT use generic Insight/Psyche/Resolve/Clout names.`,
         ];
 
   const extraContext: string[] = [];

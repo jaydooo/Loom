@@ -41,10 +41,12 @@ export async function POST(request: Request) {
     kind,
     title,
     genre,
+    premise,
     artStyle,
     demoArtHint,
     protagonist,
     location,
+    voice,
     modelConfig,
   } = parsed.data;
 
@@ -126,6 +128,37 @@ export async function POST(request: Request) {
           capturedUsage.push(u);
         },
       });
+    } else if (kind === "voice") {
+      if (!voice) {
+        return NextResponse.json(
+          { error: "Missing voice payload for voice preview." },
+          { status: 400 }
+        );
+      }
+      url = await generateAndStoreAsset({
+        store,
+        storyId: previewBucketId,
+        storyTitle: title || genre,
+        storyGenre: genre,
+        storyPremise: premise,
+        artStyle,
+        kind: "voice",
+        voice: {
+          id: voice.id,
+          name: voice.name,
+          persona: voice.persona,
+          color: voice.color,
+          startingLevel: 5,
+          ...(voice.visualPrompt?.trim()
+            ? { visualPrompt: voice.visualPrompt.trim() }
+            : {}),
+        },
+        modelConfig,
+        apiKeyOverride: imageKeyOverride,
+        onUsage: (u) => {
+          capturedUsage.push(u);
+        },
+      });
     } else {
       const locProfile: LocationProfile = {
         id: location?.id.trim() || "opening-scene",
@@ -175,7 +208,9 @@ export async function POST(request: Request) {
               operation:
                 kind === "protagonist"
                   ? "preview-protagonist"
-                  : "preview-location",
+                  : kind === "voice"
+                    ? "preview-voice"
+                    : "preview-location",
               provider: modelConfig.imageProvider,
               model: modelConfig.imageModel,
               inputTokens: imgUsage.inputTokens ?? 0,

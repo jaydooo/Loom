@@ -73,6 +73,8 @@ export const StoryVoiceSchema = z.object({
   persona: z.string().trim().max(220),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   startingLevel: z.number().int().min(1).max(8),
+  visualPrompt: z.string().trim().max(400).optional(),
+  portraitUrl: z.string().max(2000000).optional(),
 });
 
 export const CustomVoiceInputSchema = z.object({
@@ -80,14 +82,17 @@ export const CustomVoiceInputSchema = z.object({
   persona: z.string().trim().max(220).optional(),
   color: z.string().max(16).optional(),
   startingLevel: z.number().int().min(1).max(8).optional(),
+  visualPrompt: z.string().trim().max(400).optional(),
+  portraitUrl: z.string().max(2000000).optional(),
 });
 
 export const LLMStoryVoiceSchema = z.object({
   id: z.string().describe("Short kebab-case voice ID (e.g. tide-memory, half-light, cold-telemetry)."),
-  name: z.string().describe("Evocative 1–3 word Disco-Elysium-style inner voice name."),
+  name: z.string().describe("Evocative 1–3 word Disco-Elysium-style inner voice name grounded in the story premise."),
   persona: z.string().describe("One vivid sentence describing what this voice obsesses over and how it speaks."),
   color: z.string().describe("Distinct muted impasto hex color like #5cb6d4, #a578d6, #d05147, #d9a952, #7f9468."),
   startingLevel: z.number().describe("Starting integer level from 3 to 6."),
+  visualPrompt: z.string().describe("15 to 30 word Disco-Elysium-inspired surrealist psychological portrait motif (fractured silhouette, anatomical metaphor, or symbolic apparition grounded in the story premise, rendered in this voice's signature color against dark obsidian ground; zero text/letters)."),
 });
 
 export const InnerVoiceDifficultySchema = z.enum([
@@ -654,9 +659,10 @@ export const SessionZeroChatRequestSchema = z.object({
 });
 
 export const PreviewArtRequestSchema = z.object({
-  kind: z.enum(["protagonist", "location"]),
+  kind: z.enum(["protagonist", "location", "voice"]),
   title: z.string().trim().max(100),
   genre: z.string().trim().max(80),
+  premise: z.string().trim().max(1200).optional(),
   artStyle: z.string().trim().min(1).max(400),
   demoArtHint: z.string().trim().max(60).optional(),
   protagonist: z
@@ -678,6 +684,15 @@ export const PreviewArtRequestSchema = z.object({
       visualPrompt: z.string().trim().max(500).optional(),
       moodColor: z.string().max(16).optional(),
       mood: SceneMoodSchema.optional(),
+    })
+    .optional(),
+  voice: z
+    .object({
+      id: z.string().trim().min(1).max(60),
+      name: z.string().trim().min(1).max(40),
+      persona: z.string().trim().max(220),
+      color: z.string().max(16),
+      visualPrompt: z.string().trim().max(400).optional(),
     })
     .optional(),
   modelConfig: ModelConfigSchema,
@@ -731,7 +746,7 @@ export const CommitSchema = z.object({
 });
 
 export const GenerateAssetSchema = z.object({
-  kind: z.enum(["location", "portrait", "protagonist"]),
+  kind: z.enum(["location", "portrait", "protagonist", "voice"]),
   targetId: z.string().min(1).max(100),
   expression: ExpressionSchema.optional(),
   nodeId: z.string().min(1).max(100).optional(),

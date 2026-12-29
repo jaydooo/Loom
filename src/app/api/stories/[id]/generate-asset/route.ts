@@ -6,6 +6,7 @@ import {
   resolveCharacterLoadout,
   resolveProtagonist,
 } from "@/lib/game/protagonist";
+import { resolveStoryVoices } from "@/lib/game/voices";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
@@ -206,6 +207,59 @@ export async function POST(
         err instanceof Error
           ? err.message
           : "Failed to generate protagonist portrait.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  if (kind === "voice") {
+    const voices = resolveStoryVoices(story);
+    const voice = voices.find((v) => v.id === targetId);
+    if (!voice) {
+      return NextResponse.json({ error: "Inner voice not found." }, { status: 404 });
+    }
+    if (voice.portraitUrl && !force && modelConfig.imageProvider !== "mock") {
+      return NextResponse.json({ url: voice.portraitUrl, cached: true });
+    }
+    try {
+      let capturedUsage: {
+        inputTokens?: number;
+        outputTokens?: number;
+        images: number;
+        exactCostUsd?: number;
+      } | null = null;
+      const url = await generateAndStoreAsset({
+        store,
+        storyId: story.id,
+        storyTitle: story.title,
+        storyGenre: story.genre,
+        storyPremise: story.premise,
+        artStyle: story.artStyle,
+        kind: "voice",
+        voice,
+        modelConfig,
+        apiKeyOverride: imageKeyOverride,
+        onUsage: (u) => {
+          capturedUsage = u;
+        },
+      });
+      await store.updateAssetUrl(
+        story.id,
+        { kind: "voice", targetId: voice.id },
+        url,
+        auth.user.id
+      );
+      if (capturedUsage) {
+        await recordAssetUsage("voice-portrait", capturedUsage);
+      }
+      return NextResponse.json({ url, cached: false });
+    } catch (err) {
+      if (err instanceof MissingApiKeyError) {
+        return NextResponse.json({ error: err.message }, { status: 400 });
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to generate inner voice portrait.";
       return NextResponse.json({ error: message }, { status: 500 });
     }
   }

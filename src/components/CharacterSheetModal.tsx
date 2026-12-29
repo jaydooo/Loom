@@ -17,6 +17,7 @@ import {
 import {
   VOICE_PALETTE,
   getVoiceMeta,
+  pickDemoVoicePortrait,
   resolveStoryVoices,
 } from "@/lib/game/voices";
 import type {
@@ -41,6 +42,8 @@ interface CharacterSheetModalProps {
   }) => Promise<void>;
   onRepaintProtagonist: () => Promise<void>;
   repainting: boolean;
+  onRepaintVoice?: (voiceId: string) => Promise<void>;
+  repaintingVoiceId?: string | null;
 }
 
 type SheetTab = "paperdoll" | "pack";
@@ -153,6 +156,8 @@ export function CharacterSheetModal({
   onUpdateCharacter,
   onRepaintProtagonist,
   repainting,
+  onRepaintVoice,
+  repaintingVoiceId = null,
 }: CharacterSheetModalProps) {
   const [activeTab, setActiveTab] = useState<SheetTab>("paperdoll");
   const [selectedSlot, setSelectedSlot] = useState<EquipmentSlot>("outerwear");
@@ -689,43 +694,93 @@ export function CharacterSheetModal({
                         {editingVoices ? "Close" : "Edit Voices"}
                       </button>
                     </div>
-                    <div className="space-y-3">
+                    <div className="space-y-3.5">
                       {storyVoices.map((voice) => {
                         const meta = getVoiceMeta(storyVoices, voice.id);
                         const base = baseStats[voice.id] ?? voice.startingLevel;
                         const gear = gearBonuses[voice.id] ?? 0;
+                        const voiceArtUrl =
+                          meta.portraitUrl ||
+                          (isMockImages ? pickDemoVoicePortrait(voice) : null);
+                        const isPaintingVoice = repaintingVoiceId === voice.id;
                         return (
-                          <div key={voice.id} className="space-y-1">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span
-                                style={{ color: meta.hex }}
-                                className="font-display text-xs font-semibold uppercase tracking-[0.13em]"
-                              >
-                                {meta.label}
-                              </span>
-                              {enableSkillChecks ? (
-                                <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
-                                  {base}
-                                  {gear > 0 ? (
-                                    <span className="ml-1 text-[#e8b85a]">
-                                      +{gear}
-                                    </span>
-                                  ) : null}
-                                </span>
+                          <div key={voice.id} className="flex items-start gap-3">
+                            <div
+                              className="loom-oil-frame relative mt-0.5 aspect-[3/4] w-11 shrink-0 overflow-hidden bg-[#141210]"
+                              style={{ borderColor: `${meta.hex}99` }}
+                            >
+                              {voiceArtUrl ? (
+                                <img
+                                  src={voiceArtUrl}
+                                  alt={voice.name}
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center font-mono text-[0.55rem] text-[#7f7668]">
+                                  ?
+                                </div>
+                              )}
+                              {isPaintingVoice ? (
+                                <div className="absolute inset-0 flex items-center justify-center bg-[#0d0c0b]/70">
+                                  <Loader2 className="h-3 w-3 animate-spin text-[#d9a952]" />
+                                </div>
                               ) : null}
                             </div>
-                            {voice.persona ? (
-                              <p className="font-serif text-[0.72rem] italic leading-snug text-[#9c9486]">
-                                {voice.persona}
-                              </p>
-                            ) : null}
-                            {enableSkillChecks ? (
-                              <SegmentedPips
-                                color={meta.hex}
-                                base={base}
-                                bonus={gear}
-                              />
-                            ) : null}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span
+                                  style={{ color: meta.hex }}
+                                  className="truncate font-display text-xs font-semibold uppercase tracking-[0.13em]"
+                                >
+                                  {meta.label}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  {onRepaintVoice ? (
+                                    <button
+                                      type="button"
+                                      disabled={isPaintingVoice}
+                                      onClick={() => void onRepaintVoice(voice.id)}
+                                      title={
+                                        voice.portraitUrl
+                                          ? `Repaint ${voice.name}`
+                                          : `Paint ${voice.name}`
+                                      }
+                                      aria-label={
+                                        voice.portraitUrl
+                                          ? `Repaint ${voice.name} portrait`
+                                          : `Paint ${voice.name} portrait`
+                                      }
+                                      className="inline-flex items-center gap-1 font-mono text-[0.58rem] uppercase tracking-[0.1em] text-[#8d8476] hover:text-[#d9a952] disabled:opacity-45"
+                                    >
+                                      <Paintbrush className="h-2.5 w-2.5" />
+                                      <span>{voice.portraitUrl ? "Repaint" : "Paint"}</span>
+                                    </button>
+                                  ) : null}
+                                  {enableSkillChecks ? (
+                                    <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
+                                      {base}
+                                      {gear > 0 ? (
+                                        <span className="ml-1 text-[#e8b85a]">
+                                          +{gear}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                              {voice.persona ? (
+                                <p className="font-serif text-[0.72rem] italic leading-snug text-[#9c9486]">
+                                  {voice.persona}
+                                </p>
+                              ) : null}
+                              {enableSkillChecks ? (
+                                <SegmentedPips
+                                  color={meta.hex}
+                                  base={base}
+                                  bonus={gear}
+                                />
+                              ) : null}
+                            </div>
                           </div>
                         );
                       })}
@@ -897,6 +952,23 @@ export function CharacterSheetModal({
                             )
                           }
                           className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-xs italic"
+                        />
+                        <input
+                          type="text"
+                          maxLength={400}
+                          placeholder="Surrealist portrait motif..."
+                          value={voice.visualPrompt ?? ""}
+                          onChange={(e) =>
+                            setDraftVoices((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, visualPrompt: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          aria-label={`${voice.name || `Voice ${idx + 1}`} visual motif`}
+                          className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-xs italic text-[#b9af9d]"
                         />
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button

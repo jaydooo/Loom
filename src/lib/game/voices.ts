@@ -19,6 +19,8 @@ export const CLASSIC_DEFAULT_VOICES: StoryVoice[] = [
       "Reads clues, patterns, tells, and contradictions hidden beneath the surface.",
     color: "#5cb6d4",
     startingLevel: 5,
+    visualPrompt:
+      "fractured geometric human profile pierced by brass compass arcs, translucent prisms, and glowing cyan constellation lines emerging from dark obsidian paint",
   },
   {
     id: "psyche",
@@ -27,6 +29,8 @@ export const CLASSIC_DEFAULT_VOICES: StoryVoice[] = [
       "Catches subtext, grief, longing, and the unspoken weight behind a glance.",
     color: "#a578d6",
     startingLevel: 5,
+    visualPrompt:
+      "spectral human silhouette dissolving into twilight violet ink, pale nocturnal moths, and lunar halo ripples against deep charcoal ground",
   },
   {
     id: "resolve",
@@ -35,6 +39,8 @@ export const CLASSIC_DEFAULT_VOICES: StoryVoice[] = [
       "Holds the line under threat, pain, exhaustion, or sudden danger.",
     color: "#d05147",
     startingLevel: 5,
+    visualPrompt:
+      "trembling double-exposed scarlet bust braced behind crackling crimson contours and raw burnt-rust brushstrokes against obsidian void",
   },
   {
     id: "clout",
@@ -43,6 +49,8 @@ export const CLASSIC_DEFAULT_VOICES: StoryVoice[] = [
       "Measures leverage, bluffs, status, and who actually commands the room.",
     color: "#d9a952",
     startingLevel: 4,
+    visualPrompt:
+      "shadowed fractured porcelain half-mask unraveling into luminous golden silk ribbons and tarnished brass scales out of matte dark canvas",
   },
 ];
 
@@ -117,6 +125,68 @@ export interface VoiceMeta {
   persona: string;
   hex: string;
   btnBg: string;
+  visualPrompt?: string;
+  portraitUrl?: string;
+}
+
+export function pickDemoVoicePortrait(
+  voice: Pick<StoryVoice, "id" | "name" | "persona" | "color">
+): string {
+  const hay = `${voice.id} ${voice.name} ${voice.persona}`.toLowerCase();
+  if (/(salt nerve|mercy|hull|route|endur|coastal|moss|root|wind|rain|weather|ear|lichen)/.test(hay) && !/(forensic|telemetry|ledger|clockwork|anatomy)/.test(hay)) {
+    return "/demo-art/voice-sensory.jpg";
+  }
+  if (/(insight|logic|forensic|telemetry|ledger|anatomy|eye|clockwork|cold|exit|sharp|deduc|reason)/.test(hay)) {
+    return "/demo-art/voice-analytical.jpg";
+  }
+  if (/(psyche|memory|archive|inland|echo|ghost|fever|dream|tidal|regret|hollow|bloodline|pale|night)/.test(hay)) {
+    return "/demo-art/voice-psyche.jpg";
+  }
+  if (/(half-light|nerve|dread|grit|blood|alarm|spite|spine|resolve|panic|danger|threat|iron|red|brittle|thin ice)/.test(hay)) {
+    return "/demo-art/voice-visceral.jpg";
+  }
+  if (/(velvet|clout|poise|court|tongue|hustle|authority|backchannel|charm|rank|diplom|whisper|gilded|silk)/.test(hay)) {
+    return "/demo-art/voice-social.jpg";
+  }
+  if (/(wit|lucky|ruin|hands|reckless|grace|gallows|wild|spark|chaos|gambl|jest|grin)/.test(hay)) {
+    return "/demo-art/voice-wild.jpg";
+  }
+
+  const color = (voice.color ?? "").toLowerCase();
+  if (color.includes("5cb6") || color.includes("73a8")) return "/demo-art/voice-analytical.jpg";
+  if (color.includes("a578") || color.includes("8b6")) return "/demo-art/voice-psyche.jpg";
+  if (color.includes("d051") || color.includes("c95d")) return "/demo-art/voice-visceral.jpg";
+  if (color.includes("d9a9")) return "/demo-art/voice-social.jpg";
+  if (color.includes("7f94")) return "/demo-art/voice-sensory.jpg";
+  if (color.includes("e086") || color.includes("d47a")) return "/demo-art/voice-wild.jpg";
+
+  const pool = [
+    "/demo-art/voice-analytical.jpg",
+    "/demo-art/voice-psyche.jpg",
+    "/demo-art/voice-visceral.jpg",
+    "/demo-art/voice-social.jpg",
+    "/demo-art/voice-sensory.jpg",
+    "/demo-art/voice-wild.jpg",
+  ];
+  return pool[hashString(hay || "voice") % pool.length];
+}
+
+export function synthesizeVoiceVisualPrompt(
+  voice: Pick<StoryVoice, "name" | "persona" | "color">,
+  genre?: string,
+  premise?: string
+): string {
+  const worldHint = [genre?.trim(), premise?.trim().slice(0, 90)]
+    .filter(Boolean)
+    .join(" — ");
+  const essence = voice.persona?.trim() || `embodies ${voice.name.toLowerCase()}`;
+  return [
+    `fractured surrealist human silhouette symbolizing "${voice.name}" (${essence})`,
+    worldHint ? `echoing the imagery of ${worldHint}` : "",
+    `abstract anatomical apparition glowing in ${voice.color || "#d9a952"} emerging starkly out of deep matte charcoal-obsidian void`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 export function getVoiceMeta(
@@ -139,6 +209,8 @@ export function getVoiceMeta(
       persona: matched.persona,
       hex,
       btnBg: darkenHexForButton(hex),
+      visualPrompt: matched.visualPrompt,
+      portraitUrl: matched.portraitUrl,
     };
   }
 
@@ -252,6 +324,12 @@ export function normalizeStoryVoices(
         `An inner faculty shaped by ${cleanName.toLowerCase()}.`,
       color: normalizeVoiceColor(raw.color, out.length),
       startingLevel,
+      ...(raw.visualPrompt?.trim()
+        ? { visualPrompt: raw.visualPrompt.trim().slice(0, 400) }
+        : {}),
+      ...(raw.portraitUrl?.trim()
+        ? { portraitUrl: raw.portraitUrl.trim() }
+        : {}),
     });
   }
 
@@ -270,6 +348,8 @@ export function buildDemoVoicesForPreset(
         persona: v.persona,
         color: normalizeVoiceColor(v.color, i),
         startingLevel: v.startingLevel ?? 5,
+        visualPrompt: v.visualPrompt,
+        portraitUrl: v.portraitUrl,
       }))
     );
     if (normalized.length > 0) return normalized;
@@ -285,6 +365,8 @@ export function buildDemoVoicesForPreset(
           "Counts missing gears, false seals, and timing gaps down to the half-second.",
         color: "#5cb6d4",
         startingLevel: 5,
+        visualPrompt:
+          "fractured profile pierced by spinning cyan escapement gears, brass caliper arcs, and ticking constellation marks against obsidian canvas",
       },
       {
         id: "velvet-tongue",
@@ -293,6 +375,8 @@ export function buildDemoVoicesForPreset(
           "Turns flattery and court phrasing into razor wire without raising your voice.",
         color: "#a578d6",
         startingLevel: 5,
+        visualPrompt:
+          "shadowed court mask unraveling into violet silk ribbons and coiled wax-sealed letters floating over dark twilight void",
       },
       {
         id: "court-poise",
@@ -301,6 +385,8 @@ export function buildDemoVoicesForPreset(
           "Knows who bows first, who glances at the door, and how to hold a room.",
         color: "#d9a952",
         startingLevel: 4,
+        visualPrompt:
+          "poised gilded bust balanced beside tarnished brass scales and candlelit ochre smoke against matte charcoal linen",
       },
       {
         id: "furnace-dread",
@@ -309,6 +395,8 @@ export function buildDemoVoicesForPreset(
           "Feels the heat beneath the marble floor and smells panic before blood spills.",
         color: "#d05147",
         startingLevel: 5,
+        visualPrompt:
+          "trembling crimson silhouette fractured by molten furnace seams and raw scarlet ash embers flaring out of obsidian darkness",
       },
       {
         id: "backchannel",
@@ -317,6 +405,8 @@ export function buildDemoVoicesForPreset(
           "Remembers every debt, dead-drop, and guild rumor worth trading tonight.",
         color: "#7f9468",
         startingLevel: 4,
+        visualPrompt:
+          "whispering half-head tangled in sage telegraph wires, wax keys, and mossy corridor roots emerging from dark slate oil",
       },
     ];
   }
@@ -330,6 +420,8 @@ export function buildDemoVoicesForPreset(
           "Checks pressure curves, checksums, and oxygen math before trusting a face.",
         color: "#5cb6d4",
         startingLevel: 5,
+        visualPrompt:
+          "geometric frost-rimmed profile crossed by cyan telemetry arcs, refractive prism lines, and orbital rings against deep space charcoal",
       },
       {
         id: "hull-sense",
@@ -338,6 +430,8 @@ export function buildDemoVoicesForPreset(
           "Listens to bulkheads ticking through the soles of your boots.",
         color: "#73a89e",
         startingLevel: 5,
+        visualPrompt:
+          "sculpted anatomical ear fused with riveted steel ribs and pale condensation threads glowing seafoam against dark void",
       },
       {
         id: "cabin-fever",
@@ -346,6 +440,8 @@ export function buildDemoVoicesForPreset(
           "Whispers theories into dark glass when the silence lasts too long.",
         color: "#a578d6",
         startingLevel: 5,
+        visualPrompt:
+          "double-exposed dissolving astronaut visor reflecting violet lunar halos, phantom moths, and static ink ripples",
       },
       {
         id: "salvager-grit",
@@ -354,6 +450,8 @@ export function buildDemoVoicesForPreset(
           "Keeps shaking hands steady when the airlock light turns amber.",
         color: "#e0864b",
         startingLevel: 4,
+        visualPrompt:
+          "fractured stoic bust splintered with burnt-orange welding sparks, brass valves, and fevered impasto strokes on obsidian ground",
       },
     ];
   }
@@ -366,6 +464,8 @@ export function buildDemoVoicesForPreset(
         "Recalls dead frequencies, old shipwrecks, and echoes that shouldn't repeat.",
       color: "#a578d6",
       startingLevel: 5,
+      visualPrompt:
+        "spectral head dissolving into dark harbor tide ripples, faint violet radio waves, and pale nocturnal moths over obsidian oil",
     },
     {
       id: "forensics",
@@ -374,6 +474,8 @@ export function buildDemoVoicesForPreset(
         "Reads wet ink, salt stains, and bent brass for the real sequence of events.",
       color: "#5cb6d4",
       startingLevel: 5,
+      visualPrompt:
+        "fractured analytical profile intersected by cyan magnifying glass prisms, compass ticks, and fine ink arcs against dark canvas",
     },
     {
       id: "half-light",
@@ -382,6 +484,8 @@ export function buildDemoVoicesForPreset(
         "Flashes sharp paranoia whenever fog swallows the stairwell behind you.",
       color: "#d05147",
       startingLevel: 4,
+      visualPrompt:
+        "jagged trembling scarlet silhouette radiating crimson static sparks and raw feral brushstrokes out of pitch charcoal void",
     },
     {
       id: "harbor-clout",
@@ -390,6 +494,8 @@ export function buildDemoVoicesForPreset(
         "Weighs seals, warrants, dock rank, and who decides which boat leaves.",
       color: "#d9a952",
       startingLevel: 4,
+      visualPrompt:
+        "shadowed authoritative half-mask framed by tarnished gold anchor chains, brass seals, and ochre lantern smoke on dark ground",
     },
     {
       id: "salt-nerve",
@@ -398,6 +504,8 @@ export function buildDemoVoicesForPreset(
         "Endures cold wind, sleepless nights, and staring down a cornered witness.",
       color: "#7f9468",
       startingLevel: 5,
+      visualPrompt:
+        "weathered watchful eye and stone-jaw silhouette interlaced with creeping coastal roots, rain threads, and pale olive mist",
     },
   ];
 }

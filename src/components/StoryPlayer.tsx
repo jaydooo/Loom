@@ -25,7 +25,11 @@ import {
   resolveProtagonist,
 } from "@/lib/game/protagonist";
 import { getLineageNodes } from "@/lib/game/state-engine";
-import { getVoiceMeta, resolveStoryVoices } from "@/lib/game/voices";
+import {
+  getVoiceMeta,
+  pickDemoVoicePortrait,
+  resolveStoryVoices,
+} from "@/lib/game/voices";
 import type {
   CharacterProfile,
   EquippedLoadout,
@@ -69,6 +73,10 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     "synced"
   );
   const [activeDialogueIndex, setActiveDialogueIndex] = useState(0);
+  const [activePortraitFocus, setActivePortraitFocus] = useState<
+    | { kind: "npc"; dialogueIndex: number }
+    | { kind: "voice"; voiceId: string }
+  >({ kind: "npc", dialogueIndex: 0 });
   const [revealCount, setRevealCount] = useState(2);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialCategory, setSettingsInitialCategory] =
@@ -76,6 +84,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [treeOpen, setTreeOpen] = useState(false);
   const [stateOpen, setStateOpen] = useState(false);
   const [repaintingProtagonist, setRepaintingProtagonist] = useState(false);
+  const [repaintingVoiceId, setRepaintingVoiceId] = useState<string | null>(null);
   const [generatingArt, setGeneratingArt] = useState<string | null>(null);
   const [pendingRollTransition, setPendingRollTransition] = useState<{
     nextNode: StoryNode;
@@ -196,18 +205,26 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   useEffect(() => {
     setRevealCount(2);
     setActiveDialogueIndex(0);
+    setActivePortraitFocus({ kind: "npc", dialogueIndex: 0 });
   }, [currentNode?.id]);
 
-  // Automatically point the hanging oil portrait at the speaker of the newest revealed beat.
+  // Automatically point the hanging oil portrait at the speaker or inner voice of the newest revealed beat.
   useEffect(() => {
     if (!story || !currentNode || beats.length === 0) return;
     const cap = story.modelConfig.stepReveal
       ? Math.min(Math.max(revealCount, 2), beats.length)
       : beats.length;
+    const newest = beats[cap - 1];
+    if (newest?.kind === "voice") {
+      setActivePortraitFocus({ kind: "voice", voiceId: newest.voice.stat });
+    }
     for (let i = cap - 1; i >= 0; i--) {
       const b = beats[i];
       if (b.kind === "dialogue") {
         setActiveDialogueIndex(b.dialogueIndex);
+        if (newest?.kind !== "voice") {
+          setActivePortraitFocus({ kind: "npc", dialogueIndex: b.dialogueIndex });
+        }
         break;
       }
     }
@@ -216,7 +233,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const ensureAsset = useCallback(
     async (
       targetStory: Story,
-      kind: "location" | "portrait",
+      kind: "location" | "portrait" | "voice",
       targetId: string,
       expression?: Expression
     ) => {
@@ -224,7 +241,9 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       if (artRequestedRef.current.has(key)) return;
       artRequestedRef.current.add(key);
 
-      setGeneratingArt(kind === "location" ? "scene" : "portrait");
+      setGeneratingArt(
+        kind === "location" ? "scene" : kind === "voice" ? "voice" : "portrait"
+      );
       try {
         const response = await fetch(
           `/api/stories/${targetStory.id}/generate-asset`,
@@ -263,6 +282,15 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               },
             };
           }
+          if (kind === "voice") {
+            const voices = resolveStoryVoices(prev);
+            return {
+              ...prev,
+              voices: voices.map((v) =>
+                v.id === targetId ? { ...v, portraitUrl: payload.url } : v
+              ),
+            };
+          }
           const char = prev.characters[targetId];
           if (!char || !expression) return prev;
           return {
@@ -283,7 +311,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     []
   );
 
-  // Generate-on-commit ONLY for actually committed missing scene/portrait art.
+  // Generate-on-commit ONLY for actually committed missing scene/portrait/voice art.
   useEffect(() => {
     if (!story || !currentNode) return;
     const location = story.locations[currentNode.locationId];
@@ -299,7 +327,18 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         void ensureAsset(story, "portrait", char.id, line.expression);
       }
     }
-  }, [story, currentNode, activeDialogueIndex, ensureAsset]);
+
+    if (story.modelConfig.enableInnerVoices) {
+      const voices = resolveStoryVoices(story);
+      for (const beat of beats.slice(0, visibleBeatCount)) {
+        if (beat.kind !== "voice") continue;
+        const matched = voices.find((v) => v.id === beat.voice.stat);
+        if (matched && !matched.portraitUrl) {
+          void ensureAsset(story, "voice", matched.id);
+        }
+      }
+    }
+  }, [story, currentNode, activeDialogueIndex, beats, visibleBeatCount, ensureAsset]);
 
   const applyTransition = useCallback((updateFn: () => void) => {
     const doc = document as Document & {
@@ -571,6 +610,44 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     }
   }, [story, currentNode]);
 
+  const handleRepaintVoice = useCallback(
+    async (voiceId: string) => {
+      if (!story) return;
+      setRepaintingVoiceId(voiceId);
+      try {
+        const res = await fetch(`/api/stories/${story.id}/generate-asset`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...buildProviderKeyHeaders(undefined, story.modelConfig.imageProvider),
+          },
+          body: JSON.stringify({
+            kind: "voice",
+            targetId: voiceId,
+            modelConfig: story.modelConfig,
+            force: true,
+          }),
+        });
+        if (!res.ok) return;
+        const payload = (await res.json()) as { url?: string };
+        if (!payload.url) return;
+        setStory((prev) => {
+          if (!prev) return prev;
+          const voices = resolveStoryVoices(prev);
+          return {
+            ...prev,
+            voices: voices.map((v) =>
+              v.id === voiceId ? { ...v, portraitUrl: payload.url } : v
+            ),
+          };
+        });
+      } finally {
+        setRepaintingVoiceId(null);
+      }
+    },
+    [story]
+  );
+
   const handleCloseCharacterSheet = useCallback(() => {
     setStateOpen(false);
     if (
@@ -736,6 +813,39 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         activeSpeaker.portraits.neutral ??
         Object.values(activeSpeaker.portraits)[0])
       : undefined;
+
+  const focusedVoiceMeta =
+    activePortraitFocus.kind === "voice"
+      ? getVoiceMeta(storyVoices, activePortraitFocus.voiceId)
+      : null;
+  const focusedVoiceArtUrl = focusedVoiceMeta
+    ? focusedVoiceMeta.portraitUrl ||
+      (config.imageProvider === "mock"
+        ? pickDemoVoicePortrait({
+            id: focusedVoiceMeta.id,
+            name: focusedVoiceMeta.name,
+            persona: focusedVoiceMeta.persona,
+            color: focusedVoiceMeta.hex,
+          })
+        : undefined)
+    : undefined;
+
+  const hangingCard =
+    focusedVoiceMeta && focusedVoiceArtUrl
+      ? {
+          name: focusedVoiceMeta.name,
+          subtitle: "Inner Voice",
+          accentColor: focusedVoiceMeta.hex,
+          imageUrl: focusedVoiceArtUrl,
+        }
+      : activeSpeaker
+        ? {
+            name: activeSpeaker.name,
+            subtitle: activeSpeaker.role,
+            accentColor: activeSpeaker.accentColor,
+            imageUrl: activePortraitUrl,
+          }
+        : null;
 
   const protagonistThumbUrl =
     protagonist && loadout
@@ -1002,71 +1112,71 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         </div>
 
         {/* Hanging Oil-Painted Portrait — mobile seam cluster with taped frame & unclipped nameplate */}
-        {activeSpeaker ? (
+        {hangingCard ? (
           <div className="pointer-events-none absolute -bottom-7 left-3.5 right-3.5 z-30 flex items-end gap-2.5 md:hidden">
             <div className="loom-frame-canvas pointer-events-auto w-[76px] shrink-0">
               <div className="aspect-[3/4] w-full overflow-hidden bg-[#141210]">
-                {activePortraitUrl ? (
+                {hangingCard.imageUrl ? (
                   <img
-                    src={activePortraitUrl}
-                    alt={activeSpeaker.name}
+                    src={hangingCard.imageUrl}
+                    alt={hangingCard.name}
                     className="h-full w-full object-cover object-top"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center font-display text-2xl text-[#8c8579]">
-                    {activeSpeaker.name.slice(0, 1)}
+                    {hangingCard.name.slice(0, 1)}
                   </div>
                 )}
               </div>
             </div>
             <div
               className="mb-1 min-w-0 border border-[#363028] border-l-[3px] bg-[#13110e]/95 px-2.5 py-1.5 shadow-[0_8px_20px_rgba(0,0,0,0.82)]"
-              style={{ borderLeftColor: activeSpeaker.accentColor }}
+              style={{ borderLeftColor: hangingCard.accentColor }}
             >
               <div
                 className="font-display text-xs font-semibold uppercase tracking-[0.1em] leading-tight"
-                style={{ color: activeSpeaker.accentColor }}
+                style={{ color: hangingCard.accentColor }}
               >
-                {activeSpeaker.name}
+                {hangingCard.name}
               </div>
               <div className="truncate font-serif text-[0.7rem] italic text-[#b5aa98]">
-                {activeSpeaker.role}
+                {hangingCard.subtitle}
               </div>
             </div>
           </div>
         ) : null}
       </div>
 
-      {/* RIGHT-HAND FELD DIALOGUE MONOLITH (with taped NPC oil portrait flanking its seam!) */}
+      {/* RIGHT-HAND FELD DIALOGUE MONOLITH (with taped NPC or Inner Voice oil portrait flanking its seam!) */}
       <div className="relative z-20 flex min-h-0 flex-1 flex-col md:my-2 md:mr-2 md:w-[46%] md:min-w-[370px] md:max-w-[520px] md:flex-none lg:my-3 lg:mr-5">
-        {/* Hanging Taped Oil-Painted NPC Portrait — desktop iconic flank */}
-        {activeSpeaker ? (
+        {/* Hanging Taped Oil-Painted Portrait — desktop iconic flank */}
+        {hangingCard ? (
           <figure className="loom-frame-canvas pointer-events-auto absolute -left-[144px] top-7 z-30 hidden w-[134px] md:block lg:-left-[182px] lg:top-8 lg:w-[168px]">
             <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#141210]">
-              {activePortraitUrl ? (
+              {hangingCard.imageUrl ? (
                 <img
-                  src={activePortraitUrl}
-                  alt={activeSpeaker.name}
+                  src={hangingCard.imageUrl}
+                  alt={hangingCard.name}
                   className="h-full w-full object-cover object-top transition-opacity duration-300"
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center font-display text-3xl text-[#8c8579]">
-                  {activeSpeaker.name.slice(0, 1)}
+                  {hangingCard.name.slice(0, 1)}
                 </div>
               )}
             </div>
             <figcaption
               className="border-t border-[#2e2923] border-l-[3px] bg-[#12100e] px-2.5 py-1.5"
-              style={{ borderLeftColor: activeSpeaker.accentColor }}
+              style={{ borderLeftColor: hangingCard.accentColor }}
             >
               <div
                 className="truncate font-display text-[0.78rem] font-semibold uppercase tracking-[0.09em]"
-                style={{ color: activeSpeaker.accentColor }}
+                style={{ color: hangingCard.accentColor }}
               >
-                {activeSpeaker.name}
+                {hangingCard.name}
               </div>
               <div className="truncate font-serif text-[0.68rem] italic text-[#9c9486]">
-                {activeSpeaker.role}
+                {hangingCard.subtitle}
               </div>
             </figcaption>
           </figure>
@@ -1117,7 +1227,19 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               lineageNodes={lineageNodes}
               currentNode={currentNode}
               activeDialogueIndex={activeDialogueIndex}
-              onSelectDialogueIndex={setActiveDialogueIndex}
+              onSelectDialogueIndex={(idx) => {
+                setActiveDialogueIndex(idx);
+                setActivePortraitFocus({ kind: "npc", dialogueIndex: idx });
+              }}
+              activeVoiceId={
+                activePortraitFocus.kind === "voice"
+                  ? activePortraitFocus.voiceId
+                  : null
+              }
+              onSelectVoice={(voiceId) =>
+                setActivePortraitFocus({ kind: "voice", voiceId })
+              }
+              isMockImages={config.imageProvider === "mock"}
               branchMap={branchMap}
               pendingChoiceId={pendingChoiceId}
               onSelectChoice={(id) => void selectChoice(id)}
@@ -1177,6 +1299,8 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         onUpdateCharacter={handleUpdateCharacter}
         onRepaintProtagonist={handleRepaintProtagonist}
         repainting={repaintingProtagonist}
+        onRepaintVoice={handleRepaintVoice}
+        repaintingVoiceId={repaintingVoiceId}
       />
     </div>
   );

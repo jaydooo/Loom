@@ -16,7 +16,11 @@ import {
   pickDemoProtagonistPortrait,
 } from "@/lib/game/protagonist";
 import { DEFAULT_WORLD_TONE_DIALS } from "@/lib/game/state-engine";
-import { VOICE_PALETTE, slugifyVoiceId } from "@/lib/game/voices";
+import {
+  VOICE_PALETTE,
+  pickDemoVoicePortrait,
+  slugifyVoiceId,
+} from "@/lib/game/voices";
 import type {
   ArtVibeCandidate,
   CastMode,
@@ -458,6 +462,7 @@ export function NewStoryModal({
   const [portraitTakes, setPortraitTakes] = useState<PortraitTake[]>([]);
   const [autoRepaint, setAutoRepaint] = useState(false);
   const [paintingKind, setPaintingKind] = useState<"location" | "protagonist" | null>(null);
+  const [paintingVoiceIds, setPaintingVoiceIds] = useState<Record<string, boolean>>({});
 
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1319,6 +1324,8 @@ export function NewStoryModal({
             persona: v.persona.trim() || undefined,
             color: v.color,
             startingLevel: v.startingLevel,
+            ...(v.visualPrompt?.trim() ? { visualPrompt: v.visualPrompt.trim() } : {}),
+            ...(v.portraitUrl ? { portraitUrl: v.portraitUrl } : {}),
           })),
           blueprint: bp,
         }),
@@ -1340,6 +1347,57 @@ export function NewStoryModal({
   };
 
   // Voice & Cast helpers
+  const paintSingleVoice = async (voice: StoryVoice) => {
+    setPaintingVoiceIds((prev) => ({ ...prev, [voice.id]: true }));
+    setError(null);
+    try {
+      const res = await fetch("/api/stories/preview-art", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...buildProviderKeyHeaders(undefined, modelConfig.imageProvider),
+        },
+        body: JSON.stringify({
+          kind: "voice",
+          title: title.trim() || selectedWorld?.title || "Untitled Story",
+          genre: genre.trim() || selectedWorld?.genre || "Literary Noir",
+          premise: premise.trim() || selectedWorld?.pitch || "",
+          artStyle: artStyle.trim() || DEFAULT_ART_STYLE,
+          voice: {
+            id: voice.id,
+            name: voice.name,
+            persona: voice.persona,
+            color: voice.color,
+            visualPrompt: voice.visualPrompt?.trim() || undefined,
+          },
+          modelConfig,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || `Could not paint ${voice.name}.`);
+      }
+      setVoices((prev) =>
+        prev.map((v) =>
+          v.id === voice.id ? { ...v, portraitUrl: data.url } : v
+        )
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : `Could not paint ${voice.name}.`
+      );
+    } finally {
+      setPaintingVoiceIds((prev) => ({ ...prev, [voice.id]: false }));
+    }
+  };
+
+  const paintAllVoices = async () => {
+    await Promise.allSettled(voices.map((v) => paintSingleVoice(v)));
+  };
+
   const adjustVoiceLevel = (index: number, delta: 1 | -1) => {
     setVoices((prev) => {
       const spent = prev.reduce((sum, v) => sum + v.startingLevel, 0);
@@ -2402,24 +2460,46 @@ export function NewStoryModal({
                           <span className="font-mono text-[0.58rem] uppercase tracking-[0.16em] text-[#968c7d]">
                             Inner Chorus
                           </span>
-                          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-                            {activeDossierChar.voices.slice(0, 4).map((v) => (
-                              <div key={v.id} className="space-y-0.5">
-                                <div className="flex items-center justify-between font-mono text-[0.58rem] uppercase tracking-[0.08em]" style={{ color: v.color }}>
-                                  <span className="truncate">{v.name}</span>
-                                  <span>{v.startingLevel}</span>
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                            {activeDossierChar.voices.slice(0, 4).map((v) => {
+                              const thumb =
+                                v.portraitUrl ||
+                                (isMockImages ? pickDemoVoicePortrait(v) : null);
+                              return (
+                                <div key={v.id} className="flex items-center gap-2.5">
+                                  {thumb ? (
+                                    <div
+                                      className="loom-oil-frame aspect-[3/4] w-9 shrink-0 overflow-hidden"
+                                      style={{ borderColor: `${v.color}aa` }}
+                                    >
+                                      <img
+                                        src={thumb}
+                                        alt={v.name}
+                                        className="h-full w-full object-cover object-top"
+                                      />
+                                    </div>
+                                  ) : null}
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div
+                                      className="flex items-center justify-between font-mono text-[0.58rem] uppercase tracking-[0.08em]"
+                                      style={{ color: v.color }}
+                                    >
+                                      <span className="truncate">{v.name}</span>
+                                      <span>{v.startingLevel}</span>
+                                    </div>
+                                    <div className="h-[3px] w-full bg-[#241f1a]">
+                                      <div
+                                        className="h-full"
+                                        style={{
+                                          width: `${(v.startingLevel / 8) * 100}%`,
+                                          backgroundColor: v.color,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
                                 </div>
-                                <div className="h-[3px] w-full bg-[#241f1a]">
-                                  <div
-                                    className="h-full"
-                                    style={{
-                                      width: `${(v.startingLevel / 8) * 100}%`,
-                                      backgroundColor: v.color,
-                                    }}
-                                  />
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -2928,7 +3008,17 @@ export function NewStoryModal({
                             ({totalVoicePoints}/{VOICE_POINT_BUDGET})
                           </span>
                         </div>
-                        <div className="flex items-center gap-4 font-mono text-[0.6rem] uppercase tracking-[0.13em]">
+                        <div className="flex flex-wrap items-center gap-4 font-mono text-[0.6rem] uppercase tracking-[0.13em]">
+                          <button
+                            type="button"
+                            onClick={() => void paintAllVoices()}
+                            disabled={Object.values(paintingVoiceIds).some(Boolean)}
+                            className="text-[#e2b65f] hover:text-[#faf4e8] disabled:opacity-45"
+                          >
+                            {Object.values(paintingVoiceIds).some(Boolean)
+                              ? "Painting Voices..."
+                              : "Paint Voice Art"}
+                          </button>
                           <button
                             type="button"
                             onClick={balanceVoices}
@@ -2952,129 +3042,194 @@ export function NewStoryModal({
                       </div>
 
                       <div className="divide-y divide-[#251f19]">
-                        {voices.map((voice, idx) => (
-                          <div key={voice.id} className="space-y-2 py-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                <button
-                                  type="button"
-                                  aria-label={`Cycle color for ${voice.name}`}
-                                  onClick={() => {
-                                    const cur = (VOICE_PALETTE as readonly string[]).indexOf(
-                                      voice.color.toLowerCase()
-                                    );
-                                    const next = VOICE_PALETTE[(cur + 1) % VOICE_PALETTE.length];
-                                    setVoices((prev) =>
-                                      prev.map((v, i) =>
-                                        i === idx ? { ...v, color: next } : v
-                                      )
-                                    );
-                                  }}
-                                  className="h-3.5 w-3.5 shrink-0 rotate-45 border border-[#faf4e8]/30"
-                                  style={{ backgroundColor: voice.color }}
-                                />
+                        {voices.map((voice, idx) => {
+                          const voiceThumb =
+                            voice.portraitUrl ||
+                            (isMockImages ? pickDemoVoicePortrait(voice) : null);
+                          const isPaintingThis = Boolean(paintingVoiceIds[voice.id]);
+                          return (
+                            <div key={voice.id} className="flex items-start gap-4 py-4">
+                              <button
+                                type="button"
+                                disabled={isPaintingThis}
+                                onClick={() => void paintSingleVoice(voice)}
+                                title={`Paint portrait for ${voice.name}`}
+                                aria-label={`Paint portrait for ${voice.name}`}
+                                className="loom-frame-canvas group relative mt-0.5 aspect-[3/4] w-14 shrink-0 overflow-hidden bg-[#12100d]"
+                                style={{ borderColor: `${voice.color}aa` }}
+                              >
+                                {voiceThumb ? (
+                                  <img
+                                    src={voiceThumb}
+                                    alt={voice.name}
+                                    className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.05]"
+                                  />
+                                ) : (
+                                  <div className="flex h-full w-full items-center justify-center font-mono text-[0.55rem] uppercase text-[#8d8476]">
+                                    Paint
+                                  </div>
+                                )}
+                                {isPaintingThis ? (
+                                  <div className="absolute inset-0 flex items-center justify-center bg-[#0d0c0b]/70">
+                                    <span className="animate-pulse font-mono text-[0.5rem] uppercase text-[#d9a952]">
+                                      ...
+                                    </span>
+                                  </div>
+                                ) : null}
+                              </button>
+
+                              <div className="min-w-0 flex-1 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                                    <button
+                                      type="button"
+                                      aria-label={`Cycle color for ${voice.name}`}
+                                      onClick={() => {
+                                        const cur = (VOICE_PALETTE as readonly string[]).indexOf(
+                                          voice.color.toLowerCase()
+                                        );
+                                        const next = VOICE_PALETTE[(cur + 1) % VOICE_PALETTE.length];
+                                        setVoices((prev) =>
+                                          prev.map((v, i) =>
+                                            i === idx ? { ...v, color: next } : v
+                                          )
+                                        );
+                                      }}
+                                      className="h-3.5 w-3.5 shrink-0 rotate-45 border border-[#faf4e8]/30"
+                                      style={{ backgroundColor: voice.color }}
+                                    />
+                                    <input
+                                      type="text"
+                                      value={voice.name}
+                                      onChange={(e) =>
+                                        setVoices((prev) =>
+                                          prev.map((v, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...v,
+                                                  name: e.target.value,
+                                                  id: slugifyVoiceId(e.target.value || v.id),
+                                                }
+                                              : v
+                                          )
+                                        )
+                                      }
+                                      aria-label="Voice name"
+                                      className="loom-ink-input min-w-0 flex-1 py-0.5 font-display text-sm font-semibold uppercase tracking-[0.09em] text-[#faf4e8]"
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex items-center gap-1" aria-label={`Level ${voice.startingLevel} of 8`}>
+                                      {Array.from({ length: 8 }).map((_, pipIdx) => {
+                                        const filled = pipIdx < voice.startingLevel;
+                                        return (
+                                          <button
+                                            key={pipIdx}
+                                            type="button"
+                                            aria-label={`Set ${voice.name} to ${pipIdx + 1}`}
+                                            onClick={() => {
+                                              const target = pipIdx + 1;
+                                              if (target - voice.startingLevel <= pointsRemaining) {
+                                                setVoices((prev) =>
+                                                  prev.map((v, i) =>
+                                                    i === idx ? { ...v, startingLevel: target } : v
+                                                  )
+                                                );
+                                              }
+                                            }}
+                                            className="h-2.5 w-2.5 border transition-colors"
+                                            style={{
+                                              backgroundColor: filled ? voice.color : "transparent",
+                                              borderColor: filled ? voice.color : "#3b332b",
+                                            }}
+                                          />
+                                        );
+                                      })}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={voice.startingLevel <= 1}
+                                        onClick={() => adjustVoiceLevel(idx, -1)}
+                                        aria-label={`Decrease ${voice.name}`}
+                                        className="px-1.5 font-mono text-base text-[#cfc6b5] hover:text-[#d9a952] disabled:opacity-30"
+                                      >
+                                        &minus;
+                                      </button>
+                                      <span className="w-4 text-center font-mono text-xs font-semibold text-[#faf4e8]">
+                                        {voice.startingLevel}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={voice.startingLevel >= 8 || pointsRemaining <= 0}
+                                        onClick={() => adjustVoiceLevel(idx, 1)}
+                                        aria-label={`Increase ${voice.name}`}
+                                        className="px-1.5 font-mono text-base text-[#cfc6b5] hover:text-[#d9a952] disabled:opacity-30"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                    {voices.length > 1 ? (
+                                      <button
+                                        type="button"
+                                        aria-label={`Remove ${voice.name}`}
+                                        onClick={() =>
+                                          setVoices((prev) => prev.filter((_, i) => i !== idx))
+                                        }
+                                        className="font-mono text-xs text-[#7a7165] hover:text-[#e06a61]"
+                                      >
+                                        &times;
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </div>
+
                                 <input
                                   type="text"
-                                  value={voice.name}
+                                  value={voice.persona}
                                   onChange={(e) =>
                                     setVoices((prev) =>
                                       prev.map((v, i) =>
-                                        i === idx
-                                          ? {
-                                              ...v,
-                                              name: e.target.value,
-                                              id: slugifyVoiceId(e.target.value || v.id),
-                                            }
-                                          : v
+                                        i === idx ? { ...v, persona: e.target.value } : v
                                       )
                                     )
                                   }
-                                  aria-label="Voice name"
-                                  className="loom-ink-input min-w-0 flex-1 py-0.5 font-display text-sm font-semibold uppercase tracking-[0.09em] text-[#faf4e8]"
+                                  aria-label={`${voice.name} persona`}
+                                  className="loom-ink-input w-full py-0.5 font-serif text-xs italic text-[#bdb2a0]"
                                 />
-                              </div>
 
-                              <div className="flex items-center gap-3">
-                                <div className="flex items-center gap-1" aria-label={`Level ${voice.startingLevel} of 8`}>
-                                  {Array.from({ length: 8 }).map((_, pipIdx) => {
-                                    const filled = pipIdx < voice.startingLevel;
-                                    return (
-                                      <button
-                                        key={pipIdx}
-                                        type="button"
-                                        aria-label={`Set ${voice.name} to ${pipIdx + 1}`}
-                                        onClick={() => {
-                                          const target = pipIdx + 1;
-                                          if (target - voice.startingLevel <= pointsRemaining) {
-                                            setVoices((prev) =>
-                                              prev.map((v, i) =>
-                                                i === idx ? { ...v, startingLevel: target } : v
-                                              )
-                                            );
-                                          }
-                                        }}
-                                        className="h-2.5 w-2.5 border transition-colors"
-                                        style={{
-                                          backgroundColor: filled ? voice.color : "transparent",
-                                          borderColor: filled ? voice.color : "#3b332b",
-                                        }}
-                                      />
-                                    );
-                                  })}
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={voice.startingLevel <= 1}
-                                    onClick={() => adjustVoiceLevel(idx, -1)}
-                                    aria-label={`Decrease ${voice.name}`}
-                                    className="px-1.5 font-mono text-base text-[#cfc6b5] hover:text-[#d9a952] disabled:opacity-30"
-                                  >
-                                    &minus;
-                                  </button>
-                                  <span className="w-4 text-center font-mono text-xs font-semibold text-[#faf4e8]">
-                                    {voice.startingLevel}
+                                <div className="flex items-center gap-3">
+                                  <span className="shrink-0 font-mono text-[0.55rem] uppercase tracking-[0.12em] text-[#867d70]">
+                                    Motif
                                   </span>
+                                  <input
+                                    type="text"
+                                    value={voice.visualPrompt ?? ""}
+                                    placeholder="Surrealist portrait motif (auto-derived from premise if blank)..."
+                                    onChange={(e) =>
+                                      setVoices((prev) =>
+                                        prev.map((v, i) =>
+                                          i === idx ? { ...v, visualPrompt: e.target.value } : v
+                                        )
+                                      )
+                                    }
+                                    aria-label={`${voice.name} visual motif`}
+                                    className="loom-ink-input min-w-0 flex-1 py-0.5 font-serif text-[0.74rem] italic text-[#aba08e]"
+                                  />
                                   <button
                                     type="button"
-                                    disabled={voice.startingLevel >= 8 || pointsRemaining <= 0}
-                                    onClick={() => adjustVoiceLevel(idx, 1)}
-                                    aria-label={`Increase ${voice.name}`}
-                                    className="px-1.5 font-mono text-base text-[#cfc6b5] hover:text-[#d9a952] disabled:opacity-30"
+                                    disabled={isPaintingThis}
+                                    onClick={() => void paintSingleVoice(voice)}
+                                    className="shrink-0 font-mono text-[0.56rem] uppercase tracking-[0.12em] text-[#d9a952] hover:text-[#faf4e8] disabled:opacity-45"
                                   >
-                                    +
+                                    {voice.portraitUrl ? "Repaint" : "Paint"}
                                   </button>
                                 </div>
-                                {voices.length > 1 ? (
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove ${voice.name}`}
-                                    onClick={() =>
-                                      setVoices((prev) => prev.filter((_, i) => i !== idx))
-                                    }
-                                    className="font-mono text-xs text-[#7a7165] hover:text-[#e06a61]"
-                                  >
-                                    &times;
-                                  </button>
-                                ) : null}
                               </div>
                             </div>
-
-                            <input
-                              type="text"
-                              value={voice.persona}
-                              onChange={(e) =>
-                                setVoices((prev) =>
-                                  prev.map((v, i) =>
-                                    i === idx ? { ...v, persona: e.target.value } : v
-                                  )
-                                )
-                              }
-                              aria-label={`${voice.name} persona`}
-                              className="loom-ink-input w-full py-0.5 pl-6 font-serif text-xs italic text-[#bdb2a0]"
-                            />
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
 
                       {voices.length < 8 ? (

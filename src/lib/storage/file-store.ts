@@ -7,6 +7,7 @@ import {
   mergeApiKeyBag,
 } from "../crypto/vault";
 import { resolveProtagonist } from "../game/protagonist";
+import { resolveStoryVoices } from "../game/voices";
 import type {
   AssetTarget,
   CharacterProfile,
@@ -284,6 +285,13 @@ export class LocalFileStoryStore implements StoryStore {
         const loc = story.locations[target.targetId];
         if (!loc) return false;
         loc.imageUrl = url;
+      } else if (target.kind === "voice") {
+        const voices = resolveStoryVoices(story);
+        const idx = voices.findIndex((v) => v.id === target.targetId);
+        if (idx === -1) return false;
+        story.voices = voices.map((v, i) =>
+          i === idx ? { ...v, portraitUrl: url } : v
+        );
       } else if (target.kind === "protagonist") {
         const base = resolveProtagonist(story);
         const sig = target.signature ?? base.bodyPortraitSignature ?? "default";

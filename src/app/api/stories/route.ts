@@ -235,6 +235,60 @@ export async function POST(request: Request) {
       );
     }
 
+    // Carry safe pre-painted inner voice portraits straight from Atelier blueprint.
+    if (blueprint?.voices && blueprint.voices.length > 0) {
+      opening.voices = opening.voices.map((v) => {
+        const match = blueprint.voices.find(
+          (bv) =>
+            bv.id === v.id ||
+            bv.name.trim().toLowerCase() === v.name.trim().toLowerCase()
+        );
+        if (match?.portraitUrl && isSafeAssetUrl(match.portraitUrl)) {
+          return {
+            ...v,
+            portraitUrl: match.portraitUrl.trim(),
+            ...(match.visualPrompt?.trim() && !v.visualPrompt?.trim()
+              ? { visualPrompt: match.visualPrompt.trim() }
+              : {}),
+          };
+        }
+        return match?.visualPrompt?.trim() && !v.visualPrompt?.trim()
+          ? { ...v, visualPrompt: match.visualPrompt.trim() }
+          : v;
+      });
+    }
+
+    // Also paint portraits for any inner voices speaking on Turn 1 that lack one.
+    const speakingVoiceIds = new Set(
+      (opening.rootNode.innerVoices ?? []).map((iv) => iv.stat)
+    );
+    for (const voice of opening.voices) {
+      if (!speakingVoiceIds.has(voice.id) || voice.portraitUrl) continue;
+      assetTasks.push(
+        generateAndStoreAsset({
+          store,
+          storyId,
+          storyTitle: title,
+          storyGenre: genre,
+          storyPremise: premise,
+          artStyle,
+          kind: "voice",
+          voice,
+          modelConfig,
+          apiKeyOverride: imageKeyOverride,
+          onUsage: (u) => {
+            pendingImageUsage.push({ operation: "opening-voice", ...u });
+          },
+        })
+          .then((url) => {
+            voice.portraitUrl = url;
+          })
+          .catch((err) => {
+            console.warn(`Opening voice portrait skipped (${voice.id}):`, err);
+          })
+      );
+    }
+
     await Promise.all(assetTasks);
 
     const story: Story = {
