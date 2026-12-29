@@ -453,3 +453,60 @@ export interface UsageSummaryResponse {
   recent: UsageEventRecord[];
   storyTotal?: UsageBucketSummary;
 }
+
+export type StartingRelationship =
+  | "stranger"
+  | "ally"
+  | "rival"
+  | "complicated";
+
+export interface StoryCastSeed {
+  id?: string;
+  name: string;
+  role?: string;
+  bio?: string;
+  visualPrompt?: string;
+  accentColor?: string;
+  relationship?: StartingRelationship;
+}
+
+export interface StoryProtagonistSeed {
+  name?: string;
+  archetype?: string;
+  appearance?: string;
+  visualPrompt?: string;
+  goalOrSecret?: string;
+  startingGear?: string[];
+}
+
+export interface StoryBlueprint {
+  openingHook: string;
+  directorNotes?: string;
+  location: {
+    id: string;
+    name: string;
+    description: string;
+    visualPrompt: string;
+    moodColor: string;
+  };
+  protagonist: {
+    name: string;
+    archetype: string;
+    appearance: string;
+    visualPrompt: string;
+    conditionNote: string;
+    goalOrSecret?: string;
+    startingGear: string[];
+  };
+  cast: Array<{
+    id: string;
+    name: string;
+    role: string;
+    bio: string;
+    visualPrompt: string;
+    accentColor: string;
+    relationship: StartingRelationship;
+  }>;
+  voices: StoryVoice[];
+  gmQuestions: Array<{ question: string; suggestion: string }>;
+}

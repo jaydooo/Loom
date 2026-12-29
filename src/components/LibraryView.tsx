@@ -1,36 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Lock } from "lucide-react";
-import {
-  DEFAULT_MODEL_CONFIG,
-  IMAGE_PROVIDERS,
-  STORY_PRESETS,
-  TEXT_PROVIDERS,
-  getImageProviderMeta,
-  getTextProviderMeta,
-  getVoiceProviderMeta,
-} from "@/lib/game/model-catalog";
-import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
-import { VOICE_PALETTE } from "@/lib/game/voices";
+import { DEFAULT_MODEL_CONFIG } from "@/lib/game/model-catalog";
 import type {
-  CustomVoiceInput,
-  ImageProviderId,
   ModelConfig,
   ServerStatus,
   StorySummary,
-  TextProviderId,
-  VoiceProviderId,
 } from "@/lib/game/types";
-import { ModalDialog } from "./ModalDialog";
 import { ModelSettingsModal } from "./ModelSettingsModal";
+import { NewStoryModal } from "./NewStoryModal";
 
 const DEFAULT_CONFIG_STORAGE_KEY = "loom_default_model_config";
 const TITLE_CANVAS_URL = "/demo-art/title-canvas.jpg";
-const DEFAULT_ART_STYLE =
-  "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits";
 
 function loadDefaultConfig(): ModelConfig {
   if (typeof window === "undefined") return DEFAULT_MODEL_CONFIG;
@@ -80,49 +63,7 @@ function LoomEmblem() {
   );
 }
 
-function InlineStepper({
-  label,
-  value,
-  onPrev,
-  onNext,
-}: {
-  label: string;
-  value: string;
-  onPrev: () => void;
-  onNext: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 py-2.5">
-      <span className="font-mono text-[0.68rem] uppercase tracking-[0.14em] text-[#9c9486]">
-        {label}
-      </span>
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onPrev}
-          aria-label={`Previous ${label}`}
-          className="inline-flex min-h-[36px] min-w-[28px] items-center justify-center text-xs text-[#9c9486] transition-colors hover:text-[#d9a952]"
-        >
-          &#9664;
-        </button>
-        <span className="min-w-[110px] text-center font-display text-xs font-medium uppercase tracking-[0.1em] text-[#f2ebdc]">
-          {value}
-        </span>
-        <button
-          type="button"
-          onClick={onNext}
-          aria-label={`Next ${label}`}
-          className="inline-flex min-h-[36px] min-w-[28px] items-center justify-center text-xs text-[#9c9486] transition-colors hover:text-[#d9a952]"
-        >
-          &#9654;
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function LibraryView() {
-  const router = useRouter();
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [stories, setStories] = useState<StorySummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -135,14 +76,6 @@ export function LibraryView() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-
-  const [selectedSeed, setSelectedSeed] = useState<string>("blank");
-  const [title, setTitle] = useState("");
-  const [genre, setGenre] = useState("");
-  const [premise, setPremise] = useState("");
-  const [artStyle, setArtStyle] = useState(DEFAULT_ART_STYLE);
-  const [customVoices, setCustomVoices] = useState<CustomVoiceInput[]>([]);
   const [defaultModelConfig, setDefaultModelConfig] = useState<ModelConfig>(
     DEFAULT_MODEL_CONFIG
   );
@@ -291,24 +224,6 @@ export function LibraryView() {
     await fetchAll();
   };
 
-  const applySeed = (seedId: string) => {
-    setSelectedSeed(seedId);
-    setCustomVoices([]);
-    if (seedId === "blank") {
-      setTitle("");
-      setGenre("");
-      setPremise("");
-      setArtStyle(DEFAULT_ART_STYLE);
-      return;
-    }
-    const preset = STORY_PRESETS.find((p) => p.id === seedId);
-    if (!preset) return;
-    setTitle(preset.title);
-    setGenre(preset.genre);
-    setPremise(preset.premise);
-    setArtStyle(preset.artStyle);
-  };
-
   const handleSaveDefaultConfig = async (next: ModelConfig) => {
     setDefaultModelConfig(next);
     try {
@@ -329,96 +244,6 @@ export function LibraryView() {
       } catch {
         // Non-fatal; localStorage copy remains saved.
       }
-    }
-  };
-
-  const cycleTextProvider = (dir: 1 | -1) => {
-    const idx = TEXT_PROVIDERS.findIndex(
-      (p) => p.id === defaultModelConfig.textProvider
-    );
-    const next =
-      TEXT_PROVIDERS[(idx + dir + TEXT_PROVIDERS.length) % TEXT_PROVIDERS.length];
-    setDefaultModelConfig((prev) => ({
-      ...prev,
-      textProvider: next.id as TextProviderId,
-      textModel: next.models[0]?.id ?? "",
-      ...(next.id === "custom"
-        ? {
-            customBaseUrl:
-              prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1",
-          }
-        : {}),
-    }));
-  };
-
-  const cycleImageProvider = (dir: 1 | -1) => {
-    const idx = IMAGE_PROVIDERS.findIndex(
-      (p) => p.id === defaultModelConfig.imageProvider
-    );
-    const next =
-      IMAGE_PROVIDERS[
-        (idx + dir + IMAGE_PROVIDERS.length) % IMAGE_PROVIDERS.length
-      ];
-    setDefaultModelConfig((prev) => ({
-      ...prev,
-      imageProvider: next.id as ImageProviderId,
-      imageModel: next.models[0]?.id ?? "",
-      ...(next.id === "custom"
-        ? {
-            customBaseUrl:
-              prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1",
-          }
-        : {}),
-    }));
-  };
-
-  const handleCreate = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setCreating(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/stories", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...buildProviderKeyHeaders(
-            defaultModelConfig.textProvider,
-            defaultModelConfig.imageProvider
-          ),
-        },
-        body: JSON.stringify({
-          title: title.trim(),
-          genre: genre.trim(),
-          premise: premise.trim(),
-          artStyle: artStyle.trim() || DEFAULT_ART_STYLE,
-          modelConfig: defaultModelConfig,
-          ...(customVoices.some((v) => v.name.trim().length > 0)
-            ? {
-                customVoices: customVoices
-                  .filter((v) => v.name.trim().length > 0)
-                  .map((v) => ({
-                    name: v.name.trim(),
-                    ...(v.persona?.trim() ? { persona: v.persona.trim() } : {}),
-                    ...(v.color ? { color: v.color } : {}),
-                    ...(v.startingLevel ? { startingLevel: v.startingLevel } : {}),
-                  })),
-              }
-            : {}),
-        }),
-      });
-      const data = (await res.json()) as {
-        story?: { id: string };
-        error?: string;
-      };
-      if (!res.ok || !data.story) {
-        throw new Error(data.error || "Failed to begin story.");
-      }
-      setCreateOpen(false);
-      router.push(`/play/${data.story.id}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to begin story.");
-    } finally {
-      setCreating(false);
     }
   };
 
@@ -472,12 +297,6 @@ export function LibraryView() {
       stories.find((s) => s.id === selectedLoadId) ?? stories[0] ?? null,
     [stories, selectedLoadId]
   );
-
-  const selectedSeedCover =
-    selectedSeed === "blank"
-      ? TITLE_CANVAS_URL
-      : (STORY_PRESETS.find((p) => p.id === selectedSeed)?.coverImage ??
-        TITLE_CANVAS_URL);
 
   const activeBackdropUrl =
     panel === "load"
@@ -980,436 +799,15 @@ export function LibraryView() {
         </div>
       ) : null}
 
-      {/* FULL-BLEED NEW STORY OPEN FOLIO SPREAD */}
-      <ModalDialog
+      {/* Guided 2-stage CRPG Story Creation & Session Zero Blueprint */}
+      <NewStoryModal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Begin a New Story"
-        subtitle="Start from a blank canvas in any genre, or pick a ready-made story seed."
-        maxWidthClass="max-w-5xl"
-        backdropImageUrl={selectedSeedCover}
-      >
-        <form
-          onSubmit={handleCreate}
-          className="grid gap-10 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-16"
-        >
-          {/* Left bare-text Spark & Rules rail (ZERO boxes) */}
-          <div className="space-y-7">
-            <div className="space-y-2.5">
-              <div className="font-mono text-[0.68rem] uppercase tracking-[0.18em] text-[#9c9486]">
-                Choose a Spark
-              </div>
-              <div className="flex flex-col items-start gap-1">
-                {[
-                  {
-                    id: "blank",
-                    num: "00",
-                    label: "Blank Canvas",
-                    sub: "Any Genre",
-                  },
-                  ...STORY_PRESETS.map((p, i) => ({
-                    id: p.id,
-                    num: String(i + 1).padStart(2, "0"),
-                    label: p.title,
-                    sub: p.genre,
-                  })),
-                ].map((seed) => {
-                  const active = selectedSeed === seed.id;
-                  return (
-                    <button
-                      key={seed.id}
-                      type="button"
-                      onClick={() => applySeed(seed.id)}
-                      className="group flex min-h-[44px] w-full items-start gap-3 py-1.5 text-left focus-visible:outline-none"
-                    >
-                      <span className="mt-1.5 flex w-5 shrink-0 items-center justify-center">
-                        {active ? (
-                          <span className="h-2 w-2 rotate-45 bg-[#d9a952]" />
-                        ) : (
-                          <span className="font-mono text-[0.68rem] text-[#7d7468]">
-                            {seed.num}
-                          </span>
-                        )}
-                      </span>
-                      <span className="min-w-0">
-                        <span
-                          className={`block truncate font-display text-sm uppercase tracking-[0.09em] transition-colors ${
-                            active
-                              ? "font-semibold text-[#faf4e8]"
-                              : "font-medium text-[#b5aa98] group-hover:text-[#f2ebdc]"
-                          }`}
-                        >
-                          {seed.label}
-                        </span>
-                        <span className="block font-serif text-[0.72rem] italic text-[#8a8174]">
-                          {seed.sub}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
-              <InlineStepper
-                label="Rules"
-                value={
-                  defaultModelConfig.enableSkillChecks ? "2d6 Checks" : "Narrative"
-                }
-                onPrev={() =>
-                  setDefaultModelConfig((p) => ({
-                    ...p,
-                    enableSkillChecks: !p.enableSkillChecks,
-                  }))
-                }
-                onNext={() =>
-                  setDefaultModelConfig((p) => ({
-                    ...p,
-                    enableSkillChecks: !p.enableSkillChecks,
-                  }))
-                }
-              />
-              <InlineStepper
-                label="Text"
-                value={
-                  defaultModelConfig.textProvider === "custom"
-                    ? "Custom"
-                    : defaultModelConfig.textProvider === "runware"
-                      ? "Runware"
-                      : defaultModelConfig.textProvider === "openrouter"
-                        ? "OpenRouter"
-                        : getTextProviderMeta(
-                            defaultModelConfig.textProvider
-                          ).label.split(" ")[0]
-                }
-                onPrev={() => cycleTextProvider(-1)}
-                onNext={() => cycleTextProvider(1)}
-              />
-              <InlineStepper
-                label="Art"
-                value={
-                  defaultModelConfig.imageProvider === "mock"
-                    ? "Demo Oil"
-                    : defaultModelConfig.imageProvider === "custom"
-                      ? "Custom"
-                      : defaultModelConfig.imageProvider === "runware"
-                        ? "Runware"
-                        : defaultModelConfig.imageProvider === "openrouter"
-                          ? "OpenRouter"
-                          : getImageProviderMeta(
-                              defaultModelConfig.imageProvider
-                            ).label.split(" ")[0]
-                }
-                onPrev={() => cycleImageProvider(-1)}
-                onNext={() => cycleImageProvider(1)}
-              />
-              <InlineStepper
-                label="Voice"
-                value={
-                  defaultModelConfig.enableVoiceNarration &&
-                  defaultModelConfig.voiceProvider !== "off"
-                    ? "On"
-                    : "Off"
-                }
-                onPrev={() => {
-                  setDefaultModelConfig((p) => {
-                    const currentlyOn =
-                      p.enableVoiceNarration && p.voiceProvider !== "off";
-                    if (currentlyOn) {
-                      return {
-                        ...p,
-                        enableVoiceNarration: false,
-                        voiceProvider: "off",
-                      };
-                    }
-                    if (p.voiceProvider !== "off") {
-                      return { ...p, enableVoiceNarration: true };
-                    }
-                    const localKeys = loadStoredApiKeys();
-                    const candidates: Array<Exclude<VoiceProviderId, "off">> = [
-                      "elevenlabs",
-                      "fish",
-                      "deepinfra",
-                      "google",
-                    ];
-                    const matched =
-                      candidates.find(
-                        (provider) =>
-                          Boolean(status?.profileKeys?.[provider]) ||
-                          Boolean(status?.configuredProviders?.[provider]) ||
-                          Boolean(localKeys[provider]?.trim())
-                      ) ?? "elevenlabs";
-                    const meta = getVoiceProviderMeta(matched);
-                    return {
-                      ...p,
-                      enableVoiceNarration: true,
-                      voiceProvider: matched,
-                      voiceModel: meta.models[0]?.id ?? "",
-                      narratorVoiceId: meta.voices[0]?.id ?? "",
-                    };
-                  });
-                }}
-                onNext={() => {
-                  setDefaultModelConfig((p) => {
-                    const currentlyOn =
-                      p.enableVoiceNarration && p.voiceProvider !== "off";
-                    if (currentlyOn) {
-                      return {
-                        ...p,
-                        enableVoiceNarration: false,
-                        voiceProvider: "off",
-                      };
-                    }
-                    if (p.voiceProvider !== "off") {
-                      return { ...p, enableVoiceNarration: true };
-                    }
-                    const localKeys = loadStoredApiKeys();
-                    const candidates: Array<Exclude<VoiceProviderId, "off">> = [
-                      "elevenlabs",
-                      "fish",
-                      "deepinfra",
-                      "google",
-                    ];
-                    const matched =
-                      candidates.find(
-                        (provider) =>
-                          Boolean(status?.profileKeys?.[provider]) ||
-                          Boolean(status?.configuredProviders?.[provider]) ||
-                          Boolean(localKeys[provider]?.trim())
-                      ) ?? "elevenlabs";
-                    const meta = getVoiceProviderMeta(matched);
-                    return {
-                      ...p,
-                      enableVoiceNarration: true,
-                      voiceProvider: matched,
-                      voiceModel: meta.models[0]?.id ?? "",
-                      narratorVoiceId: meta.voices[0]?.id ?? "",
-                    };
-                  });
-                }}
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setCreateOpen(false);
-                setSettingsOpen(true);
-              }}
-              className="font-mono text-[0.7rem] uppercase tracking-[0.14em] text-[#a99e90] transition-colors hover:text-[#d9a952]"
-            >
-              All Settings &rarr;
-            </button>
-          </div>
-
-          {/* Right Open Folio — write directly onto dark linen */}
-          <div className="flex flex-col justify-between gap-8">
-            <div className="space-y-7">
-              <div>
-                <label
-                  htmlFor="new-story-title"
-                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
-                >
-                  Title
-                </label>
-                <input
-                  id="new-story-title"
-                  type="text"
-                  required
-                  placeholder="Untitled Story..."
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="loom-ink-input w-full py-2 font-display text-3xl font-semibold uppercase tracking-[0.06em] sm:text-4xl"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-story-genre"
-                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
-                >
-                  Genre &amp; Tone
-                </label>
-                <input
-                  id="new-story-genre"
-                  type="text"
-                  required
-                  placeholder="Any world — fantasy, sci-fi, slice of life, horror, romance..."
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value)}
-                  className="loom-ink-input w-full py-2 font-serif text-base italic"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-story-premise"
-                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
-                >
-                  Premise
-                </label>
-                <textarea
-                  id="new-story-premise"
-                  rows={4}
-                  required
-                  minLength={10}
-                  placeholder="Describe the world, who you are, and the moment the story begins..."
-                  value={premise}
-                  onChange={(e) => setPremise(e.target.value)}
-                  className="loom-ink-input w-full resize-none py-2 font-serif text-[0.98rem] leading-[1.75]"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-story-art"
-                  className="mb-1 block font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]"
-                >
-                  Art Direction
-                </label>
-                <textarea
-                  id="new-story-art"
-                  rows={2}
-                  required
-                  value={artStyle}
-                  onChange={(e) => setArtStyle(e.target.value)}
-                  className="loom-ink-input w-full resize-none py-1.5 font-serif text-sm italic leading-relaxed text-[#d4ccbc]"
-                />
-              </div>
-
-              <div className="space-y-3 border-t border-[#2b251f] pt-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <div className="font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]">
-                      Inner Voices
-                    </div>
-                    <p className="mt-0.5 font-serif text-xs italic text-[#8a8174]">
-                      {customVoices.length === 0
-                        ? "Auto-invented from your premise (3–6 bespoke voices)."
-                        : `${customVoices.length} custom ${customVoices.length === 1 ? "voice" : "voices"} defined for this story.`}
-                    </p>
-                  </div>
-                  {customVoices.length < 10 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCustomVoices((prev) => [
-                          ...prev,
-                          {
-                            name: "",
-                            persona: "",
-                            color: VOICE_PALETTE[prev.length % VOICE_PALETTE.length],
-                            startingLevel: 5,
-                          },
-                        ])
-                      }
-                      className="min-h-[36px] font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#d9a952] transition-colors hover:text-[#f7dba0]"
-                    >
-                      + Add Custom Voice
-                    </button>
-                  ) : null}
-                </div>
-
-                {customVoices.length > 0 ? (
-                  <div className="divide-y divide-[#241f1a]">
-                    {customVoices.map((voice, idx) => (
-                      <div
-                        key={idx}
-                        className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3"
-                      >
-                        <button
-                          type="button"
-                          title="Cycle voice color"
-                          aria-label={`Cycle color for voice ${idx + 1}`}
-                          onClick={() =>
-                            setCustomVoices((prev) =>
-                              prev.map((item, i) => {
-                                if (i !== idx) return item;
-                                const currIdx = VOICE_PALETTE.indexOf(
-                                  (item.color ?? VOICE_PALETTE[0]) as (typeof VOICE_PALETTE)[number]
-                                );
-                                return {
-                                  ...item,
-                                  color:
-                                    VOICE_PALETTE[
-                                      (currIdx + 1) % VOICE_PALETTE.length
-                                    ],
-                                };
-                              })
-                            )
-                          }
-                          className="h-4 w-4 shrink-0 rotate-45 border border-[#0d0c0b]/70 transition-transform hover:scale-110"
-                          style={{
-                            backgroundColor:
-                              voice.color ??
-                              VOICE_PALETTE[idx % VOICE_PALETTE.length],
-                          }}
-                        />
-                        <input
-                          type="text"
-                          maxLength={40}
-                          placeholder="Voice name (e.g. Half-Light)"
-                          value={voice.name}
-                          onChange={(e) =>
-                            setCustomVoices((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, name: e.target.value } : item
-                              )
-                            )
-                          }
-                          className="loom-ink-input w-full py-1 font-display text-sm uppercase tracking-[0.06em] sm:w-48"
-                        />
-                        <input
-                          type="text"
-                          maxLength={220}
-                          placeholder="What it notices / persona (optional)"
-                          value={voice.persona ?? ""}
-                          onChange={(e) =>
-                            setCustomVoices((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, persona: e.target.value }
-                                  : item
-                              )
-                            )
-                          }
-                          className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-xs italic"
-                        />
-                        <button
-                          type="button"
-                          aria-label={`Remove voice ${idx + 1}`}
-                          onClick={() =>
-                            setCustomVoices((prev) =>
-                              prev.filter((_, i) => i !== idx)
-                            )
-                          }
-                          className="self-end px-2 py-1 font-mono text-sm text-[#8a8174] transition-colors hover:text-[#e06a61] sm:self-center"
-                        >
-                          &times;
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end border-t border-[#2b251f] pt-5">
-              <button
-                type="submit"
-                disabled={creating}
-                className="loom-cut-corner inline-flex min-h-[48px] items-center gap-3 bg-[#8e3226] px-8 py-2.5 font-display text-sm font-semibold uppercase tracking-[0.2em] text-[#faf4e8] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
-              >
-                <span>{creating ? "Opening Scene..." : "Begin Story"}</span>
-                <span aria-hidden="true" className="text-xs">
-                  &#9654;
-                </span>
-              </button>
-            </div>
-          </div>
-        </form>
-      </ModalDialog>
+        status={status}
+        modelConfig={defaultModelConfig}
+        onChangeModelConfig={setDefaultModelConfig}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
       {/* Full-bleed Settings screen right from Title Screen */}
       <ModelSettingsModal

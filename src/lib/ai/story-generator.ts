@@ -7,6 +7,7 @@ import {
   computeLoadoutSignature,
 } from "../game/protagonist";
 import {
+  LLMBlueprintSchema,
   NextBeatSchema,
   OpeningBeatSchema,
   type LLMStatePatchInput,
@@ -14,13 +15,17 @@ import {
 import {
   NARRATIVE_SYSTEM_PROMPT,
   applyStatePatch,
+  buildBlueprintPrompt,
   buildContinuationPrompt,
   buildOpeningPrompt,
   createInitialGameState,
+  relationshipToStartingScore,
+  type BlueprintPromptInput,
   type OpeningPromptInput,
 } from "../game/state-engine";
 import {
   CLASSIC_DEFAULT_VOICES,
+  VOICE_PALETTE,
   inferVoiceForTone,
   normalizeStoryVoices,
   resolveStoryVoices,
@@ -41,10 +46,15 @@ import type {
   ProtagonistProfile,
   StatePatch,
   Story,
+  StoryBlueprint,
   StoryNode,
   StoryVoice,
 } from "../game/types";
-import { buildMockContinuation, buildMockOpening } from "./mock-story";
+import {
+  buildMockBlueprint,
+  buildMockContinuation,
+  buildMockOpening,
+} from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
 
 export function extractJsonObject(raw: string): unknown {
@@ -380,6 +390,148 @@ export interface GeneratedOpeningResult {
   usage?: TextUsageMetrics;
 }
 
+export async function generateStoryBlueprint(
+  input: BlueprintPromptInput,
+  modelConfig: ModelConfig,
+  apiKeyOverride?: string,
+  abortSignal?: AbortSignal
+): Promise<{ blueprint: StoryBlueprint; usage?: TextUsageMetrics }> {
+  if (modelConfig.textProvider === "mock") {
+    return { blueprint: buildMockBlueprint(input) };
+  }
+
+  const model = resolveTextModel(
+    modelConfig.textProvider,
+    modelConfig.textModel,
+    apiKeyOverride,
+    modelConfig.customBaseUrl
+  );
+
+  const { data, usage } = await generateStructuredWithFallback({
+    model,
+    system:
+      "You are the Session Zero Story Architect for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Draft vivid, grounded, cohesive characters, hooks, and bespoke inner voices — never generic RPG filler.",
+    prompt: buildBlueprintPrompt(input),
+    schema: LLMBlueprintSchema,
+    abortSignal,
+  });
+
+  const baseVoices = normalizeStoryVoices(
+    input.customVoices && input.customVoices.length > 0
+      ? input.customVoices.map((cv) => ({
+          id: slugifyVoiceId(cv.name),
+          name: cv.name,
+          persona: cv.persona,
+          color: cv.color,
+          startingLevel: cv.startingLevel ?? 5,
+        }))
+      : data.voices,
+    input.title
+  );
+
+  const normalizedDraft: StoryBlueprint = {
+    openingHook:
+      input.openingHook?.trim() ||
+      data.openingHook?.trim() ||
+      input.premise.trim(),
+    ...(input.directorNotes?.trim()
+      ? { directorNotes: input.directorNotes.trim() }
+      : {}),
+    location: {
+      id: slugifyVoiceId(data.location.id || data.location.name || "start-loc"),
+      name: data.location.name.trim() || "Starting Location",
+      description: data.location.description.trim() || input.premise.slice(0, 180),
+      visualPrompt:
+        data.location.visualPrompt.trim() ||
+        `${data.location.name}. ${data.location.description}`,
+      moodColor: normalizeHexColor(data.location.moodColor),
+    },
+    protagonist: {
+      name:
+        input.protagonistSeed?.name?.trim() ||
+        data.protagonist.name.trim() ||
+        "The Drifter",
+      archetype:
+        input.protagonistSeed?.archetype?.trim() ||
+        data.protagonist.archetype.trim() ||
+        "Investigator",
+      appearance:
+        input.protagonistSeed?.appearance?.trim() ||
+        data.protagonist.appearance.trim() ||
+        "Weathered bearing and sharp, watchful eyes.",
+      visualPrompt:
+        input.protagonistSeed?.visualPrompt?.trim() ||
+        data.protagonist.visualPrompt.trim() ||
+        data.protagonist.appearance.trim() ||
+        "Expressive impasto oil-painted full-body portrait",
+      conditionNote:
+        data.protagonist.conditionNote.trim() || "Steady, alert, and watchful.",
+      ...(input.protagonistSeed?.goalOrSecret?.trim() ||
+      data.protagonist.goalOrSecret?.trim()
+        ? {
+            goalOrSecret:
+              input.protagonistSeed?.goalOrSecret?.trim() ||
+              data.protagonist.goalOrSecret?.trim(),
+          }
+        : {}),
+      startingGear:
+        input.protagonistSeed?.startingGear &&
+        input.protagonistSeed.startingGear.length > 0
+          ? input.protagonistSeed.startingGear.slice(0, 6)
+          : data.protagonist.startingGear
+              .map((g) => g.trim())
+              .filter(Boolean)
+              .slice(0, 6),
+    },
+    cast: data.cast.slice(0, 4).map((c, idx) => ({
+      id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
+      name: c.name.trim() || `Contact ${idx + 1}`,
+      role: c.role.trim() || "Witness",
+      bio: c.bio.trim() || "Keeps their real motives close.",
+      visualPrompt:
+        c.visualPrompt.trim() ||
+        `${c.name}, ${c.role}. Impasto oil-painted bust portrait`,
+      accentColor: normalizeHexColor(
+        c.accentColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
+      ),
+      relationship: c.relationship,
+    })),
+    voices: baseVoices.length >= 2 ? baseVoices : CLASSIC_DEFAULT_VOICES,
+    gmQuestions: data.gmQuestions
+      .filter((q) => q.question.trim() && q.suggestion.trim())
+      .slice(0, 3),
+  };
+
+  // Preserve untouched sections when player requested a partial re-roll.
+  const prev = input.existingBlueprint;
+  const section = input.rerollSection;
+  if (prev && section && section !== "all") {
+    return {
+      blueprint: {
+        ...prev,
+        ...(section === "hook"
+          ? {
+              openingHook: normalizedDraft.openingHook,
+              location: normalizedDraft.location,
+            }
+          : {}),
+        ...(section === "protagonist"
+          ? { protagonist: normalizedDraft.protagonist }
+          : {}),
+        ...(section === "cast" ? { cast: normalizedDraft.cast } : {}),
+        ...(section === "voices" ? { voices: normalizedDraft.voices } : {}),
+        gmQuestions:
+          normalizedDraft.gmQuestions.length > 0
+            ? normalizedDraft.gmQuestions
+            : prev.gmQuestions,
+      },
+      usage,
+    };
+  }
+
+  return { blueprint: normalizedDraft, usage };
+}
+
 export async function generateOpening(
   input: OpeningPromptInput,
   modelConfig: ModelConfig,
@@ -406,36 +558,76 @@ export async function generateOpening(
     schema: OpeningBeatSchema,
     abortSignal,
   });
+  const bp = input.blueprint;
   const characters: Record<string, CharacterProfile> = {};
+  if (bp && bp.cast.length > 0) {
+    for (const c of bp.cast) {
+      characters[c.id] = {
+        id: c.id,
+        name: c.name,
+        role: c.role,
+        bio: c.bio,
+        visualPrompt: c.visualPrompt,
+        accentColor: normalizeHexColor(c.accentColor),
+        portraits: {},
+      };
+    }
+  }
   for (const c of data.characters) {
-    characters[c.id] = {
-      id: c.id,
-      name: c.name,
-      role: c.role,
-      bio: c.bio,
-      visualPrompt: c.visualPrompt,
-      accentColor: normalizeHexColor(c.accentColor),
-      portraits: {},
-    };
+    if (!bp || bp.cast.length === 0 || !characters[c.id]) {
+      characters[c.id] = {
+        id: c.id,
+        name: c.name,
+        role: c.role,
+        bio: c.bio,
+        visualPrompt: c.visualPrompt,
+        accentColor: normalizeHexColor(c.accentColor),
+        portraits: {},
+      };
+    }
   }
 
-  const locations: Record<string, LocationProfile> = {
-    [data.location.id]: {
-      id: data.location.id,
-      name: data.location.name,
-      description: data.location.description,
-      visualPrompt: data.location.visualPrompt,
-      moodColor: normalizeHexColor(data.location.moodColor),
-    },
-  };
+  const startLocationId = bp?.location.id || data.location.id;
+  const locations: Record<string, LocationProfile> = bp
+    ? {
+        [bp.location.id]: {
+          id: bp.location.id,
+          name: bp.location.name,
+          description: bp.location.description,
+          visualPrompt: bp.location.visualPrompt,
+          moodColor: normalizeHexColor(bp.location.moodColor),
+        },
+      }
+    : {
+        [data.location.id]: {
+          id: data.location.id,
+          name: data.location.name,
+          description: data.location.description,
+          visualPrompt: data.location.visualPrompt,
+          moodColor: normalizeHexColor(data.location.moodColor),
+        },
+      };
 
   const baseProtagonist = buildDefaultProtagonist(input.title, input.genre);
   const protagonist: ProtagonistProfile = {
-    name: data.protagonist?.name?.trim() || baseProtagonist.name,
-    archetype: data.protagonist?.archetype?.trim() || baseProtagonist.archetype,
+    name:
+      bp?.protagonist.name?.trim() ||
+      input.protagonistSeed?.name?.trim() ||
+      data.protagonist?.name?.trim() ||
+      baseProtagonist.name,
+    archetype:
+      bp?.protagonist.archetype?.trim() ||
+      input.protagonistSeed?.archetype?.trim() ||
+      data.protagonist?.archetype?.trim() ||
+      baseProtagonist.archetype,
     appearance:
-      data.protagonist?.appearance?.trim() || baseProtagonist.appearance,
+      bp?.protagonist.appearance?.trim() ||
+      input.protagonistSeed?.appearance?.trim() ||
+      data.protagonist?.appearance?.trim() ||
+      baseProtagonist.appearance,
     visualPrompt:
+      bp?.protagonist.visualPrompt?.trim() ||
+      input.protagonistSeed?.visualPrompt?.trim() ||
       data.protagonist?.visualPrompt?.trim() ||
       data.protagonist?.appearance?.trim() ||
       baseProtagonist.visualPrompt,
@@ -443,27 +635,29 @@ export async function generateOpening(
 
   const llmVoices = normalizeStoryVoices(data.voices ?? [], input.title);
   const voices: StoryVoice[] =
-    input.customVoices && input.customVoices.length > 0
-      ? normalizeStoryVoices(
-          input.customVoices.map((cv, idx) => {
-            const matched = llmVoices.find(
-              (lv) =>
-                lv.name.toLowerCase() === cv.name.trim().toLowerCase() ||
-                lv.id === slugifyVoiceId(cv.name)
-            );
-            return {
-              id: slugifyVoiceId(cv.name),
-              name: cv.name,
-              persona: cv.persona?.trim() || matched?.persona,
-              color: cv.color?.trim() || matched?.color,
-              startingLevel: cv.startingLevel ?? matched?.startingLevel ?? 5,
-            };
-          }),
-          input.title
-        )
-      : llmVoices.length >= 2
-        ? llmVoices
-        : CLASSIC_DEFAULT_VOICES;
+    bp?.voices && bp.voices.length > 0
+      ? normalizeStoryVoices(bp.voices, input.title)
+      : input.customVoices && input.customVoices.length > 0
+        ? normalizeStoryVoices(
+            input.customVoices.map((cv) => {
+              const matched = llmVoices.find(
+                (lv) =>
+                  lv.name.toLowerCase() === cv.name.trim().toLowerCase() ||
+                  lv.id === slugifyVoiceId(cv.name)
+              );
+              return {
+                id: slugifyVoiceId(cv.name),
+                name: cv.name,
+                persona: cv.persona?.trim() || matched?.persona,
+                color: cv.color?.trim() || matched?.color,
+                startingLevel: cv.startingLevel ?? matched?.startingLevel ?? 5,
+              };
+            }),
+            input.title
+          )
+        : llmVoices.length >= 2
+          ? llmVoices
+          : CLASSIC_DEFAULT_VOICES;
 
   const statePatch = toStatePatch(data.statePatch, voices);
   const startEquipChanges: Partial<EquippedLoadout> = {
@@ -473,6 +667,10 @@ export async function generateOpening(
     ...(statePatch.itemDetails ?? []),
   ];
   const startInventory = new Set<string>(statePatch.addInventory ?? []);
+  for (const gearItem of bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear ?? []) {
+    const clean = gearItem.trim();
+    if (clean) startInventory.add(clean);
+  }
   for (const eq of data.protagonist?.startingEquipped ?? []) {
     const cleanName = eq.itemName.trim();
     if (!cleanName) continue;
@@ -496,13 +694,34 @@ export async function generateOpening(
         : {}),
     });
   }
+  const mergedRelationshipDeltas = [
+    ...(statePatch.relationshipDeltas ?? []),
+  ];
+  if (bp) {
+    for (const c of bp.cast) {
+      if (!mergedRelationshipDeltas.some((d) => d.characterId === c.id)) {
+        const delta = relationshipToStartingScore(c.relationship);
+        if (delta !== 0) {
+          mergedRelationshipDeltas.push({
+            characterId: c.id,
+            delta,
+            note: `Starting stance: ${c.relationship}`,
+          });
+        }
+      }
+    }
+  }
+
   const mergedOpeningPatch: StatePatch = {
     ...statePatch,
     addInventory: Array.from(startInventory),
     equipChanges: startEquipChanges,
     itemDetails: startItemDetails,
+    relationshipDeltas: mergedRelationshipDeltas,
     conditionNote:
-      data.protagonist?.conditionNote?.trim() || statePatch.conditionNote,
+      bp?.protagonist.conditionNote?.trim() ||
+      data.protagonist?.conditionNote?.trim() ||
+      statePatch.conditionNote,
   };
 
   const stateSnapshot = applyStatePatch(
@@ -513,13 +732,28 @@ export async function generateOpening(
     undefined,
     voices
   );
+  const effectiveDirectorNotes =
+    bp?.directorNotes?.trim() || input.directorNotes?.trim();
+  if (effectiveDirectorNotes) {
+    stateSnapshot.arcNotes = [
+      `DIRECTOR: ${effectiveDirectorNotes}`,
+      ...stateSnapshot.arcNotes,
+    ].slice(-10);
+  }
+  if (bp?.protagonist.goalOrSecret?.trim()) {
+    stateSnapshot.flags = {
+      ...stateSnapshot.flags,
+      protagonist_secret: bp.protagonist.goalOrSecret.trim(),
+    };
+  }
   protagonist.bodyPortraitSignature = computeLoadoutSignature(
     protagonist,
     stateSnapshot.equipped ?? {},
     stateSnapshot.conditionNote
   );
 
-  const firstCharId = data.characters[0]?.id ?? "narrator";
+  const firstCharId =
+    Object.keys(characters)[0] ?? data.characters[0]?.id ?? "narrator";
   const dialogue = data.dialogue.map((line) => ({
     ...line,
     speakerId: characters[line.speakerId] ? line.speakerId : firstCharId,
@@ -541,7 +775,7 @@ export async function generateOpening(
     fromChoiceLabel: null,
     depth: 0,
     sceneTitle: data.sceneTitle,
-    locationId: data.location.id,
+    locationId: startLocationId,
     mood: data.mood,
     narration: data.narration,
     dialogue,

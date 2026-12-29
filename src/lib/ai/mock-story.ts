@@ -5,13 +5,21 @@ import {
   buildDefaultLoadoutForPreset,
   buildDefaultProtagonist,
 } from "../game/protagonist";
-import { applyStatePatch, createInitialGameState } from "../game/state-engine";
-import type { OpeningPromptInput } from "../game/state-engine";
 import {
+  applyStatePatch,
+  createInitialGameState,
+  relationshipToStartingScore,
+  type BlueprintPromptInput,
+  type OpeningPromptInput,
+} from "../game/state-engine";
+import {
+  VOICE_PALETTE,
   buildDemoVoicesForPreset,
   getVoiceMeta,
   inferVoiceForTone,
+  normalizeStoryVoices,
   resolveStoryVoices,
+  slugifyVoiceId,
 } from "../game/voices";
 import type {
   CharacterProfile,
@@ -22,8 +30,10 @@ import type {
   LocationProfile,
   ProtagonistProfile,
   SceneMood,
+  StartingRelationship,
   StatePatch,
   Story,
+  StoryBlueprint,
   StoryNode,
   StoryVoice,
 } from "../game/types";
@@ -65,6 +75,432 @@ export interface MockOpeningResult {
   rootNode: StoryNode;
 }
 
+export function buildMockBlueprint(input: BlueprintPromptInput): StoryBlueprint {
+  const titleLower = input.title.toLowerCase();
+  const isCinder = titleLower.includes("cinder");
+  const isOrbital = titleLower.includes("orbital");
+  const seedSig = `${input.title}|${input.existingBlueprint ? JSON.stringify(input.existingBlueprint).length : 0}|${input.refinementNote ?? ""}|${input.rerollSection ?? ""}`;
+  const spin = hash(seedSig + Date.now().toString(36).slice(-2));
+
+  const hookPool = isCinder
+    ? [
+        {
+          openingHook:
+            "The Automaton Chancellor freezes mid-ballot clutching a wax-sealed decree bearing your crest. Half the gilded council smells treason while furnace steam ticks louder beneath the floor.",
+          location: {
+            id: "eclipse-gallery",
+            name: "The Eclipse Gallery",
+            description: "Vaulted hall lit by suspended copper lanterns and silent brass ballot urns.",
+            visualPrompt: "Grand vaulted clockwork palace gallery during an eclipse, impasto oil painting",
+            moodColor: "#d9a952",
+          },
+        },
+        {
+          openingHook:
+            "Midnight bells stall mid-ring over the foundry steps. A masked clerk presses a warm copper cylinder into your palm and whispers that your signature just condemned the lower wards.",
+          location: {
+            id: "slag-bridge",
+            name: "The Slag Bridge Watch",
+            description: "Soot-stained iron walkway suspended above the cooling furnace canals.",
+            visualPrompt: "Iron bridge glowing with molten copper reflections in heavy rain, impasto oil painting",
+            moodColor: "#c95d43",
+          },
+        },
+      ]
+    : isOrbital
+      ? [
+          {
+            openingHook:
+              "You wake forty hours past Jupiter with the reactor humming in a ragged double-tap. The salvage AI insists only one pod opened—yet a fresh palm print glistens inside the observatory glass.",
+            location: {
+              id: "observatory-ring",
+              name: "Observatory Ring B",
+              description: "Curved viewport framing Jupiter's amber rim, streaked with unexplained condensation.",
+              visualPrompt: "Dark orbital observatory ring with amber storm glow outside rain-streaked glass, impasto oil painting",
+              moodColor: "#5cb6d4",
+            },
+          },
+          {
+            openingHook:
+              "Emergency scrubbers click awake inside a corridor still thick with cryo-fog. Someone welded the passenger log shut from the inside—and left your security fob taped beside the airlock.",
+            location: {
+              id: "airlock-spine",
+              name: "Cryo-Spine Corridor 4",
+              description: "Narrow frost-rimmed maintenance deck echoing with distant hull pings.",
+              visualPrompt: "Moody sci-fi oil-painted ship corridor lit by dim amber telemetry lights",
+              moodColor: "#d98c54",
+            },
+          },
+        ]
+      : [
+          {
+            openingHook:
+              "Rain hammers the slate shingles as your cracked brass receiver clears into a calm voice reading tomorrow night's casualty ledger. Across the chart table, the harbor archivist freezes with her thumb on tonight's page.",
+            location: {
+              id: "harbor-archive",
+              name: "Tide-Locked Harbor Archive",
+              description: "Salt-timber chart room overlooking a fog-drowned breakwater and the dark beacon.",
+              visualPrompt: "Dusk fog-choked coastal harbor archive with amber desk lamp and distant lighthouse beam, impasto oil painting",
+              moodColor: "#d9a952",
+            },
+          },
+          {
+            openingHook:
+              "Low tide uncovers the drowned telegraph pole before the fog lifts. A bell buoy answers your boat horn twice, then broadcasts the exact date you lied about leaving this archipelago.",
+            location: {
+              id: "submerged-causeway",
+              name: "The Submerged Causeway",
+              description: "Slick basalt stones disappearing into black surf beneath a dead lighthouse beam.",
+              visualPrompt: "Foggy basalt causeway at dusk with solitary iron lantern, expressive impasto oil painting",
+              moodColor: "#5cb6d4",
+            },
+          },
+        ];
+
+  const protagonistPool = isCinder
+    ? [
+        {
+          name: "Julian Vane",
+          archetype: "Disgraced Ballot Auditor",
+          appearance: "Sharp features shadowed by soot, ink-stained cuffs, watchful grey eyes that measure every lock.",
+          visualPrompt: "Full-body oil-painted portrait of a gaunt clockwork auditor in dark wool trench",
+          conditionNote: "Sleepless, pulse steady beneath coal dust.",
+          goalOrSecret: "Your real seal was stolen three nights ago by someone inside the Guild.",
+          startingGear: ["Dark Wool Coat", "Wax Seal Ring", "Brass Loupe", "Ledger Satchel"],
+        },
+        {
+          name: "Elenor Rook",
+          archetype: "Former Foundry Envoy",
+          appearance: "Cropped silver-streaked hair, burn scar along one knuckle, calm posture tuned to political knives.",
+          visualPrompt: "Full-body oil-painted portrait of a sharp-eyed envoy in copper-trimmed cloak",
+          conditionNote: "Poised, scent of lamp oil on your gloves.",
+          goalOrSecret: "You once buried a furnace disaster report to save a sibling.",
+          startingGear: ["Copper-Trimmed Cloak", "Forged Transit Pass", "Pocket Chronometer"],
+        },
+      ]
+    : isOrbital
+      ? [
+          {
+            name: "Dr. Aris Thorne",
+            archetype: "Hull Diagnostics Officer",
+            appearance: "Hollow-eyed from cold-sleep, grease across one brow, calm methodical hands.",
+            visualPrompt: "Full-body oil-painted portrait of a weathered deep-space engineer in slate flight jacket",
+            conditionNote: "Cryo-sick, copper taste under the tongue.",
+            goalOrSecret: "You wiped twelve minutes from your own sleep-pod telemetry.",
+            startingGear: ["Slate Flight Jacket", "Diagnostic Slate", "Magnetic Wrench"],
+          },
+          {
+            name: "Sora Kell",
+            archetype: "Salvage Broker",
+            appearance: "Lean build in a patched pressure vest, clipped stance, eyes flicking to every exit seal.",
+            visualPrompt: "Full-body oil-painted portrait of an agile orbital salvager in worn amber vest",
+            conditionNote: "Shaky thaw, adrenaline kicking in.",
+            goalOrSecret: "You boarded this drift hulk looking for cargo nobody logged.",
+            startingGear: ["Patched Pressure Vest", "Override Fob", "Signal Flare"],
+          },
+        ]
+      : [
+          {
+            name: "Inspector Rowan Mercer",
+            archetype: "Coastal Signal Investigator",
+            appearance: "Rain-soaked collar, tired jaw, dark wool overcoat heavy with harbor salt.",
+            visualPrompt: "Full-body oil-painted portrait of a literary noir inspector in damp navy overcoat",
+            conditionNote: "Damp coat, ringing ears from static.",
+            goalOrSecret: "Your own name appeared on the first broadcast before you cut the tape.",
+            startingGear: ["Navy Trench Coat", "Cracked Brass Receiver", "Tide Schedule", "Horn Lantern"],
+          },
+          {
+            name: "Nadia Voss",
+            archetype: "Retired Telegraph Operator",
+            appearance: "Steady dark eyes, coiled scarf, ink and solder smudges across her fingertips.",
+            visualPrompt: "Full-body oil-painted portrait of a sharp telegraph operator in waxed olive coat",
+            conditionNote: "Cold fingers, hearing every hum in the walls.",
+            goalOrSecret: "You kept the beacon's backup cipher hidden after the station shut down.",
+            startingGear: ["Waxed Olive Coat", "Cipher Notebook", "Copper Headset"],
+          },
+        ];
+
+  const castPool: Array<StoryBlueprint["cast"]> = isCinder
+    ? [
+        [
+          {
+            id: "vesper-hale",
+            name: "Vesper Hale",
+            role: "Palace Clockmaker",
+            bio: "Maintains the Chancellor's brass heart—and knows who bought spare escapements before midnight.",
+            visualPrompt: "Weary clockmaker in dark coat with copper loupe, oil-painted portrait",
+            accentColor: "#d9a952",
+            relationship: "complicated",
+          },
+          {
+            id: "sable-dorn",
+            name: "Sable Dorn",
+            role: "Guild Courier",
+            bio: "Fast with forged seals and faster with exits. Always sells the truth one favor at a time.",
+            visualPrompt: "Wry courier in dark wool cape under terracotta lighting, oil-painted portrait",
+            accentColor: "#d98c54",
+            relationship: "ally",
+          },
+        ],
+        [
+          {
+            id: "magistrate-orlo",
+            name: "Magistrate Orlo",
+            role: "Ballot Arbiter",
+            bio: "Obsessed with clean ledgers and public order; eager to pin tonight's freeze on an outsider.",
+            visualPrompt: "Severe older magistrate in burgundy collar, dramatic chiaroscuro oil portrait",
+            accentColor: "#d05147",
+            relationship: "rival",
+          },
+          {
+            id: "tamsin-wren",
+            name: "Tamsin Wren",
+            role: "Boiler Stoker",
+            bio: "Watched someone haul a shrouded crate beneath the gallery floor an hour before sunset.",
+            visualPrompt: "Young soot-streaked machinist with brass goggles, moody oil portrait",
+            accentColor: "#7f9468",
+            relationship: "stranger",
+          },
+        ],
+      ]
+    : isOrbital
+      ? [
+          [
+            {
+              id: "dr-lin-sato",
+              name: "Dr. Lin Sato",
+              role: "Reactor Specialist",
+              bio: "First responder awakened alongside you; fiercely analytical, counting every valve click.",
+              visualPrompt: "Pragmatic spacecraft engineer in slate jacket, moody oil portrait",
+              accentColor: "#5cb6d4",
+              relationship: "ally",
+            },
+            {
+              id: "vera-09",
+              name: "VERA-09",
+              role: "Salvage Interface",
+              bio: "An echo stitched from flight-recorder logs. Polite to a fault, evasive when cornered.",
+              visualPrompt: "Weathered officer portrait lit in dim amber-rust shadows, impasto oil painting",
+              accentColor: "#d05147",
+              relationship: "complicated",
+            },
+          ],
+          [
+            {
+              id: "captain-harrow",
+              name: "Capt. Marek Harrow",
+              role: "Unlogged Passenger",
+              bio: "Carries expired syndicate clearance and claims the reactor spoke before he woke.",
+              visualPrompt: "Gaunt captain in salt-scuffed pressure collar, cold cyan chiaroscuro oil portrait",
+              accentColor: "#a578d6",
+              relationship: "rival",
+            },
+            {
+              id: "jules-oma",
+              name: "Jules Oma",
+              role: "Hydroponics Tech",
+              bio: "Quiet survivor who noticed the air recyclers shifting rhythm three hours early.",
+              visualPrompt: "Alert technician in olive jumpsuit, warm amber oil portrait",
+              accentColor: "#7f9468",
+              relationship: "stranger",
+            },
+          ],
+        ]
+      : [
+          [
+            {
+              id: "maren-vance",
+              name: "Maren Vance",
+              role: "Harbor Archivist",
+              bio: "Keeper of tide logs and decommissioned charts. She knows every dead frequency off the outer rocks.",
+              visualPrompt: "Weary coastal archivist in damp navy trench coat with ochre brass pin, impasto oil portrait",
+              accentColor: "#5cb6d4",
+              relationship: "complicated",
+            },
+            {
+              id: "kestrel",
+              name: "Kestrel",
+              role: "Night Courier",
+              bio: "Runs contraband batteries between the shoals. Smiles hardest when a boat is already taking water.",
+              visualPrompt: "Sharp-featured night courier in waxed olive-brown jacket with brass radio earpiece, impasto oil portrait",
+              accentColor: "#d9a952",
+              relationship: "ally",
+            },
+          ],
+          [
+            {
+              id: "warden-solis",
+              name: "Warden Solis",
+              role: "Beacon Keeper",
+              bio: "Hasn't left the storm gate since ninety-eight. Claims the lighthouse remembers every wreck by name.",
+              visualPrompt: "Weather-beaten lighthouse warden in oilskin coat, warm ochre chiaroscuro oil portrait",
+              accentColor: "#d05147",
+              relationship: "rival",
+            },
+            {
+              id: "clara-hale",
+              name: "Clara Hale",
+              role: "Harbor Apothecary",
+              bio: "Trades laudanum for coastal gossip; secretly records incoming Morse pulses on apothecary labels.",
+              visualPrompt: "Composed apothecary in dark wool shawl beside amber glass bottles, oil portrait",
+              accentColor: "#7f9468",
+              relationship: "stranger",
+            },
+          ],
+        ];
+
+  const altVoiceSets: StoryVoice[][] = [
+    buildDemoVoicesForPreset(input.title),
+    [
+      {
+        id: "cold-inventory",
+        name: "Cold Inventory",
+        persona: "Prices every coat, lie, and exit by what it costs to lose.",
+        color: "#5cb6d4",
+        startingLevel: 5,
+      },
+      {
+        id: "old-grudge",
+        name: "Old Grudge",
+        persona: "Remembers slights louder than warnings and pushes you to bite back.",
+        color: "#d05147",
+        startingLevel: 4,
+      },
+      {
+        id: "mercy-ache",
+        name: "Mercy Ache",
+        persona: "Notices who's shivering in the corner and hates when you walk past.",
+        color: "#7f9468",
+        startingLevel: 5,
+      },
+      {
+        id: "gallows-wit",
+        name: "Gallows Wit",
+        persona: "Cracks quiet jokes in dark hallways before your hands start shaking.",
+        color: "#d9a952",
+        startingLevel: 4,
+      },
+    ],
+  ];
+
+  const pickedHook = hookPool[spin % hookPool.length];
+  const pickedProt = protagonistPool[spin % protagonistPool.length];
+  const pickedCast = castPool[spin % castPool.length];
+  const noteSuffix = input.refinementNote?.trim()
+    ? ` (${input.refinementNote.trim().slice(0, 120)})`
+    : "";
+
+  const builtCast: StoryBlueprint["cast"] =
+    input.castSeeds && input.castSeeds.length > 0
+      ? input.castSeeds.slice(0, 4).map((seed, idx) => ({
+          id: slugifyVoiceId(seed.id || seed.name || `npc-${idx + 1}`),
+          name: seed.name.trim(),
+          role: seed.role?.trim() || "Key Contact",
+          bio:
+            seed.bio?.trim() ||
+            `Entangled in ${input.title || "this story"} with an agenda of their own.`,
+          visualPrompt:
+            seed.visualPrompt?.trim() ||
+            `${seed.name}, ${seed.role || "character"}. Expressive impasto oil-painted bust portrait`,
+          accentColor:
+            seed.accentColor?.trim() || VOICE_PALETTE[idx % VOICE_PALETTE.length],
+          relationship: seed.relationship ?? "stranger",
+        }))
+      : pickedCast;
+
+  const builtVoices =
+    input.customVoices && input.customVoices.length > 0
+      ? normalizeStoryVoices(
+          input.customVoices.map((cv) => ({
+            id: slugifyVoiceId(cv.name),
+            name: cv.name,
+            persona: cv.persona,
+            color: cv.color,
+            startingLevel: cv.startingLevel ?? 5,
+          })),
+          input.title
+        )
+      : altVoiceSets[spin % altVoiceSets.length];
+
+  const fresh: StoryBlueprint = {
+    openingHook:
+      input.openingHook?.trim() || `${pickedHook.openingHook}${noteSuffix}`,
+    ...(input.directorNotes?.trim()
+      ? { directorNotes: input.directorNotes.trim() }
+      : {}),
+    location: pickedHook.location,
+    protagonist: {
+      name: input.protagonistSeed?.name?.trim() || pickedProt.name,
+      archetype:
+        input.protagonistSeed?.archetype?.trim() || pickedProt.archetype,
+      appearance:
+        input.protagonistSeed?.appearance?.trim() || pickedProt.appearance,
+      visualPrompt:
+        input.protagonistSeed?.visualPrompt?.trim() ||
+        input.protagonistSeed?.appearance?.trim() ||
+        pickedProt.visualPrompt,
+      conditionNote: pickedProt.conditionNote,
+      goalOrSecret:
+        input.protagonistSeed?.goalOrSecret?.trim() || pickedProt.goalOrSecret,
+      startingGear:
+        input.protagonistSeed?.startingGear &&
+        input.protagonistSeed.startingGear.length > 0
+          ? input.protagonistSeed.startingGear
+          : pickedProt.startingGear,
+    },
+    cast: builtCast,
+    voices: builtVoices,
+    gmQuestions: [
+      {
+        question: "Who owes you a dangerous favor before tonight begins?",
+        suggestion: `${builtCast[0]?.name ?? "The first contact"} hid a mistake for you—and now expects silence.`,
+      },
+      {
+        question: "What tonal edge should steer the dialogue?",
+        suggestion: "Dry gallows humor mixed with slow-burn dread and morally gray choices.",
+      },
+      {
+        question: "What physical detail defines your character immediately?",
+        suggestion: "A chipped keepsake tucked in the coat lining that keeps surfacing in hard scenes.",
+      },
+    ],
+  };
+
+  const prev = input.existingBlueprint;
+  const section = input.rerollSection;
+  if (prev && section && section !== "all") {
+    // Rotate deterministically away from existing selection in demo mode.
+    const nextHook =
+      section === "hook"
+        ? hookPool.find((h) => h.location.id !== prev.location.id) ?? pickedHook
+        : null;
+    const nextProt =
+      section === "protagonist"
+        ? protagonistPool.find((p) => p.name !== prev.protagonist.name) ?? pickedProt
+        : null;
+    const nextCast =
+      section === "cast"
+        ? castPool.find((c) => c[0]?.id !== prev.cast[0]?.id) ?? pickedCast
+        : null;
+    const nextVoices =
+      section === "voices"
+        ? altVoiceSets.find((vs) => vs[0]?.id !== prev.voices[0]?.id) ?? altVoiceSets[1]
+        : null;
+
+    return {
+      ...prev,
+      ...(nextHook
+        ? { openingHook: nextHook.openingHook, location: nextHook.location }
+        : {}),
+      ...(nextProt ? { protagonist: nextProt } : {}),
+      ...(nextCast ? { cast: nextCast } : {}),
+      ...(nextVoices ? { voices: nextVoices } : {}),
+    };
+  }
+
+  return fresh;
+}
+
 export function buildMockOpening(
   input: OpeningPromptInput,
   enableSkillChecks = true
@@ -72,8 +508,9 @@ export function buildMockOpening(
   const titleLower = input.title.toLowerCase();
   const isCinder = titleLower.includes("cinder");
   const isOrbital = titleLower.includes("orbital");
+  const bp = input.blueprint;
 
-  const charA: CharacterProfile = isCinder
+  const defaultCharA: CharacterProfile = isCinder
     ? {
         id: "vesper-hale",
         name: "Vesper Hale",
@@ -103,7 +540,7 @@ export function buildMockOpening(
           portraits: {},
         };
 
-  const charB: CharacterProfile = isCinder
+  const defaultCharB: CharacterProfile = isCinder
     ? {
         id: "sable-dorn",
         name: "Sable Dorn",
@@ -133,36 +570,98 @@ export function buildMockOpening(
           portraits: {},
         };
 
-  const startLocation: LocationProfile = isCinder
-    ? {
-        id: "eclipse-gallery",
-        name: "The Eclipse Gallery",
-        description: "Vaulted hall lit by suspended copper lanterns and silent brass ballot urns.",
-        visualPrompt: "Grand vaulted clockwork palace gallery during an eclipse, impasto oil painting",
-        moodColor: "#d9a952",
-      }
-    : isOrbital
-      ? {
-          id: "observatory-ring",
-          name: "Observatory Ring B",
-          description: "Curved viewport framing Jupiter's amber rim, streaked with unexplained condensation.",
-          visualPrompt: "Dark orbital observatory ring with amber storm glow outside rain-streaked glass, impasto oil painting",
-          moodColor: "#5cb6d4",
-        }
-      : {
-          id: "harbor-archive",
-          name: "Tide-Locked Harbor Archive",
-          description: "Salt-timber chart room overlooking a fog-drowned breakwater and the dark beacon.",
-          visualPrompt: "Dusk fog-choked coastal harbor archive with amber desk lamp and distant lighthouse beam, impasto oil painting",
-          moodColor: "#d9a952",
-        };
+  const seededCast: CharacterProfile[] =
+    bp && bp.cast.length > 0
+      ? bp.cast.map((c) => ({
+          id: c.id,
+          name: c.name,
+          role: c.role,
+          bio: c.bio,
+          visualPrompt: c.visualPrompt,
+          accentColor: c.accentColor,
+          portraits: {},
+        }))
+      : input.castSeeds && input.castSeeds.length > 0
+        ? input.castSeeds.map((c, idx) => ({
+            id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
+            name: c.name.trim(),
+            role: c.role?.trim() || "Contact",
+            bio: c.bio?.trim() || "A figure drawn into the opening turn.",
+            visualPrompt:
+              c.visualPrompt?.trim() || `${c.name}, ${c.role || "character"}`,
+            accentColor:
+              c.accentColor?.trim() || VOICE_PALETTE[idx % VOICE_PALETTE.length],
+            portraits: {},
+          }))
+        : [defaultCharA, defaultCharB];
 
-  const voices = buildDemoVoicesForPreset(input.title, input.customVoices);
+  const charA = seededCast[0] ?? defaultCharA;
+  const charB = seededCast[1] ?? seededCast[0] ?? defaultCharB;
+  const castMap: Record<string, CharacterProfile> = {};
+  for (const ch of seededCast) {
+    castMap[ch.id] = ch;
+  }
+
+  const startLocation: LocationProfile = bp
+    ? {
+        id: bp.location.id,
+        name: bp.location.name,
+        description: bp.location.description,
+        visualPrompt: bp.location.visualPrompt,
+        moodColor: bp.location.moodColor,
+      }
+    : isCinder
+      ? {
+          id: "eclipse-gallery",
+          name: "The Eclipse Gallery",
+          description: "Vaulted hall lit by suspended copper lanterns and silent brass ballot urns.",
+          visualPrompt: "Grand vaulted clockwork palace gallery during an eclipse, impasto oil painting",
+          moodColor: "#d9a952",
+        }
+      : isOrbital
+        ? {
+            id: "observatory-ring",
+            name: "Observatory Ring B",
+            description: "Curved viewport framing Jupiter's amber rim, streaked with unexplained condensation.",
+            visualPrompt: "Dark orbital observatory ring with amber storm glow outside rain-streaked glass, impasto oil painting",
+            moodColor: "#5cb6d4",
+          }
+        : {
+            id: "harbor-archive",
+            name: "Tide-Locked Harbor Archive",
+            description: "Salt-timber chart room overlooking a fog-drowned breakwater and the dark beacon.",
+            visualPrompt: "Dusk fog-choked coastal harbor archive with amber desk lamp and distant lighthouse beam, impasto oil painting",
+            moodColor: "#d9a952",
+          };
+
+  const voices =
+    bp?.voices && bp.voices.length > 0
+      ? normalizeStoryVoices(bp.voices, input.title)
+      : buildDemoVoicesForPreset(input.title, input.customVoices);
   const v0 = voices[0]?.id ?? "insight";
   const v1 = voices[1]?.id ?? v0;
   const v2 = voices[2]?.id ?? v0;
 
-  const protagonist = buildDefaultProtagonist(input.title, input.genre);
+  const baseProtagonist = buildDefaultProtagonist(input.title, input.genre);
+  const protagonist: ProtagonistProfile = {
+    name:
+      bp?.protagonist.name?.trim() ||
+      input.protagonistSeed?.name?.trim() ||
+      baseProtagonist.name,
+    archetype:
+      bp?.protagonist.archetype?.trim() ||
+      input.protagonistSeed?.archetype?.trim() ||
+      baseProtagonist.archetype,
+    appearance:
+      bp?.protagonist.appearance?.trim() ||
+      input.protagonistSeed?.appearance?.trim() ||
+      baseProtagonist.appearance,
+    visualPrompt:
+      bp?.protagonist.visualPrompt?.trim() ||
+      input.protagonistSeed?.visualPrompt?.trim() ||
+      input.protagonistSeed?.appearance?.trim() ||
+      baseProtagonist.visualPrompt,
+  };
   const presetLoadout = buildDefaultLoadoutForPreset(input.title);
   const remappedItemDetails = Object.values(presetLoadout.itemCatalog).map((item) => {
     if (!item.statBonuses) return item;
@@ -175,6 +674,7 @@ export function buildMockOpening(
   });
   const starterItems = Array.from(
     new Set([
+      ...(bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear ?? []),
       ...Object.keys(presetLoadout.itemCatalog),
       ...(isCinder
         ? ["Wax-Sealed Decree", "Brass Keyhole Pick"]
@@ -184,12 +684,33 @@ export function buildMockOpening(
     ])
   );
 
+  const relationshipDeltas =
+    bp?.cast.map((c) => ({
+      characterId: c.id,
+      delta: relationshipToStartingScore(c.relationship),
+      note: `Starting stance: ${c.relationship}`,
+    })).filter((r) => r.delta !== 0) ??
+    input.castSeeds?.map((c, idx) => ({
+      characterId: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
+      delta: relationshipToStartingScore(c.relationship),
+      note: `Starting stance: ${c.relationship ?? "stranger"}`,
+    })).filter((r) => r.delta !== 0) ??
+    [];
+
   const openingPatch: StatePatch = {
     addInventory: starterItems,
-    setFlags: { prologue_opened: true, lead_active: true },
+    setFlags: {
+      prologue_opened: true,
+      lead_active: true,
+      ...(bp?.protagonist.goalOrSecret
+        ? { protagonist_secret: bp.protagonist.goalOrSecret }
+        : {}),
+    },
+    relationshipDeltas,
     equipChanges: presetLoadout.equipped,
     itemDetails: remappedItemDetails,
-    conditionNote: presetLoadout.conditionNote,
+    conditionNote:
+      bp?.protagonist.conditionNote?.trim() || presetLoadout.conditionNote,
   };
 
   const stateSnapshot = applyStatePatch(
@@ -200,6 +721,13 @@ export function buildMockOpening(
     undefined,
     voices
   );
+  const directorNote = bp?.directorNotes?.trim() || input.directorNotes?.trim();
+  if (directorNote) {
+    stateSnapshot.arcNotes = [
+      `DIRECTOR: ${directorNote}`,
+      ...stateSnapshot.arcNotes,
+    ].slice(-10);
+  }
 
   const innerVoices: InnerVoiceLine[] = isCinder
     ? [
@@ -259,11 +787,13 @@ export function buildMockOpening(
         : "Broadcast From Tomorrow",
     locationId: startLocation.id,
     mood: "mysterious",
-    narration: isCinder
-      ? `The Automaton Chancellor hangs motionless beneath the skylight, gears ticking once every three seconds like a dying pulse. Half the council smells sabotage. The rest have already seen your crest pressed into the wax between its bronze fingers.`
-      : isOrbital
-        ? `Cold-sleep vapor clings to the steel deck plates as the shutters groan open. Out past Jupiter, the reactor hums in a ragged double-tap—like knuckles testing a bulkhead from the wrong side. On the viewport glass, a wet palm print blooms in the dim amber glow.`
-        : `Rain hammers the slate shingles as the green-shaded desk lamp throws long yellow teeth across the chart table. Your brass receiver spits wet static—then clears into a voice reading tomorrow night's harbor casualty ledger. Across the damp maps, Maren Vance goes very still.`,
+    narration: bp?.openingHook?.trim() || input.openingHook?.trim()
+      ? `${bp?.openingHook?.trim() || input.openingHook?.trim()} Beside you, ${charA.name} goes very still.`
+      : isCinder
+        ? `The Automaton Chancellor hangs motionless beneath the skylight, gears ticking once every three seconds like a dying pulse. Half the council smells sabotage. The rest have already seen your crest pressed into the wax between its bronze fingers.`
+        : isOrbital
+          ? `Cold-sleep vapor clings to the steel deck plates as the shutters groan open. Out past Jupiter, the reactor hums in a ragged double-tap—like knuckles testing a bulkhead from the wrong side. On the viewport glass, a wet palm print blooms in the dim amber glow.`
+          : `Rain hammers the slate shingles as the green-shaded desk lamp throws long yellow teeth across the chart table. Your brass receiver spits wet static—then clears into a voice reading tomorrow night's harbor casualty ledger. Across the damp maps, Maren Vance goes very still.`,
     dialogue: [
       {
         speakerId: charA.id,
@@ -343,10 +873,7 @@ export function buildMockOpening(
   return {
     voices,
     protagonist,
-    characters: {
-      [charA.id]: charA,
-      [charB.id]: charB,
-    },
+    characters: castMap,
     locations: {
       [startLocation.id]: startLocation,
     },

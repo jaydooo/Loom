@@ -12,9 +12,13 @@ import type {
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
+  StartingRelationship,
   StatePatch,
   Story,
+  StoryBlueprint,
+  StoryCastSeed,
   StoryNode,
+  StoryProtagonistSeed,
   StoryVoice,
 } from "./types";
 
@@ -208,17 +212,142 @@ export interface OpeningPromptInput {
   premise: string;
   artStyle: string;
   customVoices?: CustomVoiceInput[];
+  openingHook?: string;
+  directorNotes?: string;
+  protagonistSeed?: StoryProtagonistSeed;
+  castSeeds?: StoryCastSeed[];
+  blueprint?: StoryBlueprint;
+}
+
+export interface BlueprintPromptInput {
+  title: string;
+  genre: string;
+  premise: string;
+  artStyle: string;
+  openingHook?: string;
+  directorNotes?: string;
+  protagonistSeed?: StoryProtagonistSeed;
+  castSeeds?: StoryCastSeed[];
+  customVoices?: CustomVoiceInput[];
+  existingBlueprint?: StoryBlueprint;
+  refinementNote?: string;
+  rerollSection?: "all" | "protagonist" | "cast" | "voices" | "hook";
+}
+
+export function relationshipToStartingScore(
+  rel?: StartingRelationship
+): number {
+  switch (rel) {
+    case "ally":
+      return 2;
+    case "rival":
+      return -2;
+    case "complicated":
+      return -1;
+    default:
+      return 0;
+  }
+}
+
+export function buildBlueprintPrompt(input: BlueprintPromptInput): string {
+  const lines: string[] = [
+    `You are running an interactive "Session Zero" Story Blueprint draft for a CYOA / semi-visual novel.`,
+    `Title: ${input.title}`,
+    `Genre & Tone: ${input.genre}`,
+    `Art Style: ${input.artStyle}`,
+    `Premise: ${input.premise}`,
+  ];
+
+  if (input.openingHook?.trim()) {
+    lines.push(`Player-specified Opening Hook (KEEP): ${input.openingHook.trim()}`);
+  }
+  if (input.directorNotes?.trim()) {
+    lines.push(
+      `Director Notes, Tone Rules & Boundaries (RESPECT STRICTLY): ${input.directorNotes.trim()}`
+    );
+  }
+
+  if (input.protagonistSeed) {
+    const p = input.protagonistSeed;
+    const parts = [
+      p.name ? `name="${p.name}"` : "",
+      p.archetype ? `archetype="${p.archetype}"` : "",
+      p.appearance ? `appearance="${p.appearance}"` : "",
+      p.goalOrSecret ? `goal/secret="${p.goalOrSecret}"` : "",
+      p.startingGear?.length
+        ? `startingGear=[${p.startingGear.join(", ")}]`
+        : "",
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      lines.push(`Player Protagonist Seeds (HONOR THESE): ${parts.join("; ")}`);
+    }
+  }
+
+  if (input.castSeeds && input.castSeeds.length > 0) {
+    lines.push(`Player-defined Cast Seeds (INCLUDE & FLESH OUT ALL):`);
+    for (const c of input.castSeeds) {
+      lines.push(
+        `  * ${c.name}${c.role ? ` (${c.role})` : ""}${c.relationship ? ` [${c.relationship}]` : ""}${c.bio ? ` — ${c.bio}` : ""}`
+      );
+    }
+  }
+
+  if (input.customVoices && input.customVoices.length > 0) {
+    lines.push(`Player-defined Inner Voices (KEEP EXACT NAMES):`);
+    for (const v of input.customVoices) {
+      lines.push(
+        `  * ${v.name}${v.persona ? ` — ${v.persona}` : ""}${v.color ? ` (${v.color})` : ""}${v.startingLevel ? ` [lvl ${v.startingLevel}]` : ""}`
+      );
+    }
+  }
+
+  if (input.existingBlueprint && input.rerollSection && input.rerollSection !== "all") {
+    lines.push(
+      ``,
+      `REVISION MODE — ONLY regenerate/re-roll the "${input.rerollSection}" section with a fresh, distinct angle! Keep every other section from the current blueprint verbatim.`,
+      `Current Blueprint JSON:`,
+      JSON.stringify(input.existingBlueprint)
+    );
+  } else if (input.existingBlueprint && input.refinementNote?.trim()) {
+    lines.push(
+      ``,
+      `REFINEMENT MODE — Revise the current blueprint to incorporate the player's feedback while keeping everything else cohesive:`,
+      `Current Blueprint JSON:`,
+      JSON.stringify(input.existingBlueprint)
+    );
+  }
+
+  if (input.refinementNote?.trim()) {
+    lines.push(``, `PLAYER FEEDBACK / DIRECTION: ${input.refinementNote.trim()}`);
+  }
+
+  lines.push(
+    ``,
+    `Return a complete, grounded, atmospheric Story Blueprint:`,
+    `- openingHook: 2–3 vivid sentences setting up the exact opening moment and inciting tension.`,
+    `- location: 1 starting location (kebab-case id, name, description, moodColor hex, oil-painting visualPrompt).`,
+    `- protagonist: name, archetype, appearance, visualPrompt, conditionNote, goalOrSecret, and 3–5 concise startingGear items.`,
+    `- cast: 2–3 memorable starting NPCs (kebab-case id, name, role, bio with motive/secret, visualPrompt, accentColor hex, relationship: stranger|ally|rival|complicated).`,
+    `- voices: 3–6 bespoke Disco-Elysium-style inner voices tailored specifically to this story's psychology (no generic Insight/Psyche/Resolve/Clout names).`,
+    `- gmQuestions: 2–3 sharp Session Zero follow-up questions to let the player steer the story further, each paired with one concrete clickable suggestion.`
+  );
+
+  return lines.join("\n");
 }
 
 export function buildOpeningPrompt(
   input: OpeningPromptInput,
   enableSkillChecks = true
 ): string {
+  const bp = input.blueprint;
+  const voicesToHonor =
+    bp?.voices && bp.voices.length > 0 ? bp.voices : input.customVoices;
+
   const customVoiceInstructions =
-    input.customVoices && input.customVoices.length > 0
+    voicesToHonor && voicesToHonor.length > 0
       ? [
-          `- Use these EXACT player-defined inner voices in the voices array (keeping their names and filling in vivid personas or muted hex colors only where missing):`,
-          ...input.customVoices.map(
+          `- Use these EXACT inner voices in the voices array (keeping their names and filling in vivid personas or muted hex colors only where missing):`,
+          ...voicesToHonor.map(
             (v) =>
               `  * ${v.name}${v.persona ? ` — ${v.persona}` : ""}${v.color ? ` (color: ${v.color})` : ""}${v.startingLevel ? ` (level: ${v.startingLevel})` : ""}`
           ),
@@ -227,12 +356,59 @@ export function buildOpeningPrompt(
           `- Invent 3 to 6 bespoke, genre-fitting Disco-Elysium-style inner voices in the voices array (vary the count naturally based on the story's psychology — e.g. 3 for a tight thriller, 5–6 for a sprawling RPG). Give each a crisp kebab-case id, evocative 1–3 word name, 1-sentence persona describing what it obsesses over, distinct muted impasto hex color, and startingLevel (3–6). Do NOT use generic Insight/Psyche/Resolve/Clout names.`,
         ];
 
+  const extraContext: string[] = [];
+  const effectiveHook = bp?.openingHook || input.openingHook;
+  const effectiveNotes = bp?.directorNotes || input.directorNotes;
+  if (effectiveHook?.trim()) {
+    extraContext.push(`Opening Situation (HONOR THIS): ${effectiveHook.trim()}`);
+  }
+  if (effectiveNotes?.trim()) {
+    extraContext.push(
+      `Director Notes & Boundaries (OBEY STRICTLY): ${effectiveNotes.trim()}`
+    );
+  }
+
+  if (bp) {
+    extraContext.push(
+      `LOCKED STORY BLUEPRINT (FOLLOW FAITHFULLY):`,
+      `- Location: ${bp.location.id} | ${bp.location.name} — ${bp.location.description}`,
+      `- Protagonist: ${bp.protagonist.name} (${bp.protagonist.archetype}). ${bp.protagonist.appearance}${bp.protagonist.goalOrSecret ? ` Secret/Goal: ${bp.protagonist.goalOrSecret}.` : ""}${bp.protagonist.startingGear.length ? ` Gear: ${bp.protagonist.startingGear.join(", ")}.` : ""}`,
+      `- Cast (use exact IDs):`,
+      ...bp.cast.map(
+        (c) => `  * ${c.id}: ${c.name} (${c.role}) [${c.relationship}] — ${c.bio}`
+      )
+    );
+  } else {
+    if (input.protagonistSeed) {
+      const p = input.protagonistSeed;
+      const parts = [
+        p.name ? `name=${p.name}` : "",
+        p.archetype ? `archetype=${p.archetype}` : "",
+        p.appearance ? `appearance=${p.appearance}` : "",
+        p.goalOrSecret ? `secret/goal=${p.goalOrSecret}` : "",
+        p.startingGear?.length ? `gear=${p.startingGear.join(", ")}` : "",
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        extraContext.push(`Player Protagonist Seed (HONOR): ${parts.join("; ")}`);
+      }
+    }
+    if (input.castSeeds && input.castSeeds.length > 0) {
+      extraContext.push(`Player Cast Seeds (INCLUDE ALL):`);
+      for (const c of input.castSeeds) {
+        extraContext.push(
+          `  * ${c.name}${c.role ? ` (${c.role})` : ""}${c.relationship ? ` [${c.relationship}]` : ""}${c.bio ? ` — ${c.bio}` : ""}`
+        );
+      }
+    }
+  }
+
   return [
     `Create the opening scene for a new interactive CYOA / semi-visual novel.`,
     `Title: ${input.title}`,
     `Genre: ${input.genre}`,
     `Art Style: ${input.artStyle}`,
     `Premise: ${input.premise}`,
+    ...extraContext,
     enableSkillChecks
       ? `MODE: SKILL CHECKS ENABLED (2d6 + voice level). Assign checkKind="white" or "red" (with checkStat set to one of this story's voice IDs & checkDifficulty) to 1–2 daring/persuasive opening choices and checkKind="none" to steady investigative ones.`
       : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on every choice. Do not reference dice rolls or skill checks.`,
@@ -240,7 +416,7 @@ export function buildOpeningPrompt(
     `Return:`,
     ...customVoiceInstructions,
     `- A protagonist object describing who the player is (name, archetype, vivid physical appearance, concise visualPrompt for full-body oil painting, starting conditionNote, and 3–5 startingEquipped worn clothing pieces and held items across head/outerwear/outfit/accessory/leftHand/rightHand, using this story's voice IDs for any bonusStat).`,
-    `- 2 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
+    `- 2–3 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
     `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 oil-painted backdrop.`,
     `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices speaking as this story's exact voice IDs) and 3 distinct opening choices.`,
     `- Starting statePatch (1–2 signature starting inventory items and 1–2 initial flags if helpful; statDeltas as [] unless warranted).`,
