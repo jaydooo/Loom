@@ -13,8 +13,10 @@ import {
   formatToneDialsDirective,
   relationshipToStartingScore,
   type BlueprintPromptInput,
+  type CharacterPitchInput,
   type OpeningPromptInput,
   type SessionZeroChatInput,
+  type WorldPitchInput,
 } from "../game/state-engine";
 import {
   VOICE_PALETTE,
@@ -27,6 +29,7 @@ import {
 } from "../game/voices";
 import type {
   CastMode,
+  CharacterConceptOption,
   CharacterProfile,
   CheckRollResult,
   Choice,
@@ -42,6 +45,7 @@ import type {
   StoryBlueprint,
   StoryNode,
   StoryVoice,
+  WorldSeedOption,
 } from "../game/types";
 
 function hash(str: string): number {
@@ -505,6 +509,597 @@ export function buildMockBlueprint(input: BlueprintPromptInput): StoryBlueprint 
   }
 
   return fresh;
+}
+
+const DEFAULT_DEMO_OIL_STYLE =
+  "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits";
+
+const MOCK_WORLD_POOL: WorldSeedOption[] = [
+  {
+    id: "salt-glass-signal",
+    title: "The Salt-Glass Signal",
+    genre: "Coastal Literary Noir",
+    pitch:
+      "A dead lighthouse begins broadcasting tomorrow night's casualty ledger over rain-soaked shortwave. The harbor archivist recognizes the reader's voice—and won't lift her thumb off tonight's page.",
+    openingHook:
+      "Rain hammers slate shingles as your cracked brass receiver clears into a calm voice reciting tomorrow's harbor dead.",
+    locationName: "Tide-Locked Harbor Archive",
+    locationDescription: "Salt-timber chart room overlooking a fog-drowned breakwater and the dark beacon.",
+    locationVisualPrompt: "Dusk fog-choked coastal harbor archive with amber desk lamp and distant lighthouse beam, impasto oil painting",
+    moodColor: "#d9a952",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "slow-burn", darkness: "gritty-noir", proseStyle: "literary-disco", openingStyle: "in-media-res" },
+  },
+  {
+    id: "cinder-court",
+    title: "Cinder Court",
+    genre: "Clockwork Intrigue",
+    pitch:
+      "During an eclipse vote, the Automaton Chancellor freezes mid-ballot clutching a wax-sealed decree bearing your crest. Half the gilded council smells treason while furnace steam climbs beneath the floor.",
+    openingHook:
+      "Gears click once every three seconds in the vaulted hall while twenty magistrates stare at the wax crest in your pocket.",
+    locationName: "The Eclipse Gallery",
+    locationDescription: "Vaulted marble hall lit by suspended copper lanterns and silent brass ballot urns.",
+    locationVisualPrompt: "Grand vaulted clockwork palace gallery during an eclipse, impasto oil painting",
+    moodColor: "#c95d43",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "balanced", darkness: "gritty-noir", proseStyle: "literary-disco", openingStyle: "interrogation" },
+  },
+  {
+    id: "orbital-drift-09",
+    title: "Orbital Drift 09",
+    genre: "Deep-Space Dread",
+    pitch:
+      "You thaw forty hours past Jupiter with a reactor humming in a ragged double-tap. The salvage AI insists only one pod opened—yet a warm palm print blooms inside the observatory glass.",
+    openingHook:
+      "Emergency scrubbers click awake inside cryo-fog as a damp handprint fogs the amber viewport from the wrong side.",
+    locationName: "Observatory Ring B",
+    locationDescription: "Curved viewport framing Jupiter's amber rim, streaked with unexplained condensation.",
+    locationVisualPrompt: "Dark orbital observatory ring with amber storm glow outside rain-streaked glass, impasto oil painting",
+    moodColor: "#5cb6d4",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "tight-thriller", darkness: "bleak", proseStyle: "cinematic", openingStyle: "waking-lost" },
+  },
+  {
+    id: "red-alkali-telegraph",
+    title: "Red Alkali Telegraph",
+    genre: "Weird Western",
+    pitch:
+      "A desert rail town wakes to find every telegraph wire humming with a dead marshal's confession. The silver mine has stopped paying wages, and the water tower just ticked backward by two degrees.",
+    openingHook:
+      "Alkali dust settles across the saloon poker table while the corner sounder clatters out the exact time you killed nobody—yet.",
+    locationName: "Drywell Dispatch Office",
+    locationDescription: "Sun-bleached pine shack buzzing with hot brass keys and red glass insulators.",
+    locationVisualPrompt: "Dusk weird western telegraph office glowing amber against ochre desert mesas, impasto oil painting",
+    moodColor: "#d98c54",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "balanced", darkness: "gritty-noir", proseStyle: "spare-pulp", openingStyle: "quiet-arrival" },
+  },
+  {
+    id: "drowned-bell-choir",
+    title: "The Drowned Bell Choir",
+    genre: "Sunken Heist Gothic",
+    pitch:
+      "Three neighborhoods of a canal metropolis sink one inch every winter, leaving submerged vaults full of gilded confessions. Tonight a debt-broker hires you to rob a cathedral whose bells only ring underwater.",
+    openingHook:
+      "Canal oil shimmers orange beneath the gondola lantern as your crowbar finds the flooded crypt's warm brass seal.",
+    locationName: "Submerged Nave Landing",
+    locationDescription: "Black canal stairs leading beneath candlelit vaults steeped in wet incense.",
+    locationVisualPrompt: "Sunken gothic cathedral canal stairs reflecting amber lanterns in dark water, impasto oil painting",
+    moodColor: "#73a89e",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "balanced", darkness: "gritty-noir", proseStyle: "poetic", openingStyle: "in-media-res" },
+  },
+  {
+    id: "mycelium-border",
+    title: "Pale Spore Customs",
+    genre: "Fungal Borderland Gothic",
+    pitch:
+      "Along a quarantine ridge, luminous white moss grows inside anyone who tells a deliberate lie. The checkpoint magistrate just summoned you inside—wearing a scarf knotted tight around his throat.",
+    openingHook:
+      "Amber gas lamps hiss across the customs gate while pale spores drift softly across your stamped travel papers.",
+    locationName: "Gate Four Quarantine Desk",
+    locationDescription: "Damp timber booth lined with glass specimen jars and sweating iron stoves.",
+    locationVisualPrompt: "Foggy fungal borderland customs checkpoint glowing amber and pale sage, impasto oil painting",
+    moodColor: "#7f9468",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "slow-burn", darkness: "bleak", proseStyle: "literary-disco", openingStyle: "interrogation" },
+  },
+  {
+    id: "diplomat-in-rain",
+    title: "Rain Over Embassy Row",
+    genre: "1970s Cold Espionage",
+    pitch:
+      "A defector leaves half a microfilm key inside a wet coat pocket at a jazz bar three blocks from the border wall. Every agency in town wants the key—and none of them admit the man existed.",
+    openingHook:
+      "Wet wool steams against a neon radiator as a scratched trumpet record skips over a whispered dead-drop address.",
+    locationName: "The Velvet Consulate Bar",
+    locationDescription: "Smoke-hazed basement lounge lined with amber booths and frosted cellar windows.",
+    locationVisualPrompt: "1970s rain-soaked European espionage bar with amber lamps and wet street shadows, impasto oil painting",
+    moodColor: "#a578d6",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "slow-burn", darkness: "grounded", proseStyle: "spare-pulp", openingStyle: "quiet-arrival" },
+  },
+  {
+    id: "neon-pawnshop",
+    title: "Neon & Second Mortgages",
+    genre: "Humid Crime Pulp",
+    pitch:
+      "In a heatwave city where memories can be pawned for rent, someone just redeemed a murder weapon under your mother's maiden name. The pawnshop shutter drops before the AC stops rattling.",
+    openingHook:
+      "Pink tube-light buzzes over cracked velvet trays while the clerk slides a warm brass revolver across your eviction notice.",
+    locationName: "Kowloon-Style Midnight Pawn",
+    locationDescription: "Narrow steel-grated storefront thick with soldering smoke and sweating glass.",
+    locationVisualPrompt: "Humid night neon pawnshop interior bathed in bruised crimson and ochre light, impasto oil painting",
+    moodColor: "#d47aa6",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "tight-thriller", darkness: "mature-unfiltered", proseStyle: "spare-pulp", openingStyle: "in-media-res" },
+  },
+  {
+    id: "white-floe-station",
+    title: "Station 14, White Floe",
+    genre: "Polar Station Mystery",
+    pitch:
+      "Midwinter darkness strands a whaling and weather outpost for six weeks with no air lift. The chef insists a sixth plate went missing from the galley—when the roster only lists five souls.",
+    openingHook:
+      "Frost creeps past the diesel door seal while someone scrapes slow deliberate Morse into the exterior hull above your bunk.",
+    locationName: "Mess Hall of Station 14",
+    locationDescription: "Yellow-lit corrugated steel galley humming over forty feet of black pack ice.",
+    locationVisualPrompt: "Isolated Arctic polar station galley at polar night, warm yellow window against indigo ice, impasto oil painting",
+    moodColor: "#5cb6d4",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "slow-burn", darkness: "bleak", proseStyle: "cinematic", openingStyle: "waking-lost" },
+  },
+  {
+    id: "gilded-alembic",
+    title: "The Gilded Alembic",
+    genre: "Decadent Occult Academy",
+    pitch:
+      "Behind limestone walls, tenured alchemists duel with bottled weather and buried scandals for a dying patron's estate. Your mentor vanishes leaving one glass vial labeled with tomorrow's apology.",
+    openingHook:
+      "Candles bend sideways without wind inside the dissection library as blue glass dust settles across the attendance book.",
+    locationName: "West Conservatory Library",
+    locationDescription: "Tall brass-railed shelves packed with soot-stained folios and simmering copper flasks.",
+    locationVisualPrompt: "Decadent candlelit occult academy library with brass alembics and crimson velvet, impasto oil painting",
+    moodColor: "#a578d6",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "balanced", darkness: "mature-unfiltered", proseStyle: "poetic", openingStyle: "quiet-arrival" },
+  },
+  {
+    id: "sun-bleached-duneship",
+    title: "Salt Wreck of the Ozyman",
+    genre: "Desert Salvage Thriller",
+    pitch:
+      "A buried freighter emerges from a dry salt basin after a freak sandstorm, its cargo hold still humming cold. Rival scavenger crews race toward nightfall—when the metal cools and starts remembering voices.",
+    openingHook:
+      "Sand pours steadily through the cracked bulkhead while your headlamp picks out fresh bootprints walking deeper inside.",
+    locationName: "Exposed Cargo Rib Nine",
+    locationDescription: "Rusted iron hull ribs arcing over bright salt crust beneath a bruised twilight sky.",
+    locationVisualPrompt: "Massive rusted derelict freighter half-buried in desert salt flats at twilight, impasto oil painting",
+    moodColor: "#e0864b",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "tight-thriller", darkness: "gritty-noir", proseStyle: "cinematic", openingStyle: "in-media-res" },
+  },
+  {
+    id: "last-express-sleeper",
+    title: "Carriage Nine After Midnight",
+    genre: "Surreal Night Train",
+    pitch:
+      "The sleeper express stopped calling out station names three borders ago, yet the dining car keeps serving hot espresso and crisp newspapers from cities that burned down. One passenger is holding your luggage claim check.",
+    openingHook:
+      "Mahogany panels rattle over black pine country as the conductor punches your ticket twice and whispers not to wake Carriage Eight.",
+    locationName: "Dining Car of the Night Express",
+    locationDescription: "Green-shaded brass table lamps swaying over white linen and streaked rain glass.",
+    locationVisualPrompt: "Vintage luxury night train dining car glowing warm amber against dark pine forest storm, impasto oil painting",
+    moodColor: "#d9a952",
+    artStyle: DEFAULT_DEMO_OIL_STYLE,
+    toneDials: { pacing: "balanced", darkness: "gritty-noir", proseStyle: "poetic", openingStyle: "waking-lost" },
+  },
+];
+
+interface CharacterTemplate {
+  name: string;
+  archetype: string;
+  flaw: string;
+  appearance: string;
+  visualPrompt: string;
+  conditionNote: string;
+  goalOrSecret: string;
+  startingEquipped: Partial<EquippedLoadout>;
+  voices: StoryVoice[];
+}
+
+const MOCK_CHARACTER_POOL: CharacterTemplate[] = [
+  {
+    name: "Rowan Mercer",
+    archetype: "Disgraced Auditor",
+    flaw: "Can't Walk Away",
+    appearance: "Lean frame, damp dark hair, tired watchful eyes, ink-stained cuffs.",
+    visualPrompt: "Full-body impasto oil portrait of a gaunt literary noir auditor in heavy dark trench coat",
+    conditionNote: "Sleepless, pulse calm beneath cold rain.",
+    goalOrSecret: "Your own signature approved the ledger you're trying to expose tonight.",
+    startingEquipped: {
+      head: "Oilskin Harbor Cap",
+      outerwear: "Charcoal Waxed Trench Coat",
+      outfit: "Salt-Knit Wool Sweater",
+      accessory: "Tarnished Brass Whistle",
+      leftHand: "Waterlogged Field Ledger",
+      rightHand: "Cracked Brass Receiver",
+    },
+    voices: [
+      { id: "sharp-ledger", name: "Sharp Ledger", persona: "Reads missing sums, false seals, and timing gaps down to the half-second.", color: "#5cb6d4", startingLevel: 5 },
+      { id: "salt-memory", name: "Salt Memory", persona: "Catches ghosts inside quiet rooms and debts you hoped were buried.", color: "#a578d6", startingLevel: 5 },
+      { id: "iron-nerve", name: "Iron Nerve", persona: "Holds your breathing flat while a liar stares you down.", color: "#d05147", startingLevel: 4 },
+      { id: "dock-clout", name: "Dock Clout", persona: "Knows which stamped paper opens a locked gate without a fight.", color: "#d9a952", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Elenor Rook",
+    archetype: "Velvet Fixer",
+    flaw: "Hiding a Secret",
+    appearance: "Cropped silver-streaked hair, sharp collar, effortless posture with a burn scar on one knuckle.",
+    visualPrompt: "Full-body impasto oil portrait of a sharp-eyed envoy fixer in dark burgundy wool cape",
+    conditionNote: "Poised, scent of lamp oil and clove smoke.",
+    goalOrSecret: "You traded a witness's real name to buy your sibling one safe crossing.",
+    startingEquipped: {
+      head: "",
+      outerwear: "Burgundy Envoy Greatcoat",
+      outfit: "Tailored Charcoal Suit",
+      accessory: "Forged Signet Ring",
+      leftHand: "Silk Cipher Handkerchief",
+      rightHand: "Slim Brass Lighter",
+    },
+    voices: [
+      { id: "velvet-tongue", name: "Velvet Tongue", persona: "Turns courtesy and flattery into razor wire without raising your pitch.", color: "#a578d6", startingLevel: 6 },
+      { id: "court-poise", name: "Court Poise", persona: "Counts who bows first, who glances at exits, and who commands the table.", color: "#d9a952", startingLevel: 5 },
+      { id: "cold-exit", name: "Cold Exit", persona: "Maps every latch, stairwell, and bribeable clerk in under three seconds.", color: "#5cb6d4", startingLevel: 4 },
+      { id: "gallows-wit", name: "Gallows Wit", persona: "Cracks dry jokes right when the velvet gloves come off.", color: "#7f9468", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Gideon Hale",
+    archetype: "Burnt-Out Enforcer",
+    flaw: "Blood Debt",
+    appearance: "Broad weathered shoulders, bruised knuckles, grey stubble, coat hanging heavy over old scars.",
+    visualPrompt: "Full-body impasto oil portrait of a tired heavy-set enforcer in frayed olive utility coat",
+    conditionNote: "Stiff shoulder, adrenaline lingering like coffee.",
+    goalOrSecret: "You promised the dead man's sister you'd leave this life before Friday.",
+    startingEquipped: {
+      head: "Scuffed Flat Cap",
+      outerwear: "Frayed Olive Field Coat",
+      outfit: "Worn Canvas Harness & Boots",
+      accessory: "Cracked Silver Dog-Tag",
+      leftHand: "Heavy Iron Torch",
+      rightHand: "Wrapped Brass Knuckles",
+    },
+    voices: [
+      { id: "half-light", name: "Half-Light", persona: "Flashes animal paranoia before a bottle breaks or a door kicks open.", color: "#d05147", startingLevel: 6 },
+      { id: "gravel-nerve", name: "Gravel Nerve", persona: "Ignores cold, pain, and bluster so you stay upright last.", color: "#e0864b", startingLevel: 5 },
+      { id: "street-sense", name: "Street Sense", persona: "Knows the difference between desperate talk and real muscle.", color: "#d9a952", startingLevel: 4 },
+      { id: "mercy-ache", name: "Mercy Ache", persona: "Notices who is shivering in the corner and hates when you walk past.", color: "#7f9468", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Nadia Voss",
+    archetype: "Archivist of Ghosts",
+    flaw: "Haunted Past",
+    appearance: "Dark observant eyes, coiled ochre scarf, graphite smudges across quick careful fingers.",
+    visualPrompt: "Full-body impasto oil portrait of a sharp telegraph archivist in waxed navy coat and ochre scarf",
+    conditionNote: "Cold fingertips, ears tuned to every hum in the walls.",
+    goalOrSecret: "You kept the only intact cipher copy after everyone swore it burned.",
+    startingEquipped: {
+      head: "",
+      outerwear: "Waxed Indigo Archivist Coat",
+      outfit: "Ribbed Slate Turtleneck",
+      accessory: "Frayed Ochre Signal Scarf",
+      leftHand: "Annotated Cipher Notebook",
+      rightHand: "Copper Signal Loupe",
+    },
+    voices: [
+      { id: "pale-archive", name: "Pale Archive", persona: "Pulls forgotten names, dates, and drowned voices straight from the air.", color: "#a578d6", startingLevel: 6 },
+      { id: "forensic-eye", name: "Forensic Eye", persona: "Spots fresh ink, bent hinges, and rewritten pages at ten paces.", color: "#5cb6d4", startingLevel: 5 },
+      { id: "quiet-dread", name: "Quiet Dread", persona: "Warns you softly when the shadows bend the wrong way.", color: "#d05147", startingLevel: 4 },
+      { id: "dry-mercy", name: "Dry Mercy", persona: "Keeps a small fire burning for lost souls who lied to survive.", color: "#7f9468", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Sora Kell",
+    archetype: "Contraband Broker",
+    flaw: "Self-Destructive",
+    appearance: "Agile lean build, wry half-smile, patched slate vest lined with hidden brass buttons.",
+    visualPrompt: "Full-body impasto oil portrait of a wry young salvage broker in patched amber-slate vest",
+    conditionNote: "Wired on chicory tea, grinning into trouble.",
+    goalOrSecret: "You owe three factions the exact same stolen crate tonight.",
+    startingEquipped: {
+      head: "Folded Leather Goggles",
+      outerwear: "Patched Canvas Duster",
+      outfit: "Oil-Stained Utility Jumper",
+      accessory: "Luck Charm Keyring",
+      leftHand: "Forged Transit Pass",
+      rightHand: "Compact Flare Pistol",
+    },
+    voices: [
+      { id: "quick-hands", name: "Quick Hands", persona: "Palms seals, reads locks, and improvises escapes before the breath lands.", color: "#e0864b", startingLevel: 6 },
+      { id: "street-hustle", name: "Street Hustle", persona: "Prices every promise, rumor, and favor in cold leverage.", color: "#d9a952", startingLevel: 5 },
+      { id: "lucky-streak", name: "Lucky Streak", persona: "Dares you to flip the table on terrible odds just to watch it spin.", color: "#73a89e", startingLevel: 4 },
+      { id: "thin-ice", name: "Thin Ice", persona: "Counts the seconds before your latest lie cracks straight through.", color: "#d05147", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Dr. Aris Thorne",
+    archetype: "Disillusioned Scholar",
+    flaw: "Paranoid",
+    appearance: "Hollow-eyed composure, wire-rimmed spectacles, soot and iodine stains across pale hands.",
+    visualPrompt: "Full-body impasto oil portrait of a weary scholar physician in slate wool overcoat with spectacles",
+    conditionNote: "Steady hands, ringing migraine behind the eyes.",
+    goalOrSecret: "You erased twelve minutes from the only witness report that mattered.",
+    startingEquipped: {
+      head: "Wire-Rimmed Spectacles",
+      outerwear: "Slate Wool Overcoat",
+      outfit: "High-Collar Linen Shirt",
+      accessory: "Silver Pocket Chronometer",
+      leftHand: "Leather Satchel of Vials",
+      rightHand: "Brass Surgical Tweezers",
+    },
+    voices: [
+      { id: "cold-anatomy", name: "Cold Anatomy", persona: "Dissects pulse, tremor, sweat, and motive like specimens on glass.", color: "#5cb6d4", startingLevel: 6 },
+      { id: "fever-theory", name: "Fever Theory", persona: "Connects impossible clues into terrifyingly plausible hypotheses.", color: "#a578d6", startingLevel: 5 },
+      { id: "old-regret", name: "Old Regret", persona: "Remembers every door you closed while pretending it was mercy.", color: "#73a89e", startingLevel: 4 },
+      { id: "brittle-spine", name: "Brittle Spine", persona: "Demands dignity even when your hands tremble.", color: "#d05147", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Maren Vance",
+    archetype: "Debt-Bound Courier",
+    flaw: "Can't Trust Anyone",
+    appearance: "Compact watchful stance, wet leather collar, dark braid tucked against biting wind.",
+    visualPrompt: "Full-body impasto oil portrait of a resolute night courier in dark leather coat with satchel",
+    conditionNote: "Wind-chapped cheeks, boots soaked through.",
+    goalOrSecret: "You peeked inside tonight's sealed parcel before leaving the pier.",
+    startingEquipped: {
+      head: "Worn Wool Watchcap",
+      outerwear: "Cropped Leather Courier Coat",
+      outfit: "Dark Utility Trousers & Boots",
+      accessory: "Braided Wax Cord",
+      leftHand: "Locked Oilskin Satchel",
+      rightHand: "Storm Lantern",
+    },
+    voices: [
+      { id: "route-sense", name: "Route Sense", persona: "Remembers alleys, tide clocks, and shadows nobody else bothers to map.", color: "#7f9468", startingLevel: 5 },
+      { id: "sharp-ear", name: "Sharp Ear", persona: "Picks up whispered names and boot scrapes through thick walls.", color: "#5cb6d4", startingLevel: 5 },
+      { id: "red-alarm", name: "Red Alarm", persona: "Screams the moment hospitality starts smelling like a trap.", color: "#d05147", startingLevel: 5 },
+      { id: "quiet-spite", name: "Quiet Spite", persona: "Keeps score against every rich voice who treated you like furniture.", color: "#d9a952", startingLevel: 4 },
+    ],
+  },
+  {
+    name: "Julian Vane",
+    archetype: "Fallen Aristocrat",
+    flaw: "Self-Destructive",
+    appearance: "Faded elegance, velvet lapels dusted with ash, exhausted charm across a razor jaw.",
+    visualPrompt: "Full-body impasto oil portrait of a ruined aristocrat in ash-dusted dark velvet overcoat",
+    conditionNote: "Slightly hungover, spine impossibly straight.",
+    goalOrSecret: "You pawned the family heirloom to pay off someone else's blackmail.",
+    startingEquipped: {
+      head: "",
+      outerwear: "Ash-Dusted Velvet Overcoat",
+      outfit: "Worn Ivory Waistcoat",
+      accessory: "Cracked Pearl Cufflinks",
+      leftHand: "Silver Flask",
+      rightHand: "Ivory-Handled Cane",
+    },
+    voices: [
+      { id: "velvet-ruin", name: "Velvet Ruin", persona: "Pours bitter grace and devastating wit into every dying room.", color: "#d47aa6", startingLevel: 6 },
+      { id: "bloodline", name: "Bloodline", persona: "Reads old crests, table manners, and inherited cruelties at a glance.", color: "#d9a952", startingLevel: 5 },
+      { id: "hollow-ache", name: "Hollow Ache", persona: "Turns heartbreak and nostalgia into unsettling clarity.", color: "#a578d6", startingLevel: 4 },
+      { id: "reckless-grace", name: "Reckless Grace", persona: "Steps directly onto thin ice just to prove you don't flinch.", color: "#e0864b", startingLevel: 4 },
+    ],
+  },
+];
+
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export interface MockWorldPitchResult {
+  gmReply: string;
+  quickReplies: string[];
+  selectedSeedId: string | null;
+  seeds: WorldSeedOption[];
+}
+
+export function buildMockWorldPitch(input: WorldPitchInput): MockWorldPitchResult {
+  const rawPrompt = input.prompt.trim();
+  const lower = rawPrompt.toLowerCase();
+  const isSurprise = input.surpriseMe || !rawPrompt;
+  const wantsFreshFive =
+    isSurprise ||
+    !input.currentSeeds ||
+    input.currentSeeds.length === 0 ||
+    /(five new|5 new|different|start over|fresh|reroll|other options|none of these)/.test(
+      lower
+    );
+
+  // Elaborate on the currently selected seed when user sends a follow-up note
+  if (
+    !wantsFreshFive &&
+    input.currentSeeds &&
+    input.currentSeeds.length === 5 &&
+    input.selectedSeedId
+  ) {
+    const target = input.currentSeeds.find((s) => s.id === input.selectedSeedId);
+    if (target) {
+      const updated: WorldSeedOption = {
+        ...target,
+        pitch: `${target.pitch.split(".")[0]}. ${rawPrompt.slice(0, 140)}${rawPrompt.endsWith(".") ? "" : "."}`,
+        openingHook: `${target.openingHook} (${rawPrompt.slice(0, 90)})`,
+        toneDials: {
+          ...target.toneDials,
+          ...(/(bleak|dark|grim|brutal)/.test(lower)
+            ? { darkness: "bleak" as const }
+            : /(unfiltered|mature|nsfw|adult)/.test(lower)
+              ? { darkness: "mature-unfiltered" as const }
+              : {}),
+          ...(/(fast|tight|thriller|urgent)/.test(lower)
+            ? { pacing: "tight-thriller" as const }
+            : /(slow|burn|atmospheric)/.test(lower)
+              ? { pacing: "slow-burn" as const }
+              : {}),
+        },
+        directorNotes: `${target.directorNotes ? `${target.directorNotes} ` : ""}${rawPrompt.slice(0, 160)}`.trim(),
+      };
+      return {
+        gmReply: `Good instinct—I folded that straight into "${updated.title}" while keeping the other four seeds untouched. Ready to step into who you want to be in this world, or push the setting even sharper?`,
+        quickReplies: [
+          "Make the opening scene even bleaker",
+          "Give me 5 totally fresh worlds instead",
+          "That's the one — tighten the hook with a twist",
+        ],
+        selectedSeedId: updated.id,
+        seeds: input.currentSeeds.map((s) => (s.id === updated.id ? updated : s)),
+      };
+    }
+  }
+
+  const picked = shuffleArray(MOCK_WORLD_POOL).slice(0, 5);
+  if (!isSurprise && rawPrompt) {
+    const shortSpark = rawPrompt.slice(0, 70);
+    const customized: WorldSeedOption[] = picked.map((seed, idx) => {
+      const angles = [
+        `Viewed through a sharp conspiracy lens: ${shortSpark}`,
+        `Intimate, claustrophobic, and deeply personal: ${shortSpark}`,
+        `High-stakes race before midnight strikes: ${shortSpark}`,
+        `Haunted by old debts and moral rot: ${shortSpark}`,
+        `Surreal, wry, and quietly devastating: ${shortSpark}`,
+      ];
+      return {
+        ...seed,
+        id: `${seed.id}-${idx + 1}`,
+        pitch: `${angles[idx]}. ${seed.pitch.split(".").slice(1).join(".").trim() || seed.pitch}`,
+        directorNotes: `Anchor the story around: ${rawPrompt.slice(0, 180)}`,
+      };
+    });
+
+    return {
+      gmReply: `Love that spark. I spun "${rawPrompt.slice(0, 64)}${rawPrompt.length > 64 ? "…" : ""}" into five distinct worlds below—each with a different mood, pace, and opening crack in the armor. Click one to lock or elaborate on it, or ask for five totally fresh angles.`,
+      quickReplies: [
+        "Make the selected world darker & tighter",
+        "Add a supernatural or eerie undercurrent",
+        "Give me 5 completely different worlds",
+      ],
+      selectedSeedId: customized[0]?.id ?? null,
+      seeds: customized,
+    };
+  }
+
+  return {
+    gmReply: `Full creative freedom—I laid five wildly different worlds on the table, from wet harbors to night trains and buried hulls. Pick the one that pulls at you and bend it however you like, or tell me to roll five fresh ones.`,
+    quickReplies: [
+      "Give me 5 completely different worlds",
+      "Make the selected world bleaker & grittier",
+      "Keep the setting grounded with dry gallows humor",
+    ],
+    selectedSeedId: null,
+    seeds: picked,
+  };
+}
+
+export interface MockCharacterPitchResult {
+  gmReply: string;
+  quickReplies: string[];
+  selectedCharacterId: string | null;
+  characters: CharacterConceptOption[];
+}
+
+export function buildMockCharacterPitch(
+  input: CharacterPitchInput
+): MockCharacterPitchResult {
+  const rawPrompt = input.prompt.trim();
+  const lower = rawPrompt.toLowerCase();
+  const w = input.selectedWorld;
+  const isSurprise = input.surpriseMe || !rawPrompt;
+  const wantsFreshFive =
+    isSurprise ||
+    !input.currentCharacters ||
+    input.currentCharacters.length === 0 ||
+    /(five new|5 new|different|start over|fresh|reroll|other options|new cast)/.test(
+      lower
+    );
+
+  if (
+    !wantsFreshFive &&
+    input.currentCharacters &&
+    input.currentCharacters.length === 5 &&
+    input.selectedCharacterId
+  ) {
+    const target = input.currentCharacters.find(
+      (c) => c.id === input.selectedCharacterId
+    );
+    if (target) {
+      const updated: CharacterConceptOption = {
+        ...target,
+        goalOrSecret: `${target.goalOrSecret.split(".")[0]}. ${rawPrompt.slice(0, 140)}`,
+        conditionNote: `Shaped by: ${rawPrompt.slice(0, 90)}`,
+        ...(/(flaw|debt|secret|haunt|paranoid)/.test(lower)
+          ? { flaw: /(debt)/.test(lower) ? "Blood Debt" : /(paranoid)/.test(lower) ? "Paranoid" : "Haunted Past" }
+          : {}),
+        ...(/(coat|dark|black|leather|scar)/.test(lower)
+          ? {
+              appearance: `${target.appearance} ${rawPrompt.slice(0, 80)}`.trim(),
+            }
+          : {}),
+      };
+      return {
+        gmReply: `Refined ${updated.name} (${updated.archetype}) in place—their secret, bearing, and flaw now echo your note. Ready to step into the pre-filled CRPG Folio to fine-tune gear and stat pips?`,
+        quickReplies: [
+          "Give them a sharper, more dangerous secret",
+          "Roll 5 fresh protagonist concepts instead",
+          "Make their flaw hit harder in Turn 1",
+        ],
+        selectedCharacterId: updated.id,
+        characters: input.currentCharacters.map((c) =>
+          c.id === updated.id ? updated : c
+        ),
+      };
+    }
+  }
+
+  const picked = shuffleArray(MOCK_CHARACTER_POOL).slice(0, 5);
+  const characters: CharacterConceptOption[] = picked.map((tpl, idx) => ({
+    id: `${slugifyVoiceId(tpl.name)}-${idx + 1}`,
+    name: tpl.name,
+    archetype: tpl.archetype,
+    flaw: tpl.flaw,
+    appearance:
+      !isSurprise && rawPrompt
+        ? `${tpl.appearance} Bearing reflects: ${rawPrompt.slice(0, 80)}.`
+        : tpl.appearance,
+    visualPrompt: `${tpl.visualPrompt}, styled for ${w.genre}`,
+    conditionNote: tpl.conditionNote,
+    goalOrSecret:
+      !isSurprise && rawPrompt
+        ? `Pulled into ${w.title} because: ${rawPrompt.slice(0, 130)}.`
+        : `Tied to ${w.title}: ${tpl.goalOrSecret}`,
+    startingEquipped: { ...tpl.startingEquipped },
+    voices: tpl.voices.map((v) => ({ ...v })),
+  }));
+
+  return {
+    gmReply: isSurprise
+      ? `Here are five very different strangers who could walk into "${w.title}" tonight—each with their own worn coat, private flaw, and four bespoke inner voices ready for the CRPG Folio. Pick one to tweak, or let's open the folio directly.`
+      : `Built five angles on "${rawPrompt.slice(0, 64)}${rawPrompt.length > 64 ? "…" : ""}" tailored for "${w.title}". Click the silhouette that feels right to refine it, or open it straight into the full CRPG Folio.`,
+    quickReplies: [
+      "Give the selected character a darker secret",
+      "Roll 5 fresh character concepts",
+      "Make them older, rougher, and harder to bluff",
+    ],
+    selectedCharacterId: isSurprise ? null : (characters[0]?.id ?? null),
+    characters,
+  };
 }
 
 export interface MockSessionZeroResult {

@@ -496,6 +496,34 @@ export interface SessionZeroMessage {
   patchSummary?: string;
 }
 
+export interface WorldSeedOption {
+  id: string;
+  title: string;
+  genre: string;
+  pitch: string;
+  openingHook: string;
+  locationName: string;
+  locationDescription: string;
+  locationVisualPrompt: string;
+  moodColor: string;
+  artStyle: string;
+  toneDials: WorldToneDials;
+  directorNotes?: string;
+}
+
+export interface CharacterConceptOption {
+  id: string;
+  name: string;
+  archetype: string;
+  flaw: string;
+  appearance: string;
+  visualPrompt: string;
+  conditionNote: string;
+  goalOrSecret: string;
+  startingEquipped: Partial<EquippedLoadout>;
+  voices: StoryVoice[];
+}
+
 export interface StoryCastSeed {
   id?: string;
   name: string;

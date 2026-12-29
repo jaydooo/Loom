@@ -7,6 +7,7 @@ import {
 import { CLASSIC_DEFAULT_VOICES, resolveStoryVoices } from "./voices";
 import type {
   CastMode,
+  CharacterConceptOption,
   CheckRollResult,
   Choice,
   CustomVoiceInput,
@@ -22,6 +23,7 @@ import type {
   StoryNode,
   StoryProtagonistSeed,
   StoryVoice,
+  WorldSeedOption,
   WorldToneDials,
 } from "./types";
 
@@ -326,6 +328,153 @@ export function relationshipToStartingScore(
     default:
       return 0;
   }
+}
+
+export interface WorldPitchInput {
+  prompt: string;
+  surpriseMe: boolean;
+  messages: SessionZeroMessage[];
+  currentSeeds?: WorldSeedOption[];
+  selectedSeedId?: string;
+}
+
+export interface CharacterPitchInput {
+  selectedWorld: WorldSeedOption;
+  prompt: string;
+  surpriseMe: boolean;
+  messages: SessionZeroMessage[];
+  currentCharacters?: CharacterConceptOption[];
+  selectedCharacterId?: string;
+}
+
+function randomCreativeNonce(): string {
+  return Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, "0");
+}
+
+export function buildWorldPitchPrompt(input: WorldPitchInput): string {
+  const isSurprise = input.surpriseMe || !input.prompt.trim();
+  const hasExisting = Boolean(input.currentSeeds && input.currentSeeds.length > 0);
+  const selectedSeed = hasExisting && input.selectedSeedId
+    ? input.currentSeeds!.find((s) => s.id === input.selectedSeedId)
+    : undefined;
+
+  const lines: string[] = [
+    `You are the imaginative tabletop Game Master opening Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium and Citizen Sleeper.`,
+    `Your job right now is to pitch EXACTLY 5 distinct, atmospheric, un-clichéd story worlds (never generic fantasy slop) and converse naturally with the player.`,
+  ];
+
+  if (isSurprise) {
+    lines.push(
+      `MODE: SURPRISE ME — full creative freedom!`,
+      `Random Creative Seed: ${randomCreativeNonce()}`,
+      `Craft 5 wildly different, richly original worlds across distinct genres (mix from coastal noir, weird western, gothic occult, deep-space dread, decadent clockwork intrigue, rainy 1970s espionage, sunken heist, surreal night train, humid crime pulp, polar station mystery, alchemical academy, desert salvage, etc.).`
+    );
+  } else if (hasExisting && selectedSeed) {
+    lines.push(
+      `MODE: ELABORATE / REFINE SELECTED WORLD`,
+      `Selected seed to refine: ${selectedSeed.id} ("${selectedSeed.title}")`,
+      `Current 5 Seeds JSON: ${JSON.stringify(input.currentSeeds)}`,
+      `If the player asks for 5 totally new worlds, replace all 5 seeds freshly. Otherwise, refine "${selectedSeed.id}" in place to honor the player's latest direction while keeping the other 4 seeds intact (set selectedSeedId to "${selectedSeed.id}").`
+    );
+  } else {
+    lines.push(
+      `MODE: SPARK TO 5 WORLDS`,
+      `Player spark: "${input.prompt.trim()}"`,
+      `Craft 5 sharply distinct interpretations/angles built around the player's spark (whether it was two words or a full paragraph). Vary tone, setting scale, and opening tension across the 5 seeds.`
+    );
+  }
+
+  if (input.messages.length > 0) {
+    lines.push(
+      ``,
+      `RECENT CONVERSATION:`,
+      ...input.messages.slice(-10).map((m) =>
+        m.role === "user" ? `PLAYER: ${m.text}` : `GM: ${m.text}`
+      )
+    );
+  }
+
+  lines.push(
+    ``,
+    `REQUIREMENTS:`,
+    `- Return EXACTLY 5 items in "seeds".`,
+    `- Each seed needs: kebab-case id, evocative title, 2–4 word genre, crisp 2-sentence pitch, concrete 2-sentence openingHook, locationName, locationDescription, oil-painting locationVisualPrompt, muted impasto hex moodColor, artStyle, tone dials (pacing, darkness, proseStyle, openingStyle), and a concise directorNotes line (or "").`,
+    `- gmReply: 2–3 sharp, inviting tabletop GM sentences reacting directly to the player (no walls of text), ending with a quick prompt to pick or elaborate.`,
+    `- quickReplies: 2–3 clickable player reply sparks, each under 14 words.`
+  );
+
+  return lines.join("\n");
+}
+
+export function buildCharacterPitchPrompt(input: CharacterPitchInput): string {
+  const w = input.selectedWorld;
+  const isSurprise = input.surpriseMe || !input.prompt.trim();
+  const hasExisting = Boolean(
+    input.currentCharacters && input.currentCharacters.length > 0
+  );
+  const selectedChar = hasExisting && input.selectedCharacterId
+    ? input.currentCharacters!.find((c) => c.id === input.selectedCharacterId)
+    : undefined;
+
+  const lines: string[] = [
+    `You are the collaborative tabletop Game Master in Act 2 of Session Zero for Loom (a literary CYOA inspired by Disco Elysium).`,
+    `The player has chosen their world. Now pitch EXACTLY 5 deeply playable, flawed, sharply distinct protagonist concepts native to this exact world.`,
+    ``,
+    `CHOSEN WORLD:`,
+    `- Title: ${w.title}`,
+    `- Genre: ${w.genre}`,
+    `- Pitch: ${w.pitch}`,
+    `- Opening Hook: ${w.openingHook}`,
+    `- Opening Location: ${w.locationName} — ${w.locationDescription}`,
+    `- Tone Dials: ${formatToneDialsDirective(w.toneDials)}`,
+  ];
+
+  if (isSurprise) {
+    lines.push(
+      ``,
+      `MODE: SURPRISE ME — full creative freedom!`,
+      `Random Creative Seed: ${randomCreativeNonce()}`,
+      `Invent 5 radically different people (varied age, class, occupation, flaws, silhouettes, and moral compromises) who each create a totally different way to play Turn 1.`
+    );
+  } else if (hasExisting && selectedChar) {
+    lines.push(
+      ``,
+      `MODE: ELABORATE / REFINE SELECTED CHARACTER`,
+      `Selected character to refine: ${selectedChar.id} ("${selectedChar.name}")`,
+      `Current 5 Characters JSON: ${JSON.stringify(input.currentCharacters)}`,
+      `If the player asks for 5 totally new characters, replace all 5 freshly. Otherwise, refine "${selectedChar.id}" in place to honor the player's latest direction while keeping the other 4 intact (set selectedCharacterId to "${selectedChar.id}").`
+    );
+  } else {
+    lines.push(
+      ``,
+      `MODE: SPARK TO 5 CHARACTERS`,
+      `Player character spark: "${input.prompt.trim()}"`,
+      `Craft 5 sharply distinct takes honoring the player's spark inside "${w.title}".`
+    );
+  }
+
+  if (input.messages.length > 0) {
+    lines.push(
+      ``,
+      `RECENT CONVERSATION:`,
+      ...input.messages.slice(-10).map((m) =>
+        m.role === "user" ? `PLAYER: ${m.text}` : `GM: ${m.text}`
+      )
+    );
+  }
+
+  lines.push(
+    ``,
+    `REQUIREMENTS:`,
+    `- Return EXACTLY 5 items in "characters".`,
+    `- Each character needs: kebab-case id, evocative name, archetype, short flaw (2–5 words), vivid appearance (1–2 sentences), full-body impasto oil visualPrompt, conditionNote, goalOrSecret, startingEquipped entries for all 6 slots (head, outerwear, outfit, accessory, leftHand, rightHand — use "" if empty/bare), and EXACTLY 4 bespoke Disco-Elysium-style inner voices whose startingLevel values sum to 18–22 (max 24; each level 1–8; distinct muted impasto hex colors).`,
+    `- gmReply: 2–3 sharp, evocative GM sentences presenting or refining the cast, ending with a short prompt to pick one or tweak them.`,
+    `- quickReplies: 2–3 clickable player reply sparks, each under 14 words.`
+  );
+
+  return lines.join("\n");
 }
 
 export function buildSessionZeroPrompt(input: SessionZeroChatInput): string {

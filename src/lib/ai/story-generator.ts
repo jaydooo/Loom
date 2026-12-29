@@ -9,7 +9,9 @@ import {
 } from "../game/protagonist";
 import {
   LLMBlueprintSchema,
+  LLMCharacterPitchReplySchema,
   LLMSessionZeroReplySchema,
+  LLMWorldPitchReplySchema,
   NextBeatSchema,
   OpeningBeatSchema,
   type LLMStatePatchInput,
@@ -19,15 +21,19 @@ import {
   NARRATIVE_SYSTEM_PROMPT,
   applyStatePatch,
   buildBlueprintPrompt,
+  buildCharacterPitchPrompt,
   buildContinuationPrompt,
   buildOpeningPrompt,
   buildSessionZeroPrompt,
+  buildWorldPitchPrompt,
   createInitialGameState,
   formatToneDialsDirective,
   relationshipToStartingScore,
   type BlueprintPromptInput,
+  type CharacterPitchInput,
   type OpeningPromptInput,
   type SessionZeroChatInput,
+  type WorldPitchInput,
 } from "../game/state-engine";
 import {
   CLASSIC_DEFAULT_VOICES,
@@ -38,6 +44,7 @@ import {
   slugifyVoiceId,
 } from "../game/voices";
 import type {
+  CharacterConceptOption,
   CharacterProfile,
   CheckDifficultyLabel,
   CheckRollResult,
@@ -55,12 +62,15 @@ import type {
   StoryBlueprint,
   StoryNode,
   StoryVoice,
+  WorldSeedOption,
 } from "../game/types";
 import {
   buildMockBlueprint,
+  buildMockCharacterPitch,
   buildMockContinuation,
   buildMockOpening,
   buildMockSessionZeroTurn,
+  buildMockWorldPitch,
 } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
 
@@ -537,6 +547,238 @@ export async function generateStoryBlueprint(
   }
 
   return { blueprint: normalizedDraft, usage };
+}
+
+export interface GeneratedWorldPitchResult {
+  gmReply: string;
+  quickReplies: string[];
+  selectedSeedId: string | null;
+  seeds: WorldSeedOption[];
+  usage?: TextUsageMetrics;
+}
+
+export async function generateWorldPitch(
+  input: WorldPitchInput,
+  modelConfig: ModelConfig,
+  apiKeyOverride?: string,
+  abortSignal?: AbortSignal
+): Promise<GeneratedWorldPitchResult> {
+  if (modelConfig.textProvider === "mock") {
+    return buildMockWorldPitch(input);
+  }
+
+  const model = resolveTextModel(
+    modelConfig.textProvider,
+    modelConfig.textModel,
+    apiKeyOverride,
+    modelConfig.customBaseUrl
+  );
+
+  const { data, usage } = await generateStructuredWithFallback({
+    model,
+    system:
+      "You are the imaginative tabletop Game Master opening Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Pitch 5 sharply distinct, atmospheric worlds with zero cliché filler.",
+    prompt: buildWorldPitchPrompt(input),
+    schema: LLMWorldPitchReplySchema,
+    abortSignal,
+  });
+
+  const seenIds = new Set<string>();
+  const seeds: WorldSeedOption[] = data.seeds.slice(0, 5).map((s, idx) => {
+    const baseId = slugifyVoiceId(s.id || s.title || `world-${idx + 1}`);
+    let uniqueId = baseId;
+    let n = 2;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${baseId}-${n}`;
+      n += 1;
+    }
+    seenIds.add(uniqueId);
+    return {
+      id: uniqueId,
+      title: s.title.trim() || `World ${idx + 1}`,
+      genre: s.genre.trim() || "Literary Fiction",
+      pitch: s.pitch.trim() || s.openingHook.trim() || "A tense story waiting to unfold.",
+      openingHook: s.openingHook.trim() || s.pitch.trim() || "An uneasy silence breaks.",
+      locationName: s.locationName.trim() || "Opening Location",
+      locationDescription:
+        s.locationDescription.trim() || s.pitch.trim().slice(0, 180),
+      locationVisualPrompt:
+        s.locationVisualPrompt.trim() ||
+        `${s.locationName}. Expressive impasto oil painting`,
+      moodColor: normalizeHexColor(
+        s.moodColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
+      ),
+      artStyle:
+        s.artStyle.trim() ||
+        "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits",
+      toneDials: {
+        pacing: s.pacing,
+        darkness: s.darkness,
+        proseStyle: s.proseStyle,
+        openingStyle: s.openingStyle,
+      },
+      ...(s.directorNotes.trim() ? { directorNotes: s.directorNotes.trim() } : {}),
+    };
+  });
+
+  // Pad safely only if a model ever returns fewer than 5 items
+  if (seeds.length < 5) {
+    const fallbacks = buildMockWorldPitch({ ...input, surpriseMe: true, currentSeeds: undefined }).seeds;
+    for (const fb of fallbacks) {
+      if (seeds.length >= 5) break;
+      if (!seenIds.has(fb.id)) {
+        seenIds.add(fb.id);
+        seeds.push(fb);
+      }
+    }
+  }
+
+  return {
+    gmReply: data.gmReply.trim(),
+    quickReplies: data.quickReplies
+      .map((q) => q.trim())
+      .filter(Boolean)
+      .slice(0, 3),
+    selectedSeedId:
+      data.selectedSeedId && seeds.some((s) => s.id === data.selectedSeedId)
+        ? data.selectedSeedId
+        : null,
+    seeds,
+    usage,
+  };
+}
+
+export interface GeneratedCharacterPitchResult {
+  gmReply: string;
+  quickReplies: string[];
+  selectedCharacterId: string | null;
+  characters: CharacterConceptOption[];
+  usage?: TextUsageMetrics;
+}
+
+function capVoiceLevelsToBudget(voices: StoryVoice[], budget = 24): StoryVoice[] {
+  const out = voices.map((v) => ({
+    ...v,
+    startingLevel: Math.max(1, Math.min(8, Math.round(v.startingLevel))),
+  }));
+  let total = out.reduce((sum, v) => sum + v.startingLevel, 0);
+  let safety = 0;
+  while (total > budget && safety < 40) {
+    safety += 1;
+    let highestIdx = -1;
+    let highestVal = 1;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].startingLevel > highestVal) {
+        highestVal = out[i].startingLevel;
+        highestIdx = i;
+      }
+    }
+    if (highestIdx === -1) break;
+    out[highestIdx].startingLevel -= 1;
+    total -= 1;
+  }
+  return out;
+}
+
+export async function generateCharacterPitch(
+  input: CharacterPitchInput,
+  modelConfig: ModelConfig,
+  apiKeyOverride?: string,
+  abortSignal?: AbortSignal
+): Promise<GeneratedCharacterPitchResult> {
+  if (modelConfig.textProvider === "mock") {
+    return buildMockCharacterPitch(input);
+  }
+
+  const model = resolveTextModel(
+    modelConfig.textProvider,
+    modelConfig.textModel,
+    apiKeyOverride,
+    modelConfig.customBaseUrl
+  );
+
+  const { data, usage } = await generateStructuredWithFallback({
+    model,
+    system:
+      "You are the collaborative tabletop Game Master in Act 2 of Session Zero for Loom, a literary CYOA inspired by Disco Elysium. Pitch 5 flawed, vivid, deeply playable protagonists native to the chosen world.",
+    prompt: buildCharacterPitchPrompt(input),
+    schema: LLMCharacterPitchReplySchema,
+    abortSignal,
+  });
+
+  const seenIds = new Set<string>();
+  const characters: CharacterConceptOption[] = data.characters
+    .slice(0, 5)
+    .map((c, idx) => {
+      const baseId = slugifyVoiceId(c.id || c.name || `char-${idx + 1}`);
+      let uniqueId = baseId;
+      let n = 2;
+      while (seenIds.has(uniqueId)) {
+        uniqueId = `${baseId}-${n}`;
+        n += 1;
+      }
+      seenIds.add(uniqueId);
+      const equipped: Partial<EquippedLoadout> = {};
+      for (const entry of c.startingEquipped ?? []) {
+        equipped[entry.slot] = entry.itemName.trim();
+      }
+      const normVoices = normalizeStoryVoices(
+        c.voices.length > 0 ? c.voices : CLASSIC_DEFAULT_VOICES,
+        c.name
+      ).slice(0, 4);
+
+      return {
+        id: uniqueId,
+        name: c.name.trim() || `Protagonist ${idx + 1}`,
+        archetype: c.archetype.trim() || "Investigator",
+        flaw: c.flaw.trim() || "Haunted Past",
+        appearance:
+          c.appearance.trim() ||
+          "Weathered bearing and sharp, watchful eyes.",
+        visualPrompt:
+          c.visualPrompt.trim() ||
+          c.appearance.trim() ||
+          "Full-body impasto oil-painted portrait",
+        conditionNote: c.conditionNote.trim() || "Steady, alert, and watchful.",
+        goalOrSecret:
+          c.goalOrSecret.trim() || "Carries something nobody else can know.",
+        startingEquipped: equipped,
+        voices: capVoiceLevelsToBudget(
+          normVoices.length >= 2 ? normVoices : CLASSIC_DEFAULT_VOICES,
+          24
+        ),
+      };
+    });
+
+  if (characters.length < 5) {
+    const fallbacks = buildMockCharacterPitch({
+      ...input,
+      surpriseMe: true,
+      currentCharacters: undefined,
+    }).characters;
+    for (const fb of fallbacks) {
+      if (characters.length >= 5) break;
+      if (!seenIds.has(fb.id)) {
+        seenIds.add(fb.id);
+        characters.push(fb);
+      }
+    }
+  }
+
+  return {
+    gmReply: data.gmReply.trim(),
+    quickReplies: data.quickReplies
+      .map((q) => q.trim())
+      .filter(Boolean)
+      .slice(0, 3),
+    selectedCharacterId:
+      data.selectedCharacterId &&
+      characters.some((c) => c.id === data.selectedCharacterId)
+        ? data.selectedCharacterId
+        : null,
+    characters,
+    usage,
+  };
 }
 
 export interface GeneratedSessionZeroResult {

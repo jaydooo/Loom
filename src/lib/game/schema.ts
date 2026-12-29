@@ -479,6 +479,108 @@ export const SessionZeroMessageSchema = z.object({
   patchSummary: z.string().trim().max(300).optional(),
 });
 
+export const WorldSeedOptionSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(100),
+  genre: z.string().trim().min(1).max(80),
+  pitch: z.string().trim().min(1).max(600),
+  openingHook: z.string().trim().min(1).max(800),
+  locationName: z.string().trim().min(1).max(100),
+  locationDescription: z.string().trim().min(1).max(400),
+  locationVisualPrompt: z.string().trim().min(1).max(500),
+  moodColor: z.string().max(16),
+  artStyle: z.string().trim().min(1).max(360),
+  toneDials: WorldToneDialsSchema,
+  directorNotes: z.string().trim().max(1000).optional(),
+});
+
+export const CharacterConceptOptionSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(80),
+  archetype: z.string().trim().min(1).max(100),
+  flaw: z.string().trim().max(120),
+  appearance: z.string().trim().min(1).max(450),
+  visualPrompt: z.string().trim().min(1).max(500),
+  conditionNote: z.string().trim().max(240),
+  goalOrSecret: z.string().trim().max(350),
+  startingEquipped: EquippedLoadoutInputSchema,
+  voices: z.array(StoryVoiceSchema).min(1).max(10),
+});
+
+// Strict-JSON-safe LLM schemas for 4-Act Session Zero pitching
+// (NO .optional(), .default(), .min(), .max(), .regex(), or dynamic dictionaries).
+export const LLMWorldSeedSchema = z.object({
+  id: z.string().describe("Short kebab-case world seed identifier."),
+  title: z.string().describe("Evocative, memorable story title."),
+  genre: z.string().describe("Specific genre & tone label (2 to 4 words)."),
+  pitch: z.string().describe("Crisp 2-sentence world pitch with immediate tension."),
+  openingHook: z.string().describe("Concrete opening scene situation (2 sentences)."),
+  locationName: z.string().describe("Opening location display name."),
+  locationDescription: z.string().describe("One-sentence sensory description of the opening location."),
+  locationVisualPrompt: z.string().describe("Painter-ready prompt for 16:9 impasto oil-painted backdrop."),
+  moodColor: z.string().describe("Muted impasto hex color like #d9a952 or #5cb6d4."),
+  artStyle: z.string().describe("Expressive impasto oil-painting art style direction tailored to this world."),
+  pacing: WorldPacingSchema,
+  darkness: WorldDarknessSchema,
+  proseStyle: WorldProseStyleSchema,
+  openingStyle: WorldOpeningStyleSchema,
+  directorNotes: z.string().describe("One crisp sentence of tone rules/motifs for this world, or empty string."),
+});
+
+export const LLMWorldPitchReplySchema = z.object({
+  gmReply: z.string().describe("2 to 3 crisp, evocative tabletop GM sentences reacting to the player's spark or pitching the 5 worlds, ending with a short prompt to pick or elaborate."),
+  quickReplies: z.array(z.string()).describe("2 to 3 clickable player reply sparks, each under 14 words."),
+  selectedSeedId: z.string().nullable().describe("Seed id if the GM refined or highlighted a specific seed, otherwise null."),
+  seeds: z.array(LLMWorldSeedSchema).describe("Exactly 5 distinct, vivid world seeds."),
+});
+
+export const LLMCharacterConceptSchema = z.object({
+  id: z.string().describe("Short kebab-case character concept identifier."),
+  name: z.string().describe("Evocative protagonist display name."),
+  archetype: z.string().describe("Short archetype or role label."),
+  flaw: z.string().describe("Core personal flaw, compulsion, or burden (2 to 5 words)."),
+  appearance: z.string().describe("1 to 2 vivid sentences describing face, hair, build, and bearing."),
+  visualPrompt: z.string().describe("Concise painter-ready prompt for full-body impasto oil portrait."),
+  conditionNote: z.string().describe("Short tactile status line describing physical state or mood."),
+  goalOrSecret: z.string().describe("Personal ambition, burden, or secret driving this protagonist."),
+  startingEquipped: z.array(
+    z.object({
+      slot: EquipmentSlotSchema.describe("Equipment slot: head, outerwear, outfit, accessory, leftHand, or rightHand."),
+      itemName: z.string().describe("Concise worn or held item name, or empty string if bare/empty."),
+    })
+  ).describe("All 6 equipment slots: head, outerwear, outfit, accessory, leftHand, and rightHand."),
+  voices: z.array(LLMStoryVoiceSchema).describe("Exactly 4 bespoke Disco-Elysium-style inner voices whose startingLevel values sum to 18 to 22 (max 24)."),
+});
+
+export const LLMCharacterPitchReplySchema = z.object({
+  gmReply: z.string().describe("2 to 3 crisp, evocative tabletop GM sentences presenting or refining the 5 protagonist concepts, ending with a short question."),
+  quickReplies: z.array(z.string()).describe("2 to 3 clickable player reply sparks, each under 14 words."),
+  selectedCharacterId: z.string().nullable().describe("Character id if the GM refined or highlighted a specific character, otherwise null."),
+  characters: z.array(LLMCharacterConceptSchema).describe("Exactly 5 sharply distinct protagonist concepts native to the chosen world."),
+});
+
+export const SessionZeroPitchRequestSchema = z.discriminatedUnion("stage", [
+  z.object({
+    stage: z.literal("world"),
+    prompt: z.string().trim().max(1500),
+    surpriseMe: z.boolean().default(false),
+    messages: z.array(SessionZeroMessageSchema).max(24).default([]),
+    currentSeeds: z.array(WorldSeedOptionSchema).max(5).optional(),
+    selectedSeedId: z.string().max(80).optional(),
+    modelConfig: ModelConfigSchema,
+  }),
+  z.object({
+    stage: z.literal("character"),
+    selectedWorld: WorldSeedOptionSchema,
+    prompt: z.string().trim().max(1500),
+    surpriseMe: z.boolean().default(false),
+    messages: z.array(SessionZeroMessageSchema).max(24).default([]),
+    currentCharacters: z.array(CharacterConceptOptionSchema).max(5).optional(),
+    selectedCharacterId: z.string().max(80).optional(),
+    modelConfig: ModelConfigSchema,
+  }),
+]);
+
 export const SessionZeroChatRequestSchema = z.object({
   messages: z.array(SessionZeroMessageSchema).min(1).max(24),
   title: z.string().trim().max(100),
