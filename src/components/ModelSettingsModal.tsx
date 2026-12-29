@@ -251,9 +251,40 @@ export function ModelSettingsModal({
   const [textModelFilter, setTextModelFilter] = useState("");
   const [imageModelFilter, setImageModelFilter] = useState("");
   const [runwareSearchBusy, setRunwareSearchBusy] = useState(false);
+  const [voiceFilter, setVoiceFilter] = useState("");
+  const [fishVoiceSearchBusy, setFishVoiceSearchBusy] = useState(false);
+  const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
+  const [voicePreviewPlaying, setVoicePreviewPlaying] = useState(false);
+  const [voicePreviewError, setVoicePreviewError] = useState<string | null>(
+    null
+  );
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummaryResponse | null>(
     null
   );
+
+  const stopVoicePreview = useCallback(() => {
+    const audio = previewAudioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.onended = null;
+      audio.onerror = null;
+      audio.removeAttribute("src");
+      previewAudioRef.current = null;
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setVoicePreviewPlaying(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopVoicePreview();
+    };
+  }, [stopVoicePreview]);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [confirmClearUsage, setConfirmClearUsage] = useState(false);
@@ -397,6 +428,14 @@ export function ModelSettingsModal({
                   value.imageModels,
                   prev[p]!.imageModels
                 ),
+                ...(value.voices || prev[p]!.voices
+                  ? {
+                      voices: mergeUnique(
+                        value.voices ?? [],
+                        prev[p]!.voices ?? []
+                      ),
+                    }
+                  : {}),
               };
               next[p] = merged;
               discoveredCatalogCache[p] = merged;
@@ -441,6 +480,9 @@ export function ModelSettingsModal({
     if (!open) {
       wasOpenRef.current = false;
       autoScanRanRef.current = false;
+      stopVoicePreview();
+      setVoiceFilter("");
+      setVoicePreviewError(null);
       return;
     }
 
@@ -487,13 +529,16 @@ export function ModelSettingsModal({
         });
       }
     }
-  }, [open, initialCategory, modelConfig, serverStatus, runDiscovery]);
+  }, [open, initialCategory, modelConfig, serverStatus, runDiscovery, stopVoicePreview]);
 
   const textMeta = getTextProviderMeta(draft.textProvider);
   const imageMeta = getImageProviderMeta(draft.imageProvider);
   const voiceMeta = getVoiceProviderMeta(draft.voiceProvider);
 
   const cycleVoiceProvider = (dir: 1 | -1) => {
+    stopVoicePreview();
+    setVoicePreviewError(null);
+    setVoiceFilter("");
     const idx = VOICE_PROVIDERS.findIndex((p) => p.id === draft.voiceProvider);
     const next =
       VOICE_PROVIDERS[
@@ -699,6 +744,107 @@ export function ModelSettingsModal({
     }
   };
 
+  const handleFishVoiceSearch = async (query: string) => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+    setFishVoiceSearchBusy(true);
+    try {
+      const pending = syncedKeyInputs.fish?.trim();
+      const local = keys.fish?.trim();
+      const keyOverrides: ApiKeyBag = {};
+      if (pending) keyOverrides.fish = pending;
+      else if (
+        local &&
+        !serverStatus?.profileKeys?.fish &&
+        !serverStatus?.configuredProviders.fish
+      ) {
+        keyOverrides.fish = local;
+      }
+      await runDiscovery(["fish"], {
+        keyOverrides,
+        search: trimmed,
+        mergeLiveResults: true,
+      });
+    } finally {
+      setFishVoiceSearchBusy(false);
+    }
+  };
+
+  const handleTestVoice = async () => {
+    if (voicePreviewPlaying) {
+      stopVoicePreview();
+      return;
+    }
+    if (draft.voiceProvider === "off") return;
+
+    const provider = draft.voiceProvider;
+    const apiKeyProvider = provider as ApiKeyProvider;
+    stopVoicePreview();
+    setVoicePreviewError(null);
+    setVoicePreviewBusy(true);
+
+    try {
+      const pending = syncedKeyInputs[apiKeyProvider]?.trim();
+      const local = keys[apiKeyProvider]?.trim();
+      const headerKey =
+        pending ||
+        (!serverStatus?.profileKeys?.[apiKeyProvider] &&
+        !serverStatus?.configuredProviders[apiKeyProvider]
+          ? local
+          : undefined);
+
+      const res = await fetch("/api/voice/preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(headerKey ? { "x-loom-voice-key": headerKey } : {}),
+        },
+        body: JSON.stringify({
+          voiceProvider: provider,
+          voiceModel: draft.voiceModel || voiceMeta.models[0]?.id || "",
+          voiceId: draft.narratorVoiceId?.trim() || "",
+          ...(provider === "custom" && draft.voiceBaseUrl?.trim()
+            ? { voiceBaseUrl: draft.voiceBaseUrl.trim() }
+            : {}),
+        }),
+      });
+
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setVoicePreviewError(
+          body.error || `Voice preview failed (${res.status}).`
+        );
+        return;
+      }
+
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const audio = new Audio(objectUrl);
+      previewUrlRef.current = objectUrl;
+      previewAudioRef.current = audio;
+
+      audio.onended = () => {
+        stopVoicePreview();
+      };
+      audio.onerror = () => {
+        stopVoicePreview();
+        setVoicePreviewError("Could not play the returned audio clip.");
+      };
+
+      await audio.play();
+      setVoicePreviewPlaying(true);
+    } catch (err) {
+      stopVoicePreview();
+      setVoicePreviewError(
+        err instanceof Error ? err.message : "Could not preview voice."
+      );
+    } finally {
+      setVoicePreviewBusy(false);
+    }
+  };
+
   const applyProviderToDraft = (
     provider: ApiKeyProvider,
     mode: "both" | "text" | "image"
@@ -843,6 +989,22 @@ export function ModelSettingsModal({
       voiceMeta.voices
     );
   }, [draft.voiceProvider, discoveredCatalog, voiceMeta.voices]);
+
+  const filteredVoiceOptions = useMemo(() => {
+    const q = voiceFilter.trim().toLowerCase();
+    if (!q) return mergedVoiceOptions;
+    return mergedVoiceOptions.filter(
+      (v) =>
+        v.id.toLowerCase().includes(q) ||
+        v.label.toLowerCase().includes(q) ||
+        (v.note?.toLowerCase().includes(q) ?? false)
+    );
+  }, [mergedVoiceOptions, voiceFilter]);
+
+  const activeVoiceModelPreset = useMemo(() => {
+    const currentId = draft.voiceModel || voiceMeta.models[0]?.id;
+    return voiceMeta.models.find((m) => m.id === currentId);
+  }, [draft.voiceModel, voiceMeta.models]);
 
   const voiceKeyStatus =
     draft.voiceProvider === "off"
@@ -1224,6 +1386,9 @@ export function ModelSettingsModal({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    stopVoicePreview();
+                                    setVoicePreviewError(null);
+                                    setVoiceFilter("");
                                     const vMeta = getVoiceProviderMeta(
                                       provider as VoiceProviderId
                                     );
@@ -1935,10 +2100,17 @@ export function ModelSettingsModal({
                       if (prev.voiceProvider !== "off") {
                         return { ...prev, enableVoiceNarration: true };
                       }
-                      const firstConnected = connectedVoiceProviders.find(
-                        (p) => p.id !== "off"
+                      const preferredOrder: VoiceProviderId[] = [
+                        "fish",
+                        "elevenlabs",
+                        "deepinfra",
+                        "google",
+                        "custom",
+                      ];
+                      const matchedId = preferredOrder.find((id) =>
+                        connectedVoiceProviders.some((p) => p.id === id)
                       );
-                      const target = firstConnected ?? getVoiceProviderMeta("elevenlabs");
+                      const target = getVoiceProviderMeta(matchedId ?? "fish");
                       return {
                         ...prev,
                         enableVoiceNarration: true,
@@ -1970,6 +2142,9 @@ export function ModelSettingsModal({
                           key={provider.id}
                           type="button"
                           onClick={() => {
+                            stopVoicePreview();
+                            setVoicePreviewError(null);
+                            setVoiceFilter("");
                             const discoveredVoice =
                               provider.id !== "off"
                                 ? discoveredCatalog[
@@ -2110,35 +2285,64 @@ export function ModelSettingsModal({
                     </div>
 
                     {voiceMeta.models.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-4">
-                        <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
-                          Presets:
-                        </span>
-                        {voiceMeta.models.map((m) => {
-                          const active =
-                            (draft.voiceModel || voiceMeta.models[0]?.id) === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  voiceModel: m.id,
-                                }))
-                              }
-                              title={m.note}
-                              className={`inline-flex items-center gap-1.5 font-mono text-[0.7rem] transition-colors ${
-                                active
-                                  ? "font-semibold text-[#e9c476]"
-                                  : "text-[#9c9486] hover:text-[#faf4e8]"
-                              }`}
-                            >
-                              {active ? <span aria-hidden="true">◆</span> : null}
-                              <span>{m.label}</span>
-                            </button>
-                          );
-                        })}
+                      <div className="space-y-3 py-4">
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                          <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                            Presets:
+                          </span>
+                          {voiceMeta.models.map((m) => {
+                            const active =
+                              (draft.voiceModel || voiceMeta.models[0]?.id) === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    voiceModel: m.id,
+                                  }))
+                                }
+                                title={m.note}
+                                className={`inline-flex items-center gap-1.5 font-mono text-[0.7rem] transition-colors ${
+                                  active
+                                    ? "font-semibold text-[#e9c476]"
+                                    : "text-[#9c9486] hover:text-[#faf4e8]"
+                                }`}
+                              >
+                                {active ? <span aria-hidden="true">◆</span> : null}
+                                <span>{m.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {activeVoiceModelPreset?.note ? (
+                          <p className="font-serif text-xs italic text-[#b9ae9c]">
+                            {activeVoiceModelPreset.note}
+                          </p>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-4 pt-1">
+                          <button
+                            type="button"
+                            disabled={voicePreviewBusy}
+                            onClick={() => void handleTestVoice()}
+                            className="font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#d9a952] transition-colors hover:text-[#f7dba0] disabled:opacity-40"
+                          >
+                            {voicePreviewBusy
+                              ? "Synthesizing..."
+                              : voicePreviewPlaying
+                                ? "Stop Preview"
+                                : "Test Voice"}
+                          </button>
+                          <span className="font-mono text-[0.64rem] uppercase tracking-[0.12em] text-[#786f63]">
+                            Uses unsaved key &amp; model above
+                          </span>
+                        </div>
+                        {voicePreviewError ? (
+                          <p className="font-serif text-xs text-[#f0bdb8]">
+                            {voicePreviewError}
+                          </p>
+                        ) : null}
                       </div>
                     ) : null}
 
@@ -2170,9 +2374,133 @@ export function ModelSettingsModal({
                         />
                       </div>
 
-                      {mergedVoiceOptions.length > 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <p className="font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#8a8174]">
+                          {filteredVoiceOptions.length +
+                            (draft.voiceProvider === "fish" ? 1 : 0)}{" "}
+                          shown
+                          {discoveredCatalog[draft.voiceProvider as ApiKeyProvider]?.ok
+                            ? " · live library loaded"
+                            : " · showing presets"}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-4">
+                          {draft.voiceProvider === "fish" &&
+                          voiceFilter.trim().length >= 2 ? (
+                            <button
+                              type="button"
+                              disabled={
+                                fishVoiceSearchBusy ||
+                                (!syncedKeyInputs.fish?.trim() &&
+                                  !hasAnyKeyForProvider("fish"))
+                              }
+                              onClick={() => void handleFishVoiceSearch(voiceFilter)}
+                              className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#e9c476] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                            >
+                              {fishVoiceSearchBusy
+                                ? "Searching..."
+                                : "Search Fish Library"}
+                            </button>
+                          ) : null}
+                          {draft.voiceProvider === "fish" ||
+                          draft.voiceProvider === "elevenlabs" ? (
+                            <button
+                              type="button"
+                              disabled={
+                                Boolean(
+                                  discoveringProviders[
+                                    draft.voiceProvider as ApiKeyProvider
+                                  ]
+                                ) ||
+                                (!syncedKeyInputs[
+                                  draft.voiceProvider as ApiKeyProvider
+                                ]?.trim() &&
+                                  !hasAnyKeyForProvider(
+                                    draft.voiceProvider as ApiKeyProvider
+                                  ))
+                              }
+                              onClick={() =>
+                                void handleConnectAndScan(
+                                  draft.voiceProvider as ApiKeyProvider
+                                )
+                              }
+                              className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                            >
+                              {discoveringProviders[
+                                draft.voiceProvider as ApiKeyProvider
+                              ]
+                                ? "Scanning..."
+                                : "Refresh Voices"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <input
+                        id="settings-voice-filter"
+                        type="text"
+                        value={voiceFilter}
+                        onChange={(e) => setVoiceFilter(e.target.value)}
+                        placeholder="Filter voices by name or ID..."
+                        className="loom-ink-input w-full py-1.5 font-mono text-xs"
+                      />
+
+                      {discoveredCatalog[draft.voiceProvider as ApiKeyProvider]
+                        ?.error ? (
+                        <p className="font-serif text-xs text-[#f0bdb8]">
+                          {
+                            discoveredCatalog[
+                              draft.voiceProvider as ApiKeyProvider
+                            ]?.error
+                          }
+                        </p>
+                      ) : null}
+
+                      {filteredVoiceOptions.length > 0 ||
+                      draft.voiceProvider === "fish" ? (
                         <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
-                          {mergedVoiceOptions.map((voice) => {
+                          {draft.voiceProvider === "fish" ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  narratorVoiceId: "",
+                                }))
+                              }
+                              className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    aria-hidden="true"
+                                    className={`text-[0.65rem] ${
+                                      !(draft.narratorVoiceId?.trim())
+                                        ? "text-[#e9c476]"
+                                        : "text-transparent"
+                                    }`}
+                                  >
+                                    ◆
+                                  </span>
+                                  <span
+                                    className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                      !(draft.narratorVoiceId?.trim())
+                                        ? "font-semibold text-[#faf4e8]"
+                                        : "text-[#d6ccba]"
+                                    }`}
+                                  >
+                                    Default Model Voice
+                                  </span>
+                                </div>
+                                <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                  default · Fish Audio default voice (no reference_id)
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] text-[#6f675b]">
+                                PRESET
+                              </span>
+                            </button>
+                          ) : null}
+                          {filteredVoiceOptions.map((voice) => {
                             const active =
                               (draft.narratorVoiceId ??
                                 voiceMeta.voices[0]?.id ??
@@ -2229,6 +2557,10 @@ export function ModelSettingsModal({
                             );
                           })}
                         </div>
+                      ) : voiceFilter.trim() ? (
+                        <p className="py-4 font-serif text-xs italic text-[#8a8174]">
+                          No voices match &ldquo;{voiceFilter}&rdquo;.
+                        </p>
                       ) : null}
                     </div>
 
@@ -2410,12 +2742,17 @@ export function ModelSettingsModal({
                         <ul className="divide-y divide-[#25201b] border-t border-[#25201b]">
                           {usageSummary.byModel.map((row) => {
                             const badge =
-                              row.exactCostUsd > 0 && row.estimatedCostUsd === 0
-                                ? "EXACT"
+                              row.costUsd === 0 &&
+                              row.exactCostUsd === 0 &&
+                              row.estimatedCostUsd === 0
+                                ? "FREE"
                                 : row.exactCostUsd > 0 &&
-                                    row.estimatedCostUsd > 0
-                                  ? "MIXED"
-                                  : "EST";
+                                    row.estimatedCostUsd === 0
+                                  ? "EXACT"
+                                  : row.exactCostUsd > 0 &&
+                                      row.estimatedCostUsd > 0
+                                    ? "MIXED"
+                                    : "EST";
                             return (
                               <li
                                 key={`${row.kind}-${row.provider}-${row.model}`}
@@ -2441,9 +2778,11 @@ export function ModelSettingsModal({
                                 <div className="flex shrink-0 items-center gap-2.5">
                                   <span
                                     className={`font-mono text-[0.58rem] uppercase tracking-[0.14em] ${
-                                      badge === "EXACT"
-                                        ? "text-[#d9a952]"
-                                        : "text-[#786f63]"
+                                      badge === "FREE"
+                                        ? "text-[#7f9468]"
+                                        : badge === "EXACT"
+                                          ? "text-[#d9a952]"
+                                          : "text-[#786f63]"
                                     }`}
                                   >
                                     {badge}

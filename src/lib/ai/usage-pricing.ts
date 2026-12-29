@@ -166,6 +166,9 @@ export function estimateVoiceCostUsd(input: {
     return { costUsd: (chars * rate) / 1_000_000, costSource: "estimated" };
   }
   if (input.provider === "fish") {
+    if (/-free\b/i.test(m)) {
+      return { costUsd: 0, costSource: "free" };
+    }
     const rate = /drama/i.test(m) ? 50 : 15;
     return { costUsd: (chars * rate) / 1_000_000, costSource: "estimated" };
   }

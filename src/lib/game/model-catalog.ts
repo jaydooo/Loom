@@ -119,7 +119,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     supportsImage: false,
     supportsVoice: true,
     description:
-      "Expressive pay-as-you-go character narration (s3-pro, s2.1-pro, drama-3) with custom reference_id voices.",
+      "Expressive character narration with a $0 s3-pro-free dev/test tier, production s3-pro / drama-3 models, and live Voice Library discovery.",
   },
   {
     id: "deepinfra",
@@ -595,29 +595,44 @@ export const VOICE_PROVIDERS: VoiceProviderMeta[] = [
     envVar: "FISH_AUDIO_API_KEY",
     keyUrl: "https://fish.audio/go-api/",
     description:
-      "Expressive pay-as-you-go TTS. Paste any Fish Audio reference_id as Narrator Voice or leave blank for the model default.",
+      "Expressive TTS with a free s3-pro-free tier for development & testing, plus production s3-pro and drama-3. Scan voices to browse Fish Audio's Voice Library or leave blank for the default voice.",
     models: [
+      {
+        id: "s3-pro-free",
+        label: "Fish S3 Pro (Free)",
+        note: "$0 dev & testing tier (fair-use limits, balanced latency)",
+      },
       {
         id: "s3-pro",
         label: "Fish S3 Pro",
-        note: "Balanced acting & speed ($15 / 1M UTF-8 bytes)",
+        note: "Production flagship (~80ms TTFA, $15 / 1M UTF-8 bytes)",
+      },
+      {
+        id: "s2.1-pro-free",
+        label: "Fish S2.1 Pro (Free)",
+        note: "$0 legacy S2.1 free tier (fair-use limits)",
       },
       {
         id: "s2.1-pro",
         label: "Fish S2.1 Pro",
-        note: "Reliable multi-speaker dialogue",
+        note: "Production S2.1 multi-speaker ($15 / 1M UTF-8 bytes)",
       },
       {
         id: "drama-3",
         label: "Fish Drama 3",
-        note: "Most theatrical delivery ($50 / 1M UTF-8 bytes)",
+        note: "Most theatrical directed delivery ($50 / 1M UTF-8 bytes)",
       },
     ],
     voices: [
       {
         id: "",
         label: "Default Model Voice",
-        note: "Paste any Fish Audio reference_id into Narrator Voice above",
+        note: "Fish Audio default voice — or scan/search the Voice Library below",
+      },
+      {
+        id: "933563129e564b19a115bedd57b7406a",
+        label: "Sarah",
+        note: "Fish Audio Stock Library · clear English narrator",
       },
     ],
   },

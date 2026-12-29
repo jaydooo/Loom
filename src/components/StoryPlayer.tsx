@@ -744,8 +744,8 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     // Auto-select the first connected voice-capable provider if one exists.
     const localKeys = loadStoredApiKeys();
     const candidates: Array<Exclude<VoiceProviderId, "off">> = [
-      "elevenlabs",
       "fish",
+      "elevenlabs",
       "deepinfra",
       "google",
     ];

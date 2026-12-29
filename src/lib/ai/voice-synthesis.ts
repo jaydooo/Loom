@@ -246,12 +246,13 @@ export async function synthesizeSpeech(params: {
 
   if (provider === "fish") {
     const key = getFishAudioApiKey(params.apiKey);
+    const effectiveModel = model || "s3-pro-free";
     const res = await fetch("https://api.fish.audio/v1/tts", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
-        model: model || "s3-pro",
+        model: effectiveModel,
       },
       body: JSON.stringify({
         text,
@@ -261,10 +262,21 @@ export async function synthesizeSpeech(params: {
       signal: AbortSignal.timeout(VOICE_TIMEOUT_MS),
     });
     if (!res.ok) {
-      throw new Error(`Fish Audio TTS failed: ${await readUpstreamError(res, key)}`);
+      const upstream = await readUpstreamError(res, key);
+      let detail = upstream;
+      if (res.status === 429 && /-free\b/i.test(effectiveModel)) {
+        detail +=
+          " (Fish Audio free-tier fair-use rate limit — wait a moment or switch model to s3-pro)";
+      } else if (res.status === 401 || res.status === 403) {
+        detail += " (Check your FISH_AUDIO_API_KEY in Settings)";
+      }
+      throw new Error(`Fish Audio TTS failed: ${detail}`);
     }
     const bytes = Buffer.from(await res.arrayBuffer());
-    return { bytes, contentType: "audio/mpeg", ext: "mp3" };
+    if (bytes.length === 0) {
+      throw new Error("Fish Audio TTS returned empty audio.");
+    }
+    return { bytes, ...detectAudioMimeAndExt(bytes, res.headers.get("content-type")) };
   }
 
   if (provider === "google") {

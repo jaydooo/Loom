@@ -1495,8 +1495,8 @@ export function NewStoryModal({
       if (p.voiceProvider !== "off") return { ...p, enableVoiceNarration: true };
       const localKeys = loadStoredApiKeys();
       const candidates: Array<Exclude<VoiceProviderId, "off">> = [
-        "elevenlabs",
         "fish",
+        "elevenlabs",
         "deepinfra",
         "google",
       ];
@@ -1506,7 +1506,7 @@ export function NewStoryModal({
             Boolean(status?.profileKeys?.[provider]) ||
             Boolean(status?.configuredProviders?.[provider]) ||
             Boolean(localKeys[provider]?.trim())
-        ) ?? "elevenlabs";
+        ) ?? "fish";
       const meta = getVoiceProviderMeta(matched);
       return {
         ...p,

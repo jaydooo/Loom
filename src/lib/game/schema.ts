@@ -848,4 +848,12 @@ export const NarrateBeatSchema = z.object({
   modelConfig: ModelConfigSchema.optional(),
 });
 
+export const VoicePreviewRequestSchema = z.object({
+  voiceProvider: z.enum(["elevenlabs", "fish", "google", "deepinfra", "custom"]),
+  voiceModel: z.string().max(160).optional(),
+  voiceId: z.string().max(160).optional(),
+  voiceBaseUrl: z.string().max(400).optional(),
+  text: z.string().trim().min(1).max(400).optional(),
+});
+
 export type LLMStatePatchInput = z.infer<typeof LLMStatePatchSchema>;

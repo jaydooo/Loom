@@ -418,6 +418,55 @@ function extractRunwareResults(payload: unknown): Array<Record<string, unknown>>
   return [];
 }
 
+export function classifyFishAudioVoices(
+  items: Array<Record<string, unknown>>,
+  options?: { isSelf?: boolean }
+): DiscoveredModel[] {
+  const voices: DiscoveredModel[] = [];
+  const seen = new Set<string>();
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const type = readString(item, "type").toLowerCase();
+    if (type && type !== "tts") continue;
+
+    const id = readString(item, "_id", "id");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const label = readString(item, "title", "name") || id;
+    const authorNickname =
+      item.author && typeof item.author === "object"
+        ? readString(item.author as Record<string, unknown>, "nickname")
+        : "";
+    const langs = readStringArray(item.languages).slice(0, 2).join("/");
+    const description = readString(item, "description");
+    const note =
+      [
+        options?.isSelf ? "Your voice" : "",
+        authorNickname ? `by ${authorNickname}` : "",
+        langs,
+        description ? description.slice(0, 72) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ") || undefined;
+
+    voices.push({ id, label, note, source: "live" });
+  }
+
+  return voices.slice(0, MAX_RETURNED_MODELS);
+}
+
+function extractFishItems(payload: unknown): Array<Record<string, unknown>> {
+  if (!payload || typeof payload !== "object") return [];
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === "object"
+  );
+}
+
 function extractModelsArray(payload: unknown): Array<Record<string, unknown>> {
   if (!payload || typeof payload !== "object") return [];
   const rec = payload as { data?: unknown; models?: unknown };
@@ -451,25 +500,6 @@ export async function discoverProviderModels(
     };
   }
 
-  if (provider === "fish") {
-    const voicePresets = (
-      VOICE_PROVIDERS.find((p) => p.id === "fish")?.voices ?? []
-    ).map((v) => ({
-      id: v.id,
-      label: v.label,
-      note: v.note,
-      source: "preset" as const,
-    }));
-    return {
-      provider,
-      ok: true,
-      textModels: [],
-      imageModels: [],
-      voices: voicePresets,
-      fetchedAt,
-    };
-  }
-
   if (provider === "deepinfra") {
     const voicePresets = (
       VOICE_PROVIDERS.find((p) => p.id === "deepinfra")?.voices ?? []
@@ -490,6 +520,103 @@ export async function discoverProviderModels(
   }
 
   try {
+    if (provider === "fish") {
+      const headers = {
+        Authorization: `Bearer ${trimmedKey}`,
+      };
+      const presetVoices: ModelOption[] = (
+        VOICE_PROVIDERS.find((p) => p.id === "fish")?.voices ?? []
+      ).map((v) => ({ id: v.id, label: v.label, note: v.note }));
+
+      if (search) {
+        const searchUrl = `https://api.fish.audio/model?title=${encodeURIComponent(search)}&language=en&sort_by=score&page_size=40`;
+        const { res, payload } = await fetchJsonWithTimeout(searchUrl, {
+          method: "GET",
+          headers,
+        });
+        if (!res.ok) {
+          return {
+            provider,
+            ok: false,
+            textModels: [],
+            imageModels: [],
+            voices: [],
+            error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+            fetchedAt,
+          };
+        }
+        const liveVoices = classifyFishAudioVoices(extractFishItems(payload));
+        return {
+          provider,
+          ok: true,
+          textModels: [],
+          imageModels: [],
+          voices: mergeWithPresets(liveVoices, presetVoices),
+          fetchedAt,
+        };
+      }
+
+      const [selfRes, libRes] = await Promise.all([
+        fetchJsonWithTimeout("https://api.fish.audio/model?self=true&page_size=30", {
+          method: "GET",
+          headers,
+        }).catch(() => null),
+        fetchJsonWithTimeout(
+          "https://api.fish.audio/model?language=en&sort_by=score&page_size=40",
+          {
+            method: "GET",
+            headers,
+          }
+        ),
+      ]);
+
+      if (selfRes && (selfRes.res.status === 401 || selfRes.res.status === 403)) {
+        return {
+          provider,
+          ok: false,
+          textModels: [],
+          imageModels: [],
+          voices: [],
+          error: redactSecret(
+            extractShortError(selfRes.payload, selfRes.res.status),
+            trimmedKey
+          ),
+          fetchedAt,
+        };
+      }
+
+      if (!libRes.res.ok) {
+        return {
+          provider,
+          ok: false,
+          textModels: [],
+          imageModels: [],
+          voices: [],
+          error: redactSecret(
+            extractShortError(libRes.payload, libRes.res.status),
+            trimmedKey
+          ),
+          fetchedAt,
+        };
+      }
+
+      const selfVoices =
+        selfRes && selfRes.res.ok
+          ? classifyFishAudioVoices(extractFishItems(selfRes.payload), {
+              isSelf: true,
+            })
+          : [];
+      const libVoices = classifyFishAudioVoices(extractFishItems(libRes.payload));
+      return {
+        provider,
+        ok: true,
+        textModels: [],
+        imageModels: [],
+        voices: mergeWithPresets([...selfVoices, ...libVoices], presetVoices),
+        fetchedAt,
+      };
+    }
+
     if (provider === "elevenlabs") {
       const { res, payload } = await fetchJsonWithTimeout(
         "https://api.elevenlabs.io/v1/voices",
