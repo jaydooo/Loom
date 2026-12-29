@@ -277,11 +277,57 @@ export const NextBeatSchema = z.object({
 });
 
 export const StartingRelationshipSchema = z.enum([
-  "stranger",
+  "devoted",
   "ally",
-  "rival",
+  "stranger",
   "complicated",
+  "rival",
 ]);
+
+export const WorldPacingSchema = z.enum([
+  "slow-burn",
+  "balanced",
+  "tight-thriller",
+]);
+
+export const WorldDarknessSchema = z.enum([
+  "grounded",
+  "gritty-noir",
+  "bleak",
+  "mature-unfiltered",
+]);
+
+export const WorldProseStyleSchema = z.enum([
+  "literary-disco",
+  "cinematic",
+  "spare-pulp",
+  "poetic",
+]);
+
+export const WorldOpeningStyleSchema = z.enum([
+  "in-media-res",
+  "quiet-arrival",
+  "interrogation",
+  "waking-lost",
+]);
+
+export const WorldToneDialsSchema = z.object({
+  pacing: WorldPacingSchema,
+  darkness: WorldDarknessSchema,
+  proseStyle: WorldProseStyleSchema,
+  openingStyle: WorldOpeningStyleSchema,
+});
+
+export const CastModeSchema = z.enum(["gm-auto", "custom"]);
+
+export const EquippedLoadoutInputSchema = z.object({
+  head: z.string().trim().max(80).nullable().optional(),
+  outerwear: z.string().trim().max(80).nullable().optional(),
+  outfit: z.string().trim().max(80).nullable().optional(),
+  accessory: z.string().trim().max(80).nullable().optional(),
+  leftHand: z.string().trim().max(80).nullable().optional(),
+  rightHand: z.string().trim().max(80).nullable().optional(),
+});
 
 export const StoryCastSeedSchema = z.object({
   id: z.string().max(60).optional(),
@@ -296,15 +342,20 @@ export const StoryCastSeedSchema = z.object({
 export const StoryProtagonistSeedSchema = z.object({
   name: z.string().trim().max(80).optional(),
   archetype: z.string().trim().max(100).optional(),
+  flaw: z.string().trim().max(120).optional(),
   appearance: z.string().trim().max(450).optional(),
   visualPrompt: z.string().trim().max(500).optional(),
+  conditionNote: z.string().trim().max(240).optional(),
   goalOrSecret: z.string().trim().max(350).optional(),
   startingGear: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
+  startingEquipped: EquippedLoadoutInputSchema.optional(),
 });
 
 export const StoryBlueprintSchema = z.object({
   openingHook: z.string().trim().min(1).max(800),
   directorNotes: z.string().trim().max(1000).optional(),
+  toneDials: WorldToneDialsSchema.optional(),
+  castMode: CastModeSchema.optional(),
   location: z.object({
     id: z.string().trim().min(1).max(60),
     name: z.string().trim().min(1).max(100),
@@ -315,11 +366,13 @@ export const StoryBlueprintSchema = z.object({
   protagonist: z.object({
     name: z.string().trim().min(1).max(80),
     archetype: z.string().trim().min(1).max(100),
+    flaw: z.string().trim().max(120).optional(),
     appearance: z.string().trim().min(1).max(450),
     visualPrompt: z.string().trim().min(1).max(500),
     conditionNote: z.string().trim().max(240),
     goalOrSecret: z.string().trim().max(350).optional(),
     startingGear: z.array(z.string().trim().min(1).max(80)).max(8),
+    startingEquipped: EquippedLoadoutInputSchema.optional(),
   }),
   cast: z
     .array(
@@ -343,6 +396,8 @@ export const StoryBlueprintSchema = z.object({
       })
     )
     .max(4),
+  previewProtagonistUrl: z.string().max(2000000).optional(),
+  previewLocationUrl: z.string().max(2000000).optional(),
 });
 
 // Strict-JSON-safe blueprint schema for LLMs (no .optional(), .default(), .regex(), .min(), .max()).
@@ -378,6 +433,97 @@ export const LLMBlueprintSchema = z.object({
   ).describe("2 to 3 optional Session Zero GM questions with concrete playable suggestions."),
 });
 
+// Strict-JSON-safe Session Zero multi-turn GM reply schema
+// (no .optional(), .default(), .regex(), .min(), or .max()).
+export const LLMSessionZeroReplySchema = z.object({
+  gmReply: z.string().describe("2 to 4 crisp, collaborative tabletop GM sentences responding directly to the player and ending with 1 evocative follow-up question."),
+  quickReplies: z.array(z.string()).describe("2 to 3 clickable player reply sparks, each under 14 words."),
+  patchSummary: z.string().describe("Concise receipt summarizing what changed in the folio (e.g. 'Tightened Opening Hook, updated Outerwear & Flaw')."),
+  titleSuggestion: z.string().nullable().describe("Suggested evocative title if blank or asked to rename, otherwise null."),
+  genreSuggestion: z.string().nullable().describe("Suggested genre and tone if blank or asked to shift, otherwise null."),
+  premiseSuggestion: z.string().nullable().describe("Suggested 2-3 sentence premise if blank or asked to rewrite, otherwise null."),
+  openingHook: z.string().describe("Updated concrete opening hook (2-3 crisp sentences). Preserve existing hook if player did not ask to change it."),
+  location: LLMLocationStubSchema,
+  protagonist: z.object({
+    name: z.string().describe("Protagonist display name."),
+    archetype: z.string().describe("Short archetype or role label."),
+    flaw: z.string().describe("Core personal flaw, compulsion, or burden (short phrase)."),
+    appearance: z.string().describe("1-2 vivid sentences describing face, hair, build, and bearing."),
+    visualPrompt: z.string().describe("Concise painter-ready prompt for full-body oil portrait."),
+    conditionNote: z.string().describe("Short tactile status line describing physical state or mood."),
+    goalOrSecret: z.string().describe("Personal ambition, burden, or secret driving the protagonist."),
+    startingEquipped: z.array(
+      z.object({
+        slot: EquipmentSlotSchema.describe("Equipment slot: head, outerwear, outfit, accessory, leftHand, or rightHand."),
+        itemName: z.string().describe("Concise worn or held item name, or empty string if bare/empty."),
+      })
+    ).describe("Equipped loadout across head, outerwear, outfit, accessory, leftHand, and rightHand."),
+  }),
+  cast: z.array(
+    z.object({
+      id: z.string().describe("Short kebab-case character ID."),
+      name: z.string().describe("Display name."),
+      role: z.string().describe("Brief role or title."),
+      bio: z.string().describe("One-sentence bio and agenda."),
+      visualPrompt: z.string().describe("Visual description for consistent oil portrait generation."),
+      accentColor: z.string().describe("Hex accent color like #5cb6d4."),
+      relationship: StartingRelationshipSchema,
+    })
+  ).describe("Pinned starting NPCs. Return empty array when castMode is gm-auto unless player explicitly asks to invent or pin specific NPCs."),
+  voices: z.array(LLMStoryVoiceSchema).describe("3 to 6 bespoke Disco-Elysium-style inner voices with startingLevel between 1 and 8."),
+});
+
+export const SessionZeroMessageSchema = z.object({
+  role: z.enum(["user", "gm"]),
+  text: z.string().trim().min(1).max(2000),
+  patchSummary: z.string().trim().max(300).optional(),
+});
+
+export const SessionZeroChatRequestSchema = z.object({
+  messages: z.array(SessionZeroMessageSchema).min(1).max(24),
+  title: z.string().trim().max(100),
+  genre: z.string().trim().max(80),
+  premise: z.string().trim().max(1200),
+  artStyle: z.string().trim().max(360),
+  openingHook: z.string().trim().max(800).optional(),
+  directorNotes: z.string().trim().max(1000).optional(),
+  toneDials: WorldToneDialsSchema.optional(),
+  castMode: CastModeSchema.optional(),
+  protagonistSeed: StoryProtagonistSeedSchema.optional(),
+  castSeeds: z.array(StoryCastSeedSchema).max(6).optional(),
+  customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
+  existingBlueprint: StoryBlueprintSchema.optional(),
+  modelConfig: ModelConfigSchema,
+});
+
+export const PreviewArtRequestSchema = z.object({
+  kind: z.enum(["protagonist", "location"]),
+  title: z.string().trim().max(100),
+  genre: z.string().trim().max(80),
+  artStyle: z.string().trim().min(1).max(360),
+  protagonist: z
+    .object({
+      name: z.string().trim().max(80),
+      archetype: z.string().trim().max(100),
+      appearance: z.string().trim().max(450),
+      visualPrompt: z.string().trim().max(500).optional(),
+      conditionNote: z.string().trim().max(240).optional(),
+      equipped: EquippedLoadoutInputSchema.optional(),
+    })
+    .optional(),
+  location: z
+    .object({
+      id: z.string().trim().max(60),
+      name: z.string().trim().max(100),
+      description: z.string().trim().max(400),
+      visualPrompt: z.string().trim().max(500).optional(),
+      moodColor: z.string().max(16).optional(),
+      mood: SceneMoodSchema.optional(),
+    })
+    .optional(),
+  modelConfig: ModelConfigSchema,
+});
+
 export const BlueprintRequestSchema = z.object({
   title: z.string().trim().min(1).max(100),
   genre: z.string().trim().min(1).max(80),
@@ -385,8 +531,10 @@ export const BlueprintRequestSchema = z.object({
   artStyle: z.string().trim().min(1).max(360),
   openingHook: z.string().trim().max(800).optional(),
   directorNotes: z.string().trim().max(1000).optional(),
+  toneDials: WorldToneDialsSchema.optional(),
+  castMode: CastModeSchema.optional(),
   protagonistSeed: StoryProtagonistSeedSchema.optional(),
-  castSeeds: z.array(StoryCastSeedSchema).max(4).optional(),
+  castSeeds: z.array(StoryCastSeedSchema).max(6).optional(),
   customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
   existingBlueprint: StoryBlueprintSchema.optional(),
   refinementNote: z.string().trim().max(600).optional(),
@@ -405,8 +553,10 @@ export const CreateStorySchema = z.object({
   customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
   openingHook: z.string().trim().max(800).optional(),
   directorNotes: z.string().trim().max(1000).optional(),
+  toneDials: WorldToneDialsSchema.optional(),
+  castMode: CastModeSchema.optional(),
   protagonistSeed: StoryProtagonistSeedSchema.optional(),
-  castSeeds: z.array(StoryCastSeedSchema).max(4).optional(),
+  castSeeds: z.array(StoryCastSeedSchema).max(6).optional(),
   blueprint: StoryBlueprintSchema.optional(),
 });
 

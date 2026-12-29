@@ -5,23 +5,29 @@ import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import {
   buildDefaultProtagonist,
   computeLoadoutSignature,
+  inferItemMeta,
 } from "../game/protagonist";
 import {
   LLMBlueprintSchema,
+  LLMSessionZeroReplySchema,
   NextBeatSchema,
   OpeningBeatSchema,
   type LLMStatePatchInput,
 } from "../game/schema";
 import {
+  DEFAULT_WORLD_TONE_DIALS,
   NARRATIVE_SYSTEM_PROMPT,
   applyStatePatch,
   buildBlueprintPrompt,
   buildContinuationPrompt,
   buildOpeningPrompt,
+  buildSessionZeroPrompt,
   createInitialGameState,
+  formatToneDialsDirective,
   relationshipToStartingScore,
   type BlueprintPromptInput,
   type OpeningPromptInput,
+  type SessionZeroChatInput,
 } from "../game/state-engine";
 import {
   CLASSIC_DEFAULT_VOICES,
@@ -54,6 +60,7 @@ import {
   buildMockBlueprint,
   buildMockContinuation,
   buildMockOpening,
+  buildMockSessionZeroTurn,
 } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
 
@@ -532,6 +539,176 @@ export async function generateStoryBlueprint(
   return { blueprint: normalizedDraft, usage };
 }
 
+export interface GeneratedSessionZeroResult {
+  gmReply: string;
+  quickReplies: string[];
+  patchSummary: string;
+  titleSuggestion: string | null;
+  genreSuggestion: string | null;
+  premiseSuggestion: string | null;
+  blueprint: StoryBlueprint;
+  usage?: TextUsageMetrics;
+}
+
+export async function generateSessionZeroTurn(
+  input: SessionZeroChatInput,
+  modelConfig: ModelConfig,
+  apiKeyOverride?: string,
+  abortSignal?: AbortSignal
+): Promise<GeneratedSessionZeroResult> {
+  if (modelConfig.textProvider === "mock") {
+    return buildMockSessionZeroTurn(input);
+  }
+
+  const model = resolveTextModel(
+    modelConfig.textProvider,
+    modelConfig.textModel,
+    apiKeyOverride,
+    modelConfig.customBaseUrl
+  );
+
+  const { data, usage } = await generateStructuredWithFallback({
+    model,
+    system:
+      "You are the collaborative tabletop Game Master running Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Reply sharply and naturally while updating the structured story folio JSON.",
+    prompt: buildSessionZeroPrompt(input),
+    schema: LLMSessionZeroReplySchema,
+    abortSignal,
+  });
+
+  const prev = input.existingBlueprint;
+  const castMode = input.castMode ?? prev?.castMode ?? "gm-auto";
+  const toneDials = input.toneDials ?? prev?.toneDials ?? DEFAULT_WORLD_TONE_DIALS;
+
+  const equipped: Partial<EquippedLoadout> = {};
+  for (const entry of data.protagonist.startingEquipped ?? []) {
+    equipped[entry.slot] = entry.itemName.trim();
+  }
+  const startingGear = Object.values(equipped)
+    .map((v) => v?.trim() || "")
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const normalizedVoices = normalizeStoryVoices(
+    data.voices.length > 0
+      ? data.voices
+      : prev?.voices ?? CLASSIC_DEFAULT_VOICES,
+    input.title || data.titleSuggestion || "Loom Story"
+  );
+
+  const normalizedCast: StoryBlueprint["cast"] =
+    castMode === "gm-auto" && data.cast.length === 0
+      ? []
+      : data.cast.slice(0, 6).map((c, idx) => ({
+          id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
+          name: c.name.trim() || `Contact ${idx + 1}`,
+          role: c.role.trim() || "Witness",
+          bio: c.bio.trim() || "Keeps their real motives close.",
+          visualPrompt:
+            c.visualPrompt.trim() ||
+            `${c.name}, ${c.role}. Impasto oil-painted bust portrait`,
+          accentColor: normalizeHexColor(
+            c.accentColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
+          ),
+          relationship: c.relationship,
+        }));
+
+  const blueprint: StoryBlueprint = {
+    openingHook:
+      data.openingHook.trim() ||
+      prev?.openingHook ||
+      input.openingHook?.trim() ||
+      input.premise.trim() ||
+      "A tense opening moment breaks the silence.",
+    ...(input.directorNotes?.trim() || prev?.directorNotes
+      ? { directorNotes: input.directorNotes?.trim() || prev?.directorNotes }
+      : {}),
+    toneDials,
+    castMode,
+    location: {
+      id: slugifyVoiceId(data.location.id || data.location.name || "start-loc"),
+      name: data.location.name.trim() || prev?.location.name || "Starting Location",
+      description:
+        data.location.description.trim() ||
+        prev?.location.description ||
+        "An atmospheric opening room.",
+      visualPrompt:
+        data.location.visualPrompt.trim() ||
+        prev?.location.visualPrompt ||
+        `${data.location.name}. Impasto oil painting`,
+      moodColor: normalizeHexColor(data.location.moodColor),
+    },
+    protagonist: {
+      name: data.protagonist.name.trim() || prev?.protagonist.name || "The Drifter",
+      archetype:
+        data.protagonist.archetype.trim() ||
+        prev?.protagonist.archetype ||
+        "Investigator",
+      ...(data.protagonist.flaw.trim() || prev?.protagonist.flaw
+        ? { flaw: data.protagonist.flaw.trim() || prev?.protagonist.flaw }
+        : {}),
+      appearance:
+        data.protagonist.appearance.trim() ||
+        prev?.protagonist.appearance ||
+        "Weathered bearing and watchful eyes.",
+      visualPrompt:
+        data.protagonist.visualPrompt.trim() ||
+        prev?.protagonist.visualPrompt ||
+        data.protagonist.appearance.trim() ||
+        "Full-body impasto oil-painted portrait",
+      conditionNote:
+        data.protagonist.conditionNote.trim() ||
+        prev?.protagonist.conditionNote ||
+        "Steady and watchful.",
+      ...(data.protagonist.goalOrSecret.trim() || prev?.protagonist.goalOrSecret
+        ? {
+            goalOrSecret:
+              data.protagonist.goalOrSecret.trim() ||
+              prev?.protagonist.goalOrSecret,
+          }
+        : {}),
+      startingGear:
+        startingGear.length > 0
+          ? startingGear
+          : prev?.protagonist.startingGear ?? [],
+      startingEquipped:
+        Object.keys(equipped).length > 0
+          ? equipped
+          : prev?.protagonist.startingEquipped,
+    },
+    cast: normalizedCast,
+    voices:
+      normalizedVoices.length >= 1 ? normalizedVoices : CLASSIC_DEFAULT_VOICES,
+    gmQuestions: data.quickReplies
+      .filter((q) => q.trim())
+      .slice(0, 3)
+      .map((suggestion) => ({
+        question: "Continue shaping",
+        suggestion: suggestion.trim(),
+      })),
+    ...(prev?.previewProtagonistUrl
+      ? { previewProtagonistUrl: prev.previewProtagonistUrl }
+      : {}),
+    ...(prev?.previewLocationUrl
+      ? { previewLocationUrl: prev.previewLocationUrl }
+      : {}),
+  };
+
+  return {
+    gmReply: data.gmReply.trim(),
+    quickReplies: data.quickReplies
+      .map((r) => r.trim())
+      .filter(Boolean)
+      .slice(0, 3),
+    patchSummary: data.patchSummary.trim() || "Updated story folio",
+    titleSuggestion: data.titleSuggestion?.trim() || null,
+    genreSuggestion: data.genreSuggestion?.trim() || null,
+    premiseSuggestion: data.premiseSuggestion?.trim() || null,
+    blueprint,
+    usage,
+  };
+}
+
 export async function generateOpening(
   input: OpeningPromptInput,
   modelConfig: ModelConfig,
@@ -694,6 +871,23 @@ export async function generateOpening(
         : {}),
     });
   }
+  const explicitEquipped =
+    bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
+  if (explicitEquipped) {
+    for (const [slotKey, rawName] of Object.entries(explicitEquipped) as Array<
+      [keyof EquippedLoadout, string | null | undefined]
+    >) {
+      if (rawName === undefined) continue;
+      const cleanName = rawName?.trim() || null;
+      startEquipChanges[slotKey] = cleanName;
+      if (cleanName) {
+        startInventory.add(cleanName);
+        if (!startItemDetails.some((d) => d.name === cleanName)) {
+          startItemDetails.push(inferItemMeta(cleanName));
+        }
+      }
+    }
+  }
   const mergedRelationshipDeltas = [
     ...(statePatch.relationshipDeltas ?? []),
   ];
@@ -720,6 +914,7 @@ export async function generateOpening(
     relationshipDeltas: mergedRelationshipDeltas,
     conditionNote:
       bp?.protagonist.conditionNote?.trim() ||
+      input.protagonistSeed?.conditionNote?.trim() ||
       data.protagonist?.conditionNote?.trim() ||
       statePatch.conditionNote,
   };
@@ -732,18 +927,30 @@ export async function generateOpening(
     undefined,
     voices
   );
+  const effectiveToneDials = bp?.toneDials ?? input.toneDials;
   const effectiveDirectorNotes =
     bp?.directorNotes?.trim() || input.directorNotes?.trim();
+  const pinnedNotes: string[] = [];
+  if (effectiveToneDials) {
+    pinnedNotes.push(`TONE: ${formatToneDialsDirective(effectiveToneDials)}`);
+  }
   if (effectiveDirectorNotes) {
-    stateSnapshot.arcNotes = [
-      `DIRECTOR: ${effectiveDirectorNotes}`,
-      ...stateSnapshot.arcNotes,
-    ].slice(-10);
+    pinnedNotes.push(`DIRECTOR: ${effectiveDirectorNotes}`);
+  }
+  if (pinnedNotes.length > 0) {
+    stateSnapshot.arcNotes = [...pinnedNotes, ...stateSnapshot.arcNotes].slice(-10);
   }
   if (bp?.protagonist.goalOrSecret?.trim()) {
     stateSnapshot.flags = {
       ...stateSnapshot.flags,
       protagonist_secret: bp.protagonist.goalOrSecret.trim(),
+    };
+  }
+  const effectiveFlaw = bp?.protagonist.flaw?.trim() || input.protagonistSeed?.flaw?.trim();
+  if (effectiveFlaw) {
+    stateSnapshot.flags = {
+      ...stateSnapshot.flags,
+      protagonist_flaw: effectiveFlaw,
     };
   }
   protagonist.bodyPortraitSignature = computeLoadoutSignature(

@@ -6,12 +6,14 @@ import {
 } from "./protagonist";
 import { CLASSIC_DEFAULT_VOICES, resolveStoryVoices } from "./voices";
 import type {
+  CastMode,
   CheckRollResult,
   Choice,
   CustomVoiceInput,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
+  SessionZeroMessage,
   StartingRelationship,
   StatePatch,
   Story,
@@ -20,6 +22,7 @@ import type {
   StoryNode,
   StoryProtagonistSeed,
   StoryVoice,
+  WorldToneDials,
 } from "./types";
 
 function clamp(value: number, min: number, max: number): number {
@@ -206,6 +209,60 @@ Format and pacing rules:
 - Only introduce a new character or location when the narrative truly warrants it; otherwise reuse existing characterId and locationId values so visual transitions remain instant and consistent.
 - Never repeat the exact wording of the previous scene. Advance the stakes every turn.`;
 
+export const DEFAULT_WORLD_TONE_DIALS: WorldToneDials = {
+  pacing: "balanced",
+  darkness: "gritty-noir",
+  proseStyle: "literary-disco",
+  openingStyle: "in-media-res",
+};
+
+const PACING_GUIDE: Record<WorldToneDials["pacing"], string> = {
+  "slow-burn": "Slow-burn atmospheric tension; linger on sensory texture, glances, and quiet dread.",
+  balanced: "Balanced pacing combining crisp physical atmosphere with purposeful forward stakes.",
+  "tight-thriller": "Tight thriller velocity; every beat cuts straight into pressure, leverage, or danger.",
+};
+
+const DARKNESS_GUIDE: Record<WorldToneDials["darkness"], string> = {
+  grounded: "Grounded realism with real emotional stakes and measured violence.",
+  "gritty-noir": "Gritty noir morality, compromised motives, wet shadows, and sharp gallows wit.",
+  bleak: "Bleak, heavy literary darkness where mercy is costly and safety is temporary.",
+  "mature-unfiltered": "Unflinching mature dark fiction honoring adult themes and brutal honesty without moralizing.",
+};
+
+const PROSE_GUIDE: Record<WorldToneDials["proseStyle"], string> = {
+  "literary-disco": "Literary Disco-Elysium cadence: wry, hyper-specific, psychological, aching beneath dry humor.",
+  cinematic: "Cinematic camera-eye prose: vivid spatial framing, lighting, sound, and clean momentum.",
+  "spare-pulp": "Spare hard-boiled pulp: short punching sentences, concrete nouns, zero excess ornament.",
+  poetic: "Lyrical poetic prose: strange haunting metaphors grounded in tactile physical objects.",
+};
+
+const OPENING_GUIDE: Record<WorldToneDials["openingStyle"], string> = {
+  "in-media-res": "Open mid-crisis with something already cracking, ringing, bleeding, or going wrong.",
+  "quiet-arrival": "Open on an uneasy arrival where a subtle wrong detail fractures the calm.",
+  interrogation: "Open inside a tense face-to-face questioning or confrontation with high subtext.",
+  "waking-lost": "Open disoriented in an unfamiliar moment with sensory fragments piecing reality together.",
+};
+
+export function formatToneDialsDirective(dials?: WorldToneDials): string {
+  if (!dials) return "";
+  return [
+    `Pacing: ${PACING_GUIDE[dials.pacing]}`,
+    `Intensity: ${DARKNESS_GUIDE[dials.darkness]}`,
+    `Prose: ${PROSE_GUIDE[dials.proseStyle]}`,
+    `Opening Energy: ${OPENING_GUIDE[dials.openingStyle]}`,
+  ].join(" ");
+}
+
+function formatEquippedSummary(equipped?: Partial<EquippedLoadout>): string {
+  if (!equipped) return "";
+  const entries = (
+    ["head", "outerwear", "outfit", "accessory", "leftHand", "rightHand"] as const
+  )
+    .filter((slot) => typeof equipped[slot] === "string" && equipped[slot]!.trim().length > 0)
+    .map((slot) => `${slot}="${equipped[slot]!.trim()}"`);
+  return entries.join(", ");
+}
+
 export interface OpeningPromptInput {
   title: string;
   genre: string;
@@ -214,6 +271,8 @@ export interface OpeningPromptInput {
   customVoices?: CustomVoiceInput[];
   openingHook?: string;
   directorNotes?: string;
+  toneDials?: WorldToneDials;
+  castMode?: CastMode;
   protagonistSeed?: StoryProtagonistSeed;
   castSeeds?: StoryCastSeed[];
   blueprint?: StoryBlueprint;
@@ -226,6 +285,8 @@ export interface BlueprintPromptInput {
   artStyle: string;
   openingHook?: string;
   directorNotes?: string;
+  toneDials?: WorldToneDials;
+  castMode?: CastMode;
   protagonistSeed?: StoryProtagonistSeed;
   castSeeds?: StoryCastSeed[];
   customVoices?: CustomVoiceInput[];
@@ -234,10 +295,28 @@ export interface BlueprintPromptInput {
   rerollSection?: "all" | "protagonist" | "cast" | "voices" | "hook";
 }
 
+export interface SessionZeroChatInput {
+  messages: SessionZeroMessage[];
+  title: string;
+  genre: string;
+  premise: string;
+  artStyle: string;
+  openingHook?: string;
+  directorNotes?: string;
+  toneDials?: WorldToneDials;
+  castMode?: CastMode;
+  protagonistSeed?: StoryProtagonistSeed;
+  castSeeds?: StoryCastSeed[];
+  customVoices?: CustomVoiceInput[];
+  existingBlueprint?: StoryBlueprint;
+}
+
 export function relationshipToStartingScore(
   rel?: StartingRelationship
 ): number {
   switch (rel) {
+    case "devoted":
+      return 3;
     case "ally":
       return 2;
     case "rival":
@@ -247,6 +326,71 @@ export function relationshipToStartingScore(
     default:
       return 0;
   }
+}
+
+export function buildSessionZeroPrompt(input: SessionZeroChatInput): string {
+  const bp = input.existingBlueprint;
+  const dials = input.toneDials ?? bp?.toneDials ?? DEFAULT_WORLD_TONE_DIALS;
+  const castMode: CastMode = input.castMode ?? bp?.castMode ?? "gm-auto";
+  const eqSummary = formatEquippedSummary(
+    bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped
+  );
+  const voiceList =
+    bp?.voices && bp.voices.length > 0
+      ? bp.voices
+      : (input.customVoices ?? []).map((v) => ({
+          name: v.name,
+          persona: v.persona ?? "",
+          color: v.color ?? "",
+          startingLevel: v.startingLevel ?? 5,
+        }));
+  const castList =
+    bp?.cast && bp.cast.length > 0
+      ? bp.cast
+      : input.castSeeds ?? [];
+
+  const lines: string[] = [
+    `You are the collaborative tabletop Game Master running a live, multi-turn "Session Zero" for Loom (a literary CYOA / semi-visual novel inspired by Disco Elysium and Citizen Sleeper).`,
+    `As you converse with the player, you BOTH reply naturally as a sharp creative GM AND live-update the structured story folio returned alongside your reply.`,
+    ``,
+    `CURRENT FOLIO SNAPSHOT:`,
+    `- Title: ${input.title.trim() || "(untitled — suggest one if helpful)"}`,
+    `- Genre & Tone: ${input.genre.trim() || "(open — suggest one if helpful)"}`,
+    `- Art Style: ${input.artStyle}`,
+    `- Premise: ${input.premise.trim() || "(blank canvas — pitch something vivid if helpful)"}`,
+    `- Tone Dials: ${formatToneDialsDirective(dials)}`,
+    `- Opening Hook: ${input.openingHook?.trim() || bp?.openingHook || "(not locked yet)"}`,
+    input.directorNotes?.trim() || bp?.directorNotes
+      ? `- Director Notes & Boundaries: ${(input.directorNotes?.trim() || bp?.directorNotes || "").trim()}`
+      : "",
+    `- Location: ${bp?.location ? `${bp.location.name} (${bp.location.description})` : "(draft one)"}`,
+    `- Protagonist: name="${bp?.protagonist.name || input.protagonistSeed?.name || ""}", archetype="${bp?.protagonist.archetype || input.protagonistSeed?.archetype || ""}", flaw="${bp?.protagonist.flaw || input.protagonistSeed?.flaw || ""}", appearance="${bp?.protagonist.appearance || input.protagonistSeed?.appearance || ""}", secret="${bp?.protagonist.goalOrSecret || input.protagonistSeed?.goalOrSecret || ""}", condition="${bp?.protagonist.conditionNote || input.protagonistSeed?.conditionNote || ""}"`,
+    `- Starting Equipment Slots: ${eqSummary || "(suggest evocative items for head/outerwear/outfit/accessory/leftHand/rightHand)"}`,
+    `- Cast Mode: ${castMode === "gm-auto" ? "gm-auto (GM introduces cast organically as story unfolds)" : "custom (player curates starting NPCs)"}`,
+    castList.length > 0
+      ? `- Current Cast:\n${castList.map((c) => `  * ${c.name} (${c.role || "contact"}) [${c.relationship ?? "stranger"}]${c.bio ? ` — ${c.bio}` : ""}`).join("\n")}`
+      : `- Current Cast: (none pinned yet)`,
+    voiceList.length > 0
+      ? `- Inner Voices (keep levels 1-8):\n${voiceList.map((v) => `  * ${v.name} [lvl ${v.startingLevel ?? 5}]${v.color ? ` (${v.color})` : ""}${v.persona ? ` — ${v.persona}` : ""}`).join("\n")}`
+      : `- Inner Voices: (propose 3-5 bespoke Disco-Elysium-style inner voices)`,
+    ``,
+    `CONVERSATION SO FAR:`,
+    ...input.messages.map((m) =>
+      m.role === "user" ? `PLAYER: ${m.text}` : `GM: ${m.text}`
+    ),
+    ``,
+    `RULES:`,
+    `- gmReply: 2 to 4 vivid, collaborative tabletop GM sentences addressing the player's last message directly, ending with 1 sharp follow-up question.`,
+    `- quickReplies: 2 to 3 clickable player reply sparks (each under 14 words) that naturally advance Session Zero.`,
+    `- Preserve every field the player already customized unless their message asks to revise it.`,
+    `- If Title, Genre, or Premise is blank (or the player asks you to pitch/rename/rewrite), populate titleSuggestion / genreSuggestion / premiseSuggestion; otherwise set them to null.`,
+    `- For castMode="gm-auto", leave cast as [] unless the player explicitly asked to invent or pin specific NPCs in chat.`,
+    `- Populate protagonist.startingEquipped with entries for head, outerwear, outfit, accessory, leftHand, and rightHand (use "" for bare/empty slots).`,
+    `- Keep voices bespoke (3 to 6 voices, startingLevel 1 to 8, muted impasto hex colors).`,
+    `- patchSummary: one crisp receipt line naming what actually changed in the folio (e.g. "Updated Opening Hook, added Flaw & Outerwear, tuned 4 Inner Voices").`,
+  ].filter(Boolean);
+
+  return lines.join("\n");
 }
 
 export function buildBlueprintPrompt(input: BlueprintPromptInput): string {
@@ -359,6 +503,23 @@ export function buildOpeningPrompt(
   const extraContext: string[] = [];
   const effectiveHook = bp?.openingHook || input.openingHook;
   const effectiveNotes = bp?.directorNotes || input.directorNotes;
+  const effectiveToneDials = bp?.toneDials || input.toneDials;
+  const effectiveCastMode: CastMode =
+    bp?.castMode ??
+    input.castMode ??
+    ((bp?.cast?.length ?? 0) > 0 || (input.castSeeds?.length ?? 0) > 0
+      ? "custom"
+      : "gm-auto");
+  const effectiveEquipped =
+    bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
+  const effectiveFlaw = bp?.protagonist.flaw ?? input.protagonistSeed?.flaw;
+  const eqSummary = formatEquippedSummary(effectiveEquipped);
+
+  if (effectiveToneDials) {
+    extraContext.push(
+      `WORLD & TONE DIALS (OBEY STRICTLY): ${formatToneDialsDirective(effectiveToneDials)}`
+    );
+  }
   if (effectiveHook?.trim()) {
     extraContext.push(`Opening Situation (HONOR THIS): ${effectiveHook.trim()}`);
   }
@@ -372,20 +533,30 @@ export function buildOpeningPrompt(
     extraContext.push(
       `LOCKED STORY BLUEPRINT (FOLLOW FAITHFULLY):`,
       `- Location: ${bp.location.id} | ${bp.location.name} — ${bp.location.description}`,
-      `- Protagonist: ${bp.protagonist.name} (${bp.protagonist.archetype}). ${bp.protagonist.appearance}${bp.protagonist.goalOrSecret ? ` Secret/Goal: ${bp.protagonist.goalOrSecret}.` : ""}${bp.protagonist.startingGear.length ? ` Gear: ${bp.protagonist.startingGear.join(", ")}.` : ""}`,
-      `- Cast (use exact IDs):`,
-      ...bp.cast.map(
-        (c) => `  * ${c.id}: ${c.name} (${c.role}) [${c.relationship}] — ${c.bio}`
-      )
+      `- Protagonist: ${bp.protagonist.name} (${bp.protagonist.archetype}). ${bp.protagonist.appearance}${effectiveFlaw ? ` Core Flaw: ${effectiveFlaw}.` : ""}${bp.protagonist.goalOrSecret ? ` Secret/Goal: ${bp.protagonist.goalOrSecret}.` : ""}${eqSummary ? ` Starting Equipment: ${eqSummary}.` : ""}${bp.protagonist.startingGear.length ? ` Gear: ${bp.protagonist.startingGear.join(", ")}.` : ""}`
     );
+    if (bp.cast.length > 0) {
+      extraContext.push(
+        `- Cast (use exact IDs):`,
+        ...bp.cast.map(
+          (c) => `  * ${c.id}: ${c.name} (${c.role}) [${c.relationship}] — ${c.bio}`
+        )
+      );
+    } else if (effectiveCastMode === "gm-auto") {
+      extraContext.push(
+        `- Cast Mode: GM Auto — introduce 2 to 3 organic, memorable starting NPCs naturally in Turn 1.`
+      );
+    }
   } else {
     if (input.protagonistSeed) {
       const p = input.protagonistSeed;
       const parts = [
         p.name ? `name=${p.name}` : "",
         p.archetype ? `archetype=${p.archetype}` : "",
+        p.flaw ? `flaw=${p.flaw}` : "",
         p.appearance ? `appearance=${p.appearance}` : "",
         p.goalOrSecret ? `secret/goal=${p.goalOrSecret}` : "",
+        eqSummary ? `equipped={${eqSummary}}` : "",
         p.startingGear?.length ? `gear=${p.startingGear.join(", ")}` : "",
       ].filter(Boolean);
       if (parts.length > 0) {
@@ -399,6 +570,10 @@ export function buildOpeningPrompt(
           `  * ${c.name}${c.role ? ` (${c.role})` : ""}${c.relationship ? ` [${c.relationship}]` : ""}${c.bio ? ` — ${c.bio}` : ""}`
         );
       }
+    } else if (effectiveCastMode === "gm-auto") {
+      extraContext.push(
+        `Cast Mode: GM Auto — introduce 2 to 3 organic, memorable starting NPCs naturally in Turn 1.`
+      );
     }
   }
 

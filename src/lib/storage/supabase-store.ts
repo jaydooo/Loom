@@ -823,13 +823,15 @@ export class SupabaseStoryStore implements StoryStore {
       .from(ASSET_BUCKET)
       .getPublicUrl(storagePath);
 
-    await this.client.from("story_assets").upsert({
-      id: `${storyId}:${safeKey}`,
-      story_id: storyId,
-      asset_key: safeKey,
-      url: data.publicUrl,
-      content_type: contentType,
-    });
+    if (!storyId.startsWith("preview-")) {
+      await this.client.from("story_assets").upsert({
+        id: `${storyId}:${safeKey}`,
+        story_id: storyId,
+        asset_key: safeKey,
+        url: data.publicUrl,
+        content_type: contentType,
+      });
+    }
 
     return data.publicUrl;
   }

@@ -455,10 +455,46 @@ export interface UsageSummaryResponse {
 }
 
 export type StartingRelationship =
-  | "stranger"
+  | "devoted"
   | "ally"
-  | "rival"
-  | "complicated";
+  | "stranger"
+  | "complicated"
+  | "rival";
+
+export type WorldPacing = "slow-burn" | "balanced" | "tight-thriller";
+
+export type WorldDarkness =
+  | "grounded"
+  | "gritty-noir"
+  | "bleak"
+  | "mature-unfiltered";
+
+export type WorldProseStyle =
+  | "literary-disco"
+  | "cinematic"
+  | "spare-pulp"
+  | "poetic";
+
+export type WorldOpeningStyle =
+  | "in-media-res"
+  | "quiet-arrival"
+  | "interrogation"
+  | "waking-lost";
+
+export interface WorldToneDials {
+  pacing: WorldPacing;
+  darkness: WorldDarkness;
+  proseStyle: WorldProseStyle;
+  openingStyle: WorldOpeningStyle;
+}
+
+export type CastMode = "gm-auto" | "custom";
+
+export interface SessionZeroMessage {
+  role: "user" | "gm";
+  text: string;
+  patchSummary?: string;
+}
 
 export interface StoryCastSeed {
   id?: string;
@@ -473,15 +509,20 @@ export interface StoryCastSeed {
 export interface StoryProtagonistSeed {
   name?: string;
   archetype?: string;
+  flaw?: string;
   appearance?: string;
   visualPrompt?: string;
+  conditionNote?: string;
   goalOrSecret?: string;
   startingGear?: string[];
+  startingEquipped?: Partial<EquippedLoadout>;
 }
 
 export interface StoryBlueprint {
   openingHook: string;
   directorNotes?: string;
+  toneDials?: WorldToneDials;
+  castMode?: CastMode;
   location: {
     id: string;
     name: string;
@@ -492,11 +533,13 @@ export interface StoryBlueprint {
   protagonist: {
     name: string;
     archetype: string;
+    flaw?: string;
     appearance: string;
     visualPrompt: string;
     conditionNote: string;
     goalOrSecret?: string;
     startingGear: string[];
+    startingEquipped?: Partial<EquippedLoadout>;
   };
   cast: Array<{
     id: string;
@@ -509,4 +552,6 @@ export interface StoryBlueprint {
   }>;
   voices: StoryVoice[];
   gmQuestions: Array<{ question: string; suggestion: string }>;
+  previewProtagonistUrl?: string;
+  previewLocationUrl?: string;
 }

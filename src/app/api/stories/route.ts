@@ -15,6 +15,17 @@ import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
+function isSafeAssetUrl(url?: string): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith("/demo-art/") ||
+    trimmed.startsWith("/api/assets/") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("data:image/")
+  );
+}
+
 export async function GET() {
   const auth = await getAuthContext();
   if (!auth.authenticated || !auth.user) {
@@ -56,6 +67,8 @@ export async function POST(request: Request) {
     customVoices,
     openingHook,
     directorNotes,
+    toneDials,
+    castMode,
     protagonistSeed,
     castSeeds,
     blueprint,
@@ -89,6 +102,8 @@ export async function POST(request: Request) {
         customVoices,
         openingHook,
         directorNotes,
+        toneDials: toneDials ?? blueprint?.toneDials,
+        castMode: castMode ?? blueprint?.castMode,
         protagonistSeed,
         castSeeds,
         blueprint,
@@ -118,29 +133,34 @@ export async function POST(request: Request) {
     }> = [];
 
     // Generate initial backdrop & speaker portrait in parallel (non-fatal if image provider fails).
+    // Reuse pre-painted creator preview URLs verbatim so the user never pays twice.
     const assetTasks: Promise<void>[] = [];
     if (startLoc) {
-      assetTasks.push(
-        generateAndStoreAsset({
-          store,
-          storyId,
-          artStyle,
-          kind: "location",
-          location: startLoc,
-          mood: opening.rootNode.mood,
-          modelConfig,
-          apiKeyOverride: imageKeyOverride,
-          onUsage: (u) => {
-            pendingImageUsage.push({ operation: "opening-location", ...u });
-          },
-        })
-          .then((url) => {
-            startLoc.imageUrl = url;
+      if (isSafeAssetUrl(blueprint?.previewLocationUrl)) {
+        startLoc.imageUrl = blueprint.previewLocationUrl.trim();
+      } else {
+        assetTasks.push(
+          generateAndStoreAsset({
+            store,
+            storyId,
+            artStyle,
+            kind: "location",
+            location: startLoc,
+            mood: opening.rootNode.mood,
+            modelConfig,
+            apiKeyOverride: imageKeyOverride,
+            onUsage: (u) => {
+              pendingImageUsage.push({ operation: "opening-location", ...u });
+            },
           })
-          .catch((err) => {
-            console.warn("Opening location art skipped:", err);
-          })
-      );
+            .then((url) => {
+              startLoc.imageUrl = url;
+            })
+            .catch((err) => {
+              console.warn("Opening location art skipped:", err);
+            })
+        );
+      }
     }
 
     if (firstChar) {
@@ -175,35 +195,45 @@ export async function POST(request: Request) {
       startEquipped,
       startCondition
     );
-    assetTasks.push(
-      generateAndStoreAsset({
-        store,
-        storyId,
-        storyTitle: title,
-        artStyle,
-        kind: "protagonist",
-        protagonist: opening.protagonist,
-        equipped: startEquipped,
-        itemCatalog: startCatalog,
-        conditionNote: startCondition,
-        modelConfig,
-        apiKeyOverride: imageKeyOverride,
-        onUsage: (u) => {
-          pendingImageUsage.push({ operation: "opening-protagonist", ...u });
-        },
-      })
-        .then((url) => {
-          opening.protagonist.bodyPortraitUrl = url;
-          opening.protagonist.bodyPortraitSignature = protagonistSig;
-          opening.protagonist.portraitsBySignature = {
-            ...(opening.protagonist.portraitsBySignature ?? {}),
-            [protagonistSig]: url,
-          };
+    if (isSafeAssetUrl(blueprint?.previewProtagonistUrl)) {
+      const reusedUrl = blueprint.previewProtagonistUrl.trim();
+      opening.protagonist.bodyPortraitUrl = reusedUrl;
+      opening.protagonist.bodyPortraitSignature = protagonistSig;
+      opening.protagonist.portraitsBySignature = {
+        ...(opening.protagonist.portraitsBySignature ?? {}),
+        [protagonistSig]: reusedUrl,
+      };
+    } else {
+      assetTasks.push(
+        generateAndStoreAsset({
+          store,
+          storyId,
+          storyTitle: title,
+          artStyle,
+          kind: "protagonist",
+          protagonist: opening.protagonist,
+          equipped: startEquipped,
+          itemCatalog: startCatalog,
+          conditionNote: startCondition,
+          modelConfig,
+          apiKeyOverride: imageKeyOverride,
+          onUsage: (u) => {
+            pendingImageUsage.push({ operation: "opening-protagonist", ...u });
+          },
         })
-        .catch((err) => {
-          console.warn("Opening protagonist portrait skipped:", err);
-        })
-    );
+          .then((url) => {
+            opening.protagonist.bodyPortraitUrl = url;
+            opening.protagonist.bodyPortraitSignature = protagonistSig;
+            opening.protagonist.portraitsBySignature = {
+              ...(opening.protagonist.portraitsBySignature ?? {}),
+              [protagonistSig]: url,
+            };
+          })
+          .catch((err) => {
+            console.warn("Opening protagonist portrait skipped:", err);
+          })
+      );
+    }
 
     await Promise.all(assetTasks);
 

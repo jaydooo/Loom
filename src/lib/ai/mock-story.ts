@@ -4,13 +4,17 @@ import {
   DEFAULT_ITEM_CATALOG,
   buildDefaultLoadoutForPreset,
   buildDefaultProtagonist,
+  inferItemMeta,
 } from "../game/protagonist";
 import {
+  DEFAULT_WORLD_TONE_DIALS,
   applyStatePatch,
   createInitialGameState,
+  formatToneDialsDirective,
   relationshipToStartingScore,
   type BlueprintPromptInput,
   type OpeningPromptInput,
+  type SessionZeroChatInput,
 } from "../game/state-engine";
 import {
   VOICE_PALETTE,
@@ -22,9 +26,11 @@ import {
   slugifyVoiceId,
 } from "../game/voices";
 import type {
+  CastMode,
   CharacterProfile,
   CheckRollResult,
   Choice,
+  EquippedLoadout,
   Expression,
   InnerVoiceLine,
   LocationProfile,
@@ -501,6 +507,230 @@ export function buildMockBlueprint(input: BlueprintPromptInput): StoryBlueprint 
   return fresh;
 }
 
+export interface MockSessionZeroResult {
+  gmReply: string;
+  quickReplies: string[];
+  patchSummary: string;
+  titleSuggestion: string | null;
+  genreSuggestion: string | null;
+  premiseSuggestion: string | null;
+  blueprint: StoryBlueprint;
+}
+
+export function buildMockSessionZeroTurn(
+  input: SessionZeroChatInput
+): MockSessionZeroResult {
+  const latestUser =
+    [...input.messages].reverse().find((m) => m.role === "user")?.text.trim() ??
+    "";
+  const lower = latestUser.toLowerCase();
+  const userTurnCount = input.messages.filter((m) => m.role === "user").length;
+  const castMode: CastMode =
+    input.castMode ?? input.existingBlueprint?.castMode ?? "gm-auto";
+  const toneDials =
+    input.toneDials ??
+    input.existingBlueprint?.toneDials ??
+    DEFAULT_WORLD_TONE_DIALS;
+
+  const baseTitle = input.title.trim() || "Low Tide at Vesper Pier";
+  const baseGenre = input.genre.trim() || "Coastal Literary Noir";
+  const basePremise =
+    input.premise.trim() ||
+    "A rain-soaked signal auditor picks up a dead lighthouse broadcasting tomorrow's casualty list—starting with a name nobody admits knowing.";
+
+  const seeded =
+    input.existingBlueprint ??
+    buildMockBlueprint({
+      title: baseTitle,
+      genre: baseGenre,
+      premise: basePremise,
+      artStyle: input.artStyle,
+      openingHook: input.openingHook,
+      directorNotes: input.directorNotes,
+      toneDials,
+      castMode,
+      protagonistSeed: input.protagonistSeed,
+      castSeeds: input.castSeeds,
+      customVoices: input.customVoices,
+    });
+
+  const next: StoryBlueprint = {
+    ...seeded,
+    toneDials,
+    castMode,
+    location: { ...seeded.location },
+    protagonist: {
+      ...seeded.protagonist,
+      startingGear: [...seeded.protagonist.startingGear],
+      startingEquipped: {
+        head: seeded.protagonist.startingEquipped?.head ?? "",
+        outerwear: seeded.protagonist.startingEquipped?.outerwear ?? "",
+        outfit: seeded.protagonist.startingEquipped?.outfit ?? "",
+        accessory: seeded.protagonist.startingEquipped?.accessory ?? "",
+        leftHand: seeded.protagonist.startingEquipped?.leftHand ?? "",
+        rightHand: seeded.protagonist.startingEquipped?.rightHand ?? "",
+      },
+    },
+    cast:
+      castMode === "custom"
+        ? seeded.cast.map((c) => ({ ...c }))
+        : input.castSeeds && input.castSeeds.length > 0
+          ? seeded.cast.map((c) => ({ ...c }))
+          : [],
+    voices: seeded.voices.map((v) => ({ ...v })),
+    gmQuestions: seeded.gmQuestions.map((q) => ({ ...q })),
+  };
+
+  let titleSuggestion: string | null = null;
+  let genreSuggestion: string | null = null;
+  let premiseSuggestion: string | null = null;
+  const changes: string[] = [];
+
+  if (!input.title.trim() || /(pitch|blank|invent|idea|start|title)/.test(lower)) {
+    if (!input.title.trim()) {
+      titleSuggestion = "Low Tide at Vesper Pier";
+      changes.push("Title");
+    }
+    if (!input.genre.trim()) {
+      genreSuggestion = "Coastal Literary Noir";
+      changes.push("Genre");
+    }
+    if (input.premise.trim().length < 10) {
+      premiseSuggestion = basePremise;
+      changes.push("Premise");
+    }
+  }
+
+  let gmReply = "";
+  let quickReplies: string[] = [];
+
+  if (/(voice|stat|mind|psyche|disco|inner)/.test(lower)) {
+    const twistVoices: StoryVoice[] = [
+      {
+        id: "salt-memory",
+        name: "Salt Memory",
+        persona: "Hears ghosts inside wet walls, old tape loops, and buried grudges.",
+        color: "#a578d6",
+        startingLevel: 6,
+      },
+      {
+        id: "cold-ledger",
+        name: "Cold Ledger",
+        persona: "Counts exit routes, alibi gaps, and every unpaid debt in the room.",
+        color: "#5cb6d4",
+        startingLevel: 5,
+      },
+      {
+        id: "red-nerve",
+        name: "Red Nerve",
+        persona: "Tightens your jaw when the room goes quiet and begs you to strike first.",
+        color: "#d05147",
+        startingLevel: 5,
+      },
+      {
+        id: "velvet-ruin",
+        name: "Velvet Ruin",
+        persona: "Loves a devastating line spoken gently enough to leave bruises.",
+        color: "#d9a952",
+        startingLevel: 4,
+      },
+    ];
+    next.voices = twistVoices;
+    changes.push("4 bespoke Inner Voices (20/24 pts)");
+    gmReply = `I swapped your inner chorus for four sharper obsessions—Salt Memory (6) leads the room while Cold Ledger and Red Nerve argue over whether to run or crack the seal. Want to spend your remaining 4 points on paranoia, or keep them nimble for Turn 1?`;
+    quickReplies = [
+      "Give me a darker protagonist flaw",
+      "Sharpen the opening hook & danger",
+      "Keep the cast mysterious (GM auto)",
+    ];
+  } else if (/(character|protagonist|flaw|gear|coat|weapon|loadout|equip|dress)/.test(lower)) {
+    next.protagonist.flaw = userTurnCount % 2 === 0 ? "Can't Walk Away" : "Hiding a Secret";
+    next.protagonist.conditionNote = "Rain-chilled, ink under the nails, pulse too calm for good news.";
+    next.protagonist.startingEquipped = {
+      head: next.protagonist.startingEquipped?.head || "Worn Oilskin Cap",
+      outerwear: "Charcoal Waxed Trench Coat",
+      outfit: "Salt-Knitted Wool Sweater",
+      accessory: "Tarnished Brass Whistle",
+      leftHand: "Waterlogged Field Ledger",
+      rightHand: "Cracked Shortwave Receiver",
+    };
+    next.protagonist.startingGear = Object.values(next.protagonist.startingEquipped).filter(
+      (item): item is string => Boolean(item && item.trim())
+    );
+    changes.push("Protagonist Flaw & all 6 Equipment Slots");
+    gmReply = `I outfitted ${next.protagonist.name} head-to-toe—Charcoal Waxed Trench Coat, Tarnished Brass Whistle, and a Cracked Shortwave Receiver in the right hand—plus the flaw "${next.protagonist.flaw}". Paint the Portrait Preview whenever you want to see how they stand. Who or what pushed them out into tonight's storm?`;
+    quickReplies = [
+      "Pitch a twist for the opening scene",
+      "Invent bespoke Disco-style inner voices",
+      "Add one dangerous rival NPC",
+    ];
+  } else if (/(cast|npc|ally|rival|relationship|companion|who)/.test(lower)) {
+    const rivalName = userTurnCount % 2 === 0 ? "Warden Solis" : "Sera Kell";
+    const newNpc: StoryBlueprint["cast"][number] = {
+      id: slugifyVoiceId(rivalName),
+      name: rivalName,
+      role: userTurnCount % 2 === 0 ? "Dockside Inquisitor" : "Night Ferry Broker",
+      bio: `Knows the exact lie that brought ${next.protagonist.name} back—and keeps it folded inside their cuff.`,
+      visualPrompt: `Atmospheric impasto oil portrait of ${rivalName}, sharp coat collar under warm amber streetlamp`,
+      accentColor: "#d05147",
+      relationship: "rival",
+    };
+    if (castMode === "custom" || /(add|pin|create|make|give me)/.test(lower)) {
+      next.castMode = "custom";
+      next.cast = next.cast.some((c) => c.id === newNpc.id)
+        ? next.cast
+        : [...next.cast.slice(0, 5), newNpc];
+      changes.push(`Pinned Rival NPC (${rivalName})`);
+      gmReply = `I pinned ${rivalName} as a starting Rival in your Cast Dossier—they already know the story you're trying to bury tonight. Should we lock your opening scene around meeting them, or keep them lurking one turn off-stage?`;
+    } else {
+      changes.push("Kept Cast Mode as GM Auto");
+      gmReply = `I've left Cast Mode on GM Auto so I can weave strangers, rivals, and allies naturally into play instead of spoiling them early. If you ever want to pin someone specific—like a lover, debt-collector, or suspect—just tell me and I'll add them. What kind of tension hits first on Turn 1?`;
+    }
+    quickReplies = [
+      "Open mid-confrontation with that tension",
+      "Flesh out my protagonist's gear & flaw",
+      "Make the tone bleaker and tighter",
+    ];
+  } else if (/(twist|hook|opening|scene|dark|bleak|gritty|humor|gallows|tension|sharp)/.test(lower)) {
+    const twists = [
+      `Midnight bells stall twice while your own cracked receiver plays back a voice reciting tomorrow's casualty ledger—ending with ${next.protagonist.name}'s initials underlined in fresh red wax.`,
+      `You step through the rain-slick door to find the lamp still warm, a chair kicked sideways, and a sealed envelope bearing your handwriting from six years ago.`,
+      `Every witness in the room swears the tide bell rang only once—yet salt water is steadily rising out of the floorboards beneath the table.`,
+    ];
+    next.openingHook = twists[userTurnCount % twists.length];
+    if (/(dark|bleak|gritty)/.test(lower)) {
+      next.directorNotes = `${next.directorNotes ? `${next.directorNotes} ` : ""}Lean into bleak stakes, moral ambiguity, and sharp dry gallows wit.`.trim();
+      changes.push("Darker Director Notes");
+    }
+    changes.push("Opening Hook");
+    gmReply = `Done—I sharpened Turn 1 into something harder to walk away from: your folio now opens with real blood-in-the-water immediacy right inside ${next.location.name}. Does that hit the exact pulse you want, or should we tune your protagonist's gear and inner voices next?`;
+    quickReplies = [
+      "Flesh out my protagonist's coat & gear",
+      "Invent bespoke inner voices for this mood",
+      "Pin a complicated ally to the cast",
+    ];
+  } else {
+    next.openingHook = `${next.openingHook.split(".")[0]}. ${latestUser.slice(0, 140)}${latestUser.endsWith(".") ? "" : "."}`;
+    changes.push("Wove your direction into Opening Hook");
+    gmReply = `Good instinct—I braided "${latestUser.slice(0, 72)}${latestUser.length > 72 ? "…" : ""}" directly into the folio's opening tension without overwriting what you already locked. Want me to build matching worn gear and a personal flaw around that, or tighten the inner voices next?`;
+    quickReplies = [
+      "Flesh out my character & all 6 gear slots",
+      "Pitch a sharper Turn 1 twist",
+      "Tune the inner voices to match",
+    ];
+  }
+
+  return {
+    gmReply,
+    quickReplies,
+    patchSummary: changes.join(" · ") || "Refined story folio",
+    titleSuggestion,
+    genreSuggestion,
+    premiseSuggestion,
+    blueprint: next,
+  };
+}
+
 export function buildMockOpening(
   input: OpeningPromptInput,
   enableSkillChecks = true
@@ -663,7 +893,23 @@ export function buildMockOpening(
       baseProtagonist.visualPrompt,
   };
   const presetLoadout = buildDefaultLoadoutForPreset(input.title);
-  const remappedItemDetails = Object.values(presetLoadout.itemCatalog).map((item) => {
+  const explicitEquipped =
+    bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
+  const mergedEquipped: EquippedLoadout = { ...presetLoadout.equipped };
+  const mergedItemCatalog = { ...presetLoadout.itemCatalog };
+  if (explicitEquipped) {
+    for (const [slotKey, rawVal] of Object.entries(explicitEquipped) as Array<
+      [keyof EquippedLoadout, string | null | undefined]
+    >) {
+      if (rawVal === undefined) continue;
+      const clean = rawVal?.trim() || null;
+      mergedEquipped[slotKey] = clean;
+      if (clean && !mergedItemCatalog[clean]) {
+        mergedItemCatalog[clean] = inferItemMeta(clean);
+      }
+    }
+  }
+  const remappedItemDetails = Object.values(mergedItemCatalog).map((item) => {
     if (!item.statBonuses) return item;
     const remapped: Record<string, number> = {};
     for (const [k, delta] of Object.entries(item.statBonuses)) {
@@ -672,9 +918,13 @@ export function buildMockOpening(
     }
     return { ...item, statBonuses: remapped };
   });
+  const equippedItemNames = Object.values(mergedEquipped).filter(
+    (v): v is string => typeof v === "string" && v.trim().length > 0
+  );
   const starterItems = Array.from(
     new Set([
       ...(bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear ?? []),
+      ...equippedItemNames,
       ...Object.keys(presetLoadout.itemCatalog),
       ...(isCinder
         ? ["Wax-Sealed Decree", "Brass Keyhole Pick"]
@@ -697,6 +947,7 @@ export function buildMockOpening(
     })).filter((r) => r.delta !== 0) ??
     [];
 
+  const effectiveFlaw = bp?.protagonist.flaw ?? input.protagonistSeed?.flaw;
   const openingPatch: StatePatch = {
     addInventory: starterItems,
     setFlags: {
@@ -705,12 +956,17 @@ export function buildMockOpening(
       ...(bp?.protagonist.goalOrSecret
         ? { protagonist_secret: bp.protagonist.goalOrSecret }
         : {}),
+      ...(effectiveFlaw?.trim()
+        ? { protagonist_flaw: effectiveFlaw.trim() }
+        : {}),
     },
     relationshipDeltas,
-    equipChanges: presetLoadout.equipped,
+    equipChanges: mergedEquipped,
     itemDetails: remappedItemDetails,
     conditionNote:
-      bp?.protagonist.conditionNote?.trim() || presetLoadout.conditionNote,
+      bp?.protagonist.conditionNote?.trim() ||
+      input.protagonistSeed?.conditionNote?.trim() ||
+      presetLoadout.conditionNote,
   };
 
   const stateSnapshot = applyStatePatch(
@@ -721,12 +977,17 @@ export function buildMockOpening(
     undefined,
     voices
   );
+  const effectiveToneDials = bp?.toneDials ?? input.toneDials;
   const directorNote = bp?.directorNotes?.trim() || input.directorNotes?.trim();
+  const pinnedNotes: string[] = [];
+  if (effectiveToneDials) {
+    pinnedNotes.push(`TONE: ${formatToneDialsDirective(effectiveToneDials)}`);
+  }
   if (directorNote) {
-    stateSnapshot.arcNotes = [
-      `DIRECTOR: ${directorNote}`,
-      ...stateSnapshot.arcNotes,
-    ].slice(-10);
+    pinnedNotes.push(`DIRECTOR: ${directorNote}`);
+  }
+  if (pinnedNotes.length > 0) {
+    stateSnapshot.arcNotes = [...pinnedNotes, ...stateSnapshot.arcNotes].slice(-10);
   }
 
   const innerVoices: InnerVoiceLine[] = isCinder
