@@ -27,7 +27,13 @@ export const TextProviderIdSchema = z.enum([
   "custom",
 ]);
 
-export const ImageProviderIdSchema = z.enum(["mock", "google", "openai", "fal"]);
+export const ImageProviderIdSchema = z.enum([
+  "mock",
+  "google",
+  "openai",
+  "fal",
+  "runware",
+]);
 
 export const PresentationModeSchema = z.enum(["framed-card", "vn-sprite"]);
 

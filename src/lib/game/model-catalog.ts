@@ -233,6 +233,51 @@ export const IMAGE_PROVIDERS: ImageProviderMeta[] = [
       },
     ],
   },
+  {
+    id: "runware",
+    label: "Runware",
+    envVar: "RUNWARE_API_KEY",
+    keyUrl: "https://my.runware.ai/keys",
+    description:
+      "Low-cost unified image API ($0.01 Muse Image 2, Nano Banana 3, Seedream 5.5, Qwen-Image, FLUX 3) with multi-reference portrait editing.",
+    models: [
+      {
+        id: "meta:muse@image-2",
+        label: "Meta Muse Image 2",
+        note: "$0.01/image · 1K/2K · surgical @Image1 multi-ref edits",
+      },
+      {
+        id: "google:gemini-nano-banana@3",
+        label: "Nano Banana 3 (via Runware)",
+        note: "Flagship multi-ref portraits & high fidelity",
+      },
+      {
+        id: "google:nano-banana@2.1",
+        label: "Nano Banana 2.1 (via Runware)",
+        note: "Balanced multi-turn editing",
+      },
+      {
+        id: "bytedance:seedream@5.5",
+        label: "Seedream 5.5 (via Runware)",
+        note: "Painterly styles & multi-ref editing",
+      },
+      {
+        id: "alibaba:qwen-image@2.1-pro",
+        label: "Qwen-Image 2.1 Pro (via Runware)",
+        note: "Unified generation + 10-ref editing",
+      },
+      {
+        id: "bfl:flux@3-image",
+        label: "FLUX 3 Image (via Runware)",
+        note: "High-detail cinematic scenes",
+      },
+      {
+        id: "bfl:flux@3-image-klein",
+        label: "FLUX 3 Klein (via Runware)",
+        note: "Ultra-fast budget tier",
+      },
+    ],
+  },
 ];
 
 export interface LayoutOption {

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { generateImage, generateText } from "ai";
@@ -20,7 +21,13 @@ import type {
 } from "../game/types";
 import { getLocalAssetPath } from "../storage/file-store";
 import type { StoryStore } from "../storage/types";
-import { getFalApiKey, getGoogleApiKey, getOpenAIApiKey } from "./providers";
+import {
+  RUNWARE_API_URL,
+  getFalApiKey,
+  getGoogleApiKey,
+  getOpenAIApiKey,
+  getRunwareApiKey,
+} from "./providers";
 import { renderPortraitSvg } from "./svg-art";
 
 function extForMediaType(mediaType: string): string {
@@ -28,6 +35,173 @@ function extForMediaType(mediaType: string): string {
   if (mediaType.includes("webp")) return "webp";
   if (mediaType.includes("jpeg") || mediaType.includes("jpg")) return "jpg";
   return "png";
+}
+
+export function detectImageMimeType(bytes: Uint8Array): string {
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return "image/png";
+}
+
+export function buildRunwareInferenceTask({
+  model,
+  prompt,
+  kind,
+  refImageDataUri,
+  taskUUID,
+}: {
+  model: string;
+  prompt: string;
+  kind: "location" | "portrait" | "protagonist";
+  refImageDataUri?: string;
+  taskUUID: string;
+}): Record<string, unknown> {
+  const width = kind === "location" ? 1344 : 896;
+  const height = kind === "location" ? 768 : 1152;
+  const positivePrompt = refImageDataUri
+    ? kind === "protagonist"
+      ? `Preserve the exact person's face, hair, age, build, and impasto oil brushwork from @Image1 while strictly updating worn clothes, headwear, accessories, and held items to match this prompt: ${prompt}`
+      : `Preserve the exact face, hair, clothing, and painting style from @Image1 while updating the facial expression to match this prompt: ${prompt}`
+    : prompt;
+
+  return {
+    taskType: "imageInference",
+    taskUUID,
+    model,
+    positivePrompt,
+    width,
+    height,
+    numberResults: 1,
+    outputType: "base64Data",
+    outputFormat: "PNG",
+    ...(refImageDataUri
+      ? { inputs: { referenceImages: [refImageDataUri] } }
+      : {}),
+  };
+}
+
+export function parseRunwareImageResponse(
+  payload: unknown
+): { bytes: Buffer; mediaType: string } | { imageUrl: string } {
+  if (!payload || typeof payload !== "object") {
+    throw new Error("Runware returned an invalid JSON payload.");
+  }
+
+  const record = payload as {
+    data?: Array<Record<string, unknown>>;
+    errors?: Array<{ message?: string; code?: string }>;
+  };
+
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    const first = record.errors[0];
+    const codePart = first.code ? ` (${first.code})` : "";
+    throw new Error(
+      `Runware error${codePart}: ${first.message || "Image inference failed."}`
+    );
+  }
+
+  const item = Array.isArray(record.data) ? record.data[0] : undefined;
+  if (!item || typeof item !== "object") {
+    throw new Error("Runware did not return an image asset.");
+  }
+
+  if (typeof item.imageBase64Data === "string" && item.imageBase64Data.length > 0) {
+    const bytes = Buffer.from(item.imageBase64Data, "base64");
+    return { bytes, mediaType: detectImageMimeType(bytes) };
+  }
+
+  if (typeof item.imageDataURI === "string") {
+    const match = item.imageDataURI.match(/^data:([^;]+);base64,(.+)$/);
+    if (match) {
+      return {
+        bytes: Buffer.from(match[2], "base64"),
+        mediaType: match[1],
+      };
+    }
+  }
+
+  if (typeof item.imageURL === "string" && item.imageURL.trim().length > 0) {
+    return { imageUrl: item.imageURL.trim() };
+  }
+
+  throw new Error("Runware did not return an image asset.");
+}
+
+async function callRunwareImageInference(
+  apiKey: string,
+  task: Record<string, unknown>
+): Promise<unknown> {
+  const res = await fetch(RUNWARE_API_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify([task]),
+  });
+
+  let payload: unknown = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!res.ok) {
+    const errors =
+      payload && typeof payload === "object"
+        ? (payload as { errors?: Array<{ message?: string; code?: string }> })
+            .errors
+        : undefined;
+    const detail =
+      Array.isArray(errors) && errors[0]?.message
+        ? `${errors[0].message}${errors[0].code ? ` (${errors[0].code})` : ""}`
+        : `HTTP ${res.status}`;
+    const err = new Error(`Runware request failed: ${detail}`) as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = res.status;
+    throw err;
+  }
+
+  return payload;
+}
+
+function isRunwareAuthError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const statusCode = (err as { statusCode?: number }).statusCode;
+  if (statusCode === 401 || statusCode === 403) return true;
+  return /\b(401|403|unauthorized|forbidden|invalid api key|authentication)\b/i.test(
+    err.message
+  );
 }
 
 function pickDemoLocationArt(location: LocationProfile): string {
@@ -326,6 +500,83 @@ export async function generateAndStoreAsset(
     });
     bytes = Buffer.from(image.uint8Array);
     mediaType = image.mediaType || "image/png";
+  } else if (modelConfig.imageProvider === "runware") {
+    const apiKey = getRunwareApiKey(apiKeyOverride);
+    const refUrl =
+      kind === "protagonist"
+        ? protagonist?.bodyPortraitUrl
+        : kind === "portrait" && character
+          ? character.portraits.neutral ?? Object.values(character.portraits)[0]
+          : undefined;
+    const refBytes =
+      refUrl && !refUrl.endsWith(".svg")
+        ? await fetchReferenceImageBytes(refUrl)
+        : null;
+    const refImageDataUri = refBytes
+      ? `data:${detectImageMimeType(refBytes)};base64,${Buffer.from(refBytes).toString("base64")}`
+      : undefined;
+
+    const primaryTask = buildRunwareInferenceTask({
+      model: modelConfig.imageModel,
+      prompt,
+      kind,
+      refImageDataUri,
+      taskUUID: crypto.randomUUID(),
+    });
+
+    let payload: unknown;
+    try {
+      payload = await callRunwareImageInference(apiKey, primaryTask);
+    } catch (err) {
+      if (!refImageDataUri || isRunwareAuthError(err)) {
+        throw err;
+      }
+      const fallbackTask = buildRunwareInferenceTask({
+        model: modelConfig.imageModel,
+        prompt,
+        kind,
+        taskUUID: crypto.randomUUID(),
+      });
+      payload = await callRunwareImageInference(apiKey, fallbackTask);
+    }
+
+    let parsed: { bytes: Buffer; mediaType: string } | { imageUrl: string };
+    try {
+      parsed = parseRunwareImageResponse(payload);
+    } catch (err) {
+      if (!refImageDataUri || isRunwareAuthError(err)) {
+        throw err;
+      }
+      const fallbackTask = buildRunwareInferenceTask({
+        model: modelConfig.imageModel,
+        prompt,
+        kind,
+        taskUUID: crypto.randomUUID(),
+      });
+      const fallbackPayload = await callRunwareImageInference(
+        apiKey,
+        fallbackTask
+      );
+      parsed = parseRunwareImageResponse(fallbackPayload);
+    }
+
+    if ("imageUrl" in parsed) {
+      const imgRes = await fetch(parsed.imageUrl);
+      if (!imgRes.ok) {
+        throw new Error(
+          `Failed to download Runware image (${imgRes.status}).`
+        );
+      }
+      bytes = Buffer.from(await imgRes.arrayBuffer());
+      const contentType = imgRes.headers.get("content-type");
+      mediaType =
+        contentType && contentType.startsWith("image/")
+          ? contentType.split(";")[0].trim()
+          : detectImageMimeType(bytes);
+    } else {
+      bytes = parsed.bytes;
+      mediaType = parsed.mediaType;
+    }
   } else {
     const fal = createFal({
       apiKey: getFalApiKey(apiKeyOverride),

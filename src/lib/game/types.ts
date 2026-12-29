@@ -22,7 +22,7 @@ export type TextProviderId =
   | "openrouter"
   | "custom";
 
-export type ImageProviderId = "mock" | "google" | "openai" | "fal";
+export type ImageProviderId = "mock" | "google" | "openai" | "fal" | "runware";
 
 export type PresentationMode = "framed-card" | "vn-sprite";
 
@@ -302,6 +302,7 @@ export interface ServerStatus {
     openrouter: boolean;
     custom: boolean;
     fal: boolean;
+    runware: boolean;
   };
 }
 
@@ -312,4 +313,5 @@ export interface ApiKeyBag {
   openrouter?: string;
   custom?: string;
   fal?: string;
+  runware?: string;
 }

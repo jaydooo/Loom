@@ -102,6 +102,14 @@ export function getOpenRouterApiKey(override?: string): string {
   return key;
 }
 
+export const RUNWARE_API_URL = "https://api.runware.ai/v1";
+
+export function getRunwareApiKey(override?: string): string {
+  const key = override?.trim() || process.env.RUNWARE_API_KEY?.trim();
+  if (!key) throw new MissingApiKeyError("Runware", "RUNWARE_API_KEY");
+  return key;
+}
+
 export function getFalApiKey(override?: string): string {
   const key =
     override?.trim() ||
@@ -160,7 +168,7 @@ export function resolveTextModel(
 }
 
 export function resolveImageProvider(
-  provider: Exclude<ImageProviderId, "mock">,
+  provider: Exclude<ImageProviderId, "mock" | "runware">,
   apiKeyOverride?: string
 ) {
   switch (provider) {

@@ -512,6 +512,28 @@ export function ModelSettingsModal({
                 {draft.imageProvider !== "mock" ? (
                   <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label
+                      htmlFor="settings-image-model-id"
+                      className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]"
+                    >
+                      Model ID
+                    </label>
+                    <input
+                      id="settings-image-model-id"
+                      type="text"
+                      value={draft.imageModel}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          imageModel: e.target.value,
+                        }))
+                      }
+                      className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
+                    />
+                  </div>
+                ) : null}
+                {draft.imageProvider !== "mock" ? (
+                  <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                    <label
                       htmlFor="settings-image-key"
                       className="min-w-0"
                     >

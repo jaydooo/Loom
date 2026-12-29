@@ -23,6 +23,7 @@ export async function GET() {
           process.env.REFUSELESS_API_KEY?.trim()
       ),
       fal: Boolean(process.env.FAL_KEY?.trim() || process.env.FAL_API_KEY?.trim()),
+      runware: Boolean(process.env.RUNWARE_API_KEY?.trim()),
     },
   });
 }
