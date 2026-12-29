@@ -11,8 +11,9 @@ import {
   TEXT_PROVIDERS,
   getImageProviderMeta,
   getTextProviderMeta,
+  getVoiceProviderMeta,
 } from "@/lib/game/model-catalog";
-import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
 import { VOICE_PALETTE } from "@/lib/game/voices";
 import type {
   CustomVoiceInput,
@@ -21,6 +22,7 @@ import type {
   ServerStatus,
   StorySummary,
   TextProviderId,
+  VoiceProviderId,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
 import { ModelSettingsModal } from "./ModelSettingsModal";
@@ -1101,6 +1103,91 @@ export function LibraryView() {
                 }
                 onPrev={() => cycleImageProvider(-1)}
                 onNext={() => cycleImageProvider(1)}
+              />
+              <InlineStepper
+                label="Voice"
+                value={
+                  defaultModelConfig.enableVoiceNarration &&
+                  defaultModelConfig.voiceProvider !== "off"
+                    ? "On"
+                    : "Off"
+                }
+                onPrev={() => {
+                  setDefaultModelConfig((p) => {
+                    const currentlyOn =
+                      p.enableVoiceNarration && p.voiceProvider !== "off";
+                    if (currentlyOn) {
+                      return {
+                        ...p,
+                        enableVoiceNarration: false,
+                        voiceProvider: "off",
+                      };
+                    }
+                    if (p.voiceProvider !== "off") {
+                      return { ...p, enableVoiceNarration: true };
+                    }
+                    const localKeys = loadStoredApiKeys();
+                    const candidates: Array<Exclude<VoiceProviderId, "off">> = [
+                      "elevenlabs",
+                      "fish",
+                      "deepinfra",
+                      "google",
+                    ];
+                    const matched =
+                      candidates.find(
+                        (provider) =>
+                          Boolean(status?.profileKeys?.[provider]) ||
+                          Boolean(status?.configuredProviders?.[provider]) ||
+                          Boolean(localKeys[provider]?.trim())
+                      ) ?? "elevenlabs";
+                    const meta = getVoiceProviderMeta(matched);
+                    return {
+                      ...p,
+                      enableVoiceNarration: true,
+                      voiceProvider: matched,
+                      voiceModel: meta.models[0]?.id ?? "",
+                      narratorVoiceId: meta.voices[0]?.id ?? "",
+                    };
+                  });
+                }}
+                onNext={() => {
+                  setDefaultModelConfig((p) => {
+                    const currentlyOn =
+                      p.enableVoiceNarration && p.voiceProvider !== "off";
+                    if (currentlyOn) {
+                      return {
+                        ...p,
+                        enableVoiceNarration: false,
+                        voiceProvider: "off",
+                      };
+                    }
+                    if (p.voiceProvider !== "off") {
+                      return { ...p, enableVoiceNarration: true };
+                    }
+                    const localKeys = loadStoredApiKeys();
+                    const candidates: Array<Exclude<VoiceProviderId, "off">> = [
+                      "elevenlabs",
+                      "fish",
+                      "deepinfra",
+                      "google",
+                    ];
+                    const matched =
+                      candidates.find(
+                        (provider) =>
+                          Boolean(status?.profileKeys?.[provider]) ||
+                          Boolean(status?.configuredProviders?.[provider]) ||
+                          Boolean(localKeys[provider]?.trim())
+                      ) ?? "elevenlabs";
+                    const meta = getVoiceProviderMeta(matched);
+                    return {
+                      ...p,
+                      enableVoiceNarration: true,
+                      voiceProvider: matched,
+                      voiceModel: meta.models[0]?.id ?? "",
+                      narratorVoiceId: meta.voices[0]?.id ?? "",
+                    };
+                  });
+                }}
               />
             </div>
 

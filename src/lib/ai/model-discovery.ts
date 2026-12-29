@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   IMAGE_PROVIDERS,
   TEXT_PROVIDERS,
+  VOICE_PROVIDERS,
   type ModelOption,
 } from "../game/model-catalog";
 import type {
@@ -450,7 +451,107 @@ export async function discoverProviderModels(
     };
   }
 
+  if (provider === "fish") {
+    const voicePresets = (
+      VOICE_PROVIDERS.find((p) => p.id === "fish")?.voices ?? []
+    ).map((v) => ({
+      id: v.id,
+      label: v.label,
+      note: v.note,
+      source: "preset" as const,
+    }));
+    return {
+      provider,
+      ok: true,
+      textModels: [],
+      imageModels: [],
+      voices: voicePresets,
+      fetchedAt,
+    };
+  }
+
+  if (provider === "deepinfra") {
+    const voicePresets = (
+      VOICE_PROVIDERS.find((p) => p.id === "deepinfra")?.voices ?? []
+    ).map((v) => ({
+      id: v.id,
+      label: v.label,
+      note: v.note,
+      source: "preset" as const,
+    }));
+    return {
+      provider,
+      ok: true,
+      textModels: [],
+      imageModels: [],
+      voices: voicePresets,
+      fetchedAt,
+    };
+  }
+
   try {
+    if (provider === "elevenlabs") {
+      const { res, payload } = await fetchJsonWithTimeout(
+        "https://api.elevenlabs.io/v1/voices",
+        {
+          method: "GET",
+          headers: {
+            "xi-api-key": trimmedKey,
+          },
+        }
+      );
+
+      if (!res.ok) {
+        return {
+          provider,
+          ok: false,
+          textModels: [],
+          imageModels: [],
+          voices: [],
+          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          fetchedAt,
+        };
+      }
+
+      const rawVoices =
+        payload && typeof payload === "object" && Array.isArray((payload as { voices?: unknown }).voices)
+          ? ((payload as { voices: Array<Record<string, unknown>> }).voices)
+          : [];
+      const liveVoices: DiscoveredModel[] = [];
+      for (const v of rawVoices) {
+        if (!v || typeof v !== "object") continue;
+        const id = readString(v, "voice_id", "id");
+        if (!id) continue;
+        const name = readString(v, "name") || id;
+        const category = readString(v, "category");
+        const labels =
+          v.labels && typeof v.labels === "object"
+            ? Object.values(v.labels as Record<string, unknown>)
+                .filter((val): val is string => typeof val === "string" && val.trim().length > 0)
+                .slice(0, 3)
+                .join(", ")
+            : "";
+        liveVoices.push({
+          id,
+          label: name,
+          note: [category, labels].filter(Boolean).join(" · ") || undefined,
+          source: "live",
+        });
+      }
+      const presetVoices: ModelOption[] = (
+        VOICE_PROVIDERS.find((p) => p.id === "elevenlabs")?.voices ?? []
+      ).map((v) => ({ id: v.id, label: v.label, note: v.note }));
+
+      return {
+        provider,
+        ok: true,
+        textModels: [],
+        imageModels: [],
+        voices: mergeWithPresets(liveVoices, presetVoices),
+        fetchedAt,
+      };
+    }
+
     if (provider === "runware") {
       const tasks: Array<Record<string, unknown>> = search
         ? [

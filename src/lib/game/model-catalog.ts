@@ -5,6 +5,7 @@ import type {
   ModelConfig,
   TextProviderId,
   VisualTheme,
+  VoiceProviderId,
 } from "./types";
 
 export interface KeyProviderConnectionMeta {
@@ -14,6 +15,7 @@ export interface KeyProviderConnectionMeta {
   keyUrl?: string;
   supportsText: boolean;
   supportsImage: boolean;
+  supportsVoice: boolean;
   description: string;
   keyPrefixHint?: string;
 }
@@ -26,6 +28,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://my.runware.ai/keys",
     supportsText: true,
     supportsImage: true,
+    supportsVoice: false,
     description:
       "Unified low-cost gateway for both LLM chat completions and image generation (Muse Image 2, Nano Banana, Seedream, FLUX 3).",
   },
@@ -36,8 +39,9 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://aistudio.google.com/apikey",
     supportsText: true,
     supportsImage: true,
+    supportsVoice: true,
     description:
-      "Single key for Gemini text models and Nano Banana / Imagen painting models.",
+      "Single key for Gemini text models, Nano Banana / Imagen painting models, and Gemini Flash TTS voice narration.",
     keyPrefixHint: "AIza...",
   },
   {
@@ -47,6 +51,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://openrouter.ai/keys",
     supportsText: true,
     supportsImage: true,
+    supportsVoice: false,
     description:
       "Multi-provider router offering both LLM text endpoints and image generation models.",
     keyPrefixHint: "sk-or-v1-...",
@@ -58,6 +63,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://platform.openai.com/api-keys",
     supportsText: true,
     supportsImage: true,
+    supportsVoice: false,
     description:
       "Single key for GPT / reasoning text models and GPT Image generation.",
     keyPrefixHint: "sk-...",
@@ -68,8 +74,9 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     envVar: "CUSTOM_OPENAI_API_KEY",
     supportsText: true,
     supportsImage: true,
+    supportsVoice: true,
     description:
-      "Any OpenAI-compatible HTTPS or local loopback endpoint (Refuseless, DeepSeek, Ollama, LM Studio, vLLM).",
+      "Any OpenAI-compatible HTTPS or local loopback endpoint (Refuseless, DeepSeek, Ollama, LM Studio, vLLM, Kokoro-FastAPI).",
   },
   {
     id: "anthropic",
@@ -78,6 +85,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://console.anthropic.com/",
     supportsText: true,
     supportsImage: false,
+    supportsVoice: false,
     description: "Claude models for rich literary prose and fast parallel lookahead.",
     keyPrefixHint: "sk-ant-...",
   },
@@ -88,9 +96,60 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     keyUrl: "https://fal.ai/dashboard/keys",
     supportsText: false,
     supportsImage: true,
+    supportsVoice: false,
     description: "Fast Black Forest Labs FLUX 3 image generation via fal.ai.",
   },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs",
+    envVar: "ELEVENLABS_API_KEY",
+    keyUrl: "https://elevenlabs.io/app/settings/api-keys",
+    supportsText: false,
+    supportsImage: false,
+    supportsVoice: true,
+    description:
+      "Studio-grade literary voice acting with live voice library discovery and fast Flash / expressive v3 models.",
+  },
+  {
+    id: "fish",
+    label: "Fish Audio",
+    envVar: "FISH_AUDIO_API_KEY",
+    keyUrl: "https://fish.audio/go-api/",
+    supportsText: false,
+    supportsImage: false,
+    supportsVoice: true,
+    description:
+      "Expressive pay-as-you-go character narration (s3-pro, s2.1-pro, drama-3) with custom reference_id voices.",
+  },
+  {
+    id: "deepinfra",
+    label: "DeepInfra",
+    envVar: "DEEPINFRA_API_KEY",
+    keyUrl: "https://deepinfra.com/dash/api_keys",
+    supportsText: false,
+    supportsImage: false,
+    supportsVoice: true,
+    description:
+      "Ultra-low-cost hosted open-weight TTS (Kokoro-82M, Qwen3-TTS, Chatterbox) with strong dark-fiction freedom.",
+  },
 ];
+
+export interface VoiceOption {
+  id: string;
+  label: string;
+  note: string;
+}
+
+export interface VoiceProviderMeta {
+  id: VoiceProviderId;
+  label: string;
+  envVar?: string;
+  keyUrl?: string;
+  description: string;
+  defaultBaseUrl?: string;
+  models: ModelOption[];
+  voices: VoiceOption[];
+}
 
 export interface ModelOption {
   id: string;
@@ -488,6 +547,183 @@ export const VISUAL_THEMES: ThemeOption[] = [
   },
 ];
 
+export const VOICE_PROVIDERS: VoiceProviderMeta[] = [
+  {
+    id: "off",
+    label: "Off (Text Only)",
+    description: "No voice synthesis. Stories run silently with text only.",
+    models: [],
+    voices: [],
+  },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs",
+    envVar: "ELEVENLABS_API_KEY",
+    keyUrl: "https://elevenlabs.io/app/settings/api-keys",
+    description:
+      "Rich literary narration and acting. Connect your key to browse your full ElevenLabs voice library.",
+    models: [
+      {
+        id: "eleven_flash_v2_5",
+        label: "Eleven Flash v2.5",
+        note: "Fastest & cheapest ($40 / 1M chars)",
+      },
+      {
+        id: "eleven_v3",
+        label: "Eleven v3",
+        note: "Expressive acting & audio tags ($80 / 1M chars)",
+      },
+      {
+        id: "eleven_multilingual_v2",
+        label: "Multilingual v2",
+        note: "Consistent long-form prose ($80 / 1M chars)",
+      },
+    ],
+    voices: [
+      { id: "JBFqnCBsd6RMkjVDRZzb", label: "George", note: "Warm British storyteller" },
+      { id: "onwK4e9ZLuTAKqWW03F9", label: "Daniel", note: "Steady newsroom baritone" },
+      { id: "pNInz6obpgDQGcFmaJgB", label: "Adam", note: "Deep, grounded narrator" },
+      { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel", note: "Clear, measured prose" },
+      { id: "EXAVITQu4vr4xnSDxMaL", label: "Bella", note: "Expressive, intimate tone" },
+      { id: "ErXwobaYiN019PkySvjV", label: "Antoni", note: "Crisp conversational edge" },
+      { id: "MF3mGyEYCl7XYWbV9V6O", label: "Elli", note: "Bright, agile character voice" },
+    ],
+  },
+  {
+    id: "fish",
+    label: "Fish Audio",
+    envVar: "FISH_AUDIO_API_KEY",
+    keyUrl: "https://fish.audio/go-api/",
+    description:
+      "Expressive pay-as-you-go TTS. Paste any Fish Audio reference_id as Narrator Voice or leave blank for the model default.",
+    models: [
+      {
+        id: "s3-pro",
+        label: "Fish S3 Pro",
+        note: "Balanced acting & speed ($15 / 1M UTF-8 bytes)",
+      },
+      {
+        id: "s2.1-pro",
+        label: "Fish S2.1 Pro",
+        note: "Reliable multi-speaker dialogue",
+      },
+      {
+        id: "drama-3",
+        label: "Fish Drama 3",
+        note: "Most theatrical delivery ($50 / 1M UTF-8 bytes)",
+      },
+    ],
+    voices: [
+      {
+        id: "",
+        label: "Default Model Voice",
+        note: "Paste any Fish Audio reference_id into Narrator Voice above",
+      },
+    ],
+  },
+  {
+    id: "google",
+    label: "Google Gemini TTS",
+    envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+    keyUrl: "https://aistudio.google.com/apikey",
+    description:
+      "Reuses your Google AI Studio key for native audio narration (strict moderation on dark/explicit fiction).",
+    models: [
+      {
+        id: "gemini-3.8-flash-tts",
+        label: "Gemini 3.8 Flash TTS",
+        note: "Studio storytelling & tone direction",
+      },
+      {
+        id: "gemini-3.8-flash-lite-tts",
+        label: "Gemini 3.8 Flash-Lite TTS",
+        note: "Faster, lower-cost read-aloud",
+      },
+    ],
+    voices: [
+      { id: "Charon", label: "Charon", note: "Low, grave noir narrator" },
+      { id: "Orus", label: "Orus", note: "Firm, commanding presence" },
+      { id: "Fenrir", label: "Fenrir", note: "Intense, gravelly edge" },
+      { id: "Kore", label: "Kore", note: "Composed, crisp delivery" },
+      { id: "Aoede", label: "Aoede", note: "Warm, lyrical cadence" },
+      { id: "Umbriel", label: "Umbriel", note: "Quiet, brooding undertone" },
+      { id: "Puck", label: "Puck", note: "Wry, quick-witted tone" },
+      { id: "Leda", label: "Leda", note: "Youthful, attentive voice" },
+    ],
+  },
+  {
+    id: "deepinfra",
+    label: "DeepInfra",
+    envVar: "DEEPINFRA_API_KEY",
+    keyUrl: "https://deepinfra.com/dash/api_keys",
+    description:
+      "Open-weight TTS API (~$0.80–$1 / 1M chars for Kokoro & Chatterbox) with broad creative freedom for dark fiction.",
+    defaultBaseUrl: "https://api.deepinfra.com/v1/openai",
+    models: [
+      {
+        id: "hexgrad/Kokoro-82M",
+        label: "Kokoro 82M",
+        note: "Ultra-fast, crisp literary narration",
+      },
+      {
+        id: "Qwen/Qwen3-TTS",
+        label: "Qwen3-TTS",
+        note: "Expressive preset & prompted voices",
+      },
+      {
+        id: "resembleai/chatterbox",
+        label: "Chatterbox",
+        note: "Dramatic zero-shot expressive acting",
+      },
+    ],
+    voices: [
+      { id: "bm_george", label: "bm_george", note: "Kokoro · British male narrator" },
+      { id: "am_michael", label: "am_michael", note: "Kokoro · American baritone" },
+      { id: "am_fenrir", label: "am_fenrir", note: "Kokoro · gritty male voice" },
+      { id: "af_nicole", label: "af_nicole", note: "Kokoro · intimate female voice" },
+      { id: "bf_alice", label: "bf_alice", note: "Kokoro · British female voice" },
+      { id: "af_heart", label: "af_heart", note: "Kokoro · warm female lead" },
+      { id: "Ryan", label: "Ryan", note: "Qwen3-TTS · steady male" },
+      { id: "Vivian", label: "Vivian", note: "Qwen3-TTS · sharp female" },
+      { id: "Serena", label: "Serena", note: "Qwen3-TTS · composed female" },
+      { id: "Uncle_Fu", label: "Uncle_Fu", note: "Qwen3-TTS · older rasp" },
+    ],
+  },
+  {
+    id: "custom",
+    label: "Custom (OpenAI-Compatible TTS)",
+    envVar: "CUSTOM_OPENAI_API_KEY",
+    description:
+      "Any OpenAI-compatible /audio/speech server (Kokoro-FastAPI, Chatterbox server, Orpheus, local loopback).",
+    defaultBaseUrl: "http://127.0.0.1:8880/v1",
+    models: [
+      {
+        id: "kokoro",
+        label: "Kokoro (Local/Compatible)",
+        note: "Fast self-hosted open-weight voice",
+      },
+      {
+        id: "tts-1",
+        label: "tts-1 (Compatible Alias)",
+        note: "Standard OpenAI-style alias",
+      },
+      {
+        id: "chatterbox",
+        label: "Chatterbox",
+        note: "Expressive uncensored self-hosted TTS",
+      },
+    ],
+    voices: [
+      { id: "onyx", label: "onyx", note: "Deep narrator alias" },
+      { id: "echo", label: "echo", note: "Calm resonant voice" },
+      { id: "fable", label: "fable", note: "Storyteller cadence" },
+      { id: "nova", label: "nova", note: "Bright clear voice" },
+      { id: "shimmer", label: "shimmer", note: "Soft reflective voice" },
+      { id: "alloy", label: "alloy", note: "Neutral balanced voice" },
+    ],
+  },
+];
+
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   textProvider: "mock",
   textModel: "loom-demo-v1",
@@ -501,6 +737,12 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   stepReveal: true,
   showLookaheadPips: true,
   mockLatencyMs: 900,
+  enableVoiceNarration: false,
+  voiceProvider: "off",
+  voiceModel: "",
+  voiceScope: "all",
+  voiceAutoPlay: true,
+  innerVoicesUseNarrator: true,
 };
 
 export interface StoryPreset {
@@ -562,5 +804,11 @@ export function getTextProviderMeta(id: TextProviderId): TextProviderMeta {
 export function getImageProviderMeta(id: ImageProviderId): ImageProviderMeta {
   return (
     IMAGE_PROVIDERS.find((provider) => provider.id === id) ?? IMAGE_PROVIDERS[0]
+  );
+}
+
+export function getVoiceProviderMeta(id: VoiceProviderId): VoiceProviderMeta {
+  return (
+    VOICE_PROVIDERS.find((provider) => provider.id === id) ?? VOICE_PROVIDERS[0]
   );
 }

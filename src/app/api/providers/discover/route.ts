@@ -48,6 +48,12 @@ function getEnvApiKey(provider: ApiKeyProvider): string | undefined {
       );
     case "runware":
       return process.env.RUNWARE_API_KEY?.trim() || undefined;
+    case "elevenlabs":
+      return process.env.ELEVENLABS_API_KEY?.trim() || undefined;
+    case "fish":
+      return process.env.FISH_AUDIO_API_KEY?.trim() || undefined;
+    case "deepinfra":
+      return process.env.DEEPINFRA_API_KEY?.trim() || undefined;
   }
 }
 

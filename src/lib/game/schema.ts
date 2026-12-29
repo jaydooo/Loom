@@ -38,6 +38,21 @@ export const ImageProviderIdSchema = z.enum([
   "custom",
 ]);
 
+export const VoiceProviderIdSchema = z.enum([
+  "off",
+  "elevenlabs",
+  "fish",
+  "google",
+  "deepinfra",
+  "custom",
+]);
+
+export const VoiceScopeSchema = z.enum([
+  "all",
+  "dialogue-only",
+  "narration-only",
+]);
+
 export const PresentationModeSchema = z.enum(["framed-card", "vn-sprite"]);
 
 export const DialogueLayoutSchema = z.enum([
@@ -109,6 +124,14 @@ export const ModelConfigSchema = z.object({
   stepReveal: z.boolean().default(true),
   showLookaheadPips: z.boolean(),
   mockLatencyMs: z.number().int().min(100).max(5000),
+  enableVoiceNarration: z.boolean().default(false),
+  voiceProvider: VoiceProviderIdSchema.default("off"),
+  voiceModel: z.string().max(160).default(""),
+  voiceBaseUrl: z.string().max(400).optional(),
+  narratorVoiceId: z.string().max(160).optional(),
+  voiceScope: VoiceScopeSchema.default("all"),
+  voiceAutoPlay: z.boolean().default(true),
+  innerVoicesUseNarrator: z.boolean().default(true),
 });
 
 // Strict-JSON-safe LLM schemas (no .optional(), .default(), .regex(), .min(), or .max()
@@ -317,6 +340,9 @@ export const ApiKeyProviderSchema = z.enum([
   "custom",
   "fal",
   "runware",
+  "elevenlabs",
+  "fish",
+  "deepinfra",
 ]);
 
 export const ApiKeyBagSchema = z.object({
@@ -327,6 +353,9 @@ export const ApiKeyBagSchema = z.object({
   custom: z.string().max(400).optional(),
   fal: z.string().max(400).optional(),
   runware: z.string().max(400).optional(),
+  elevenlabs: z.string().max(400).optional(),
+  fish: z.string().max(400).optional(),
+  deepinfra: z.string().max(400).optional(),
 });
 
 export const PatchProfileSchema = z.object({
@@ -358,6 +387,16 @@ export const DiscoverModelsSchema = z.object({
   keyOverrides: ApiKeyBagSchema.optional(),
   customBaseUrl: z.string().max(400).optional(),
   search: z.string().max(120).optional(),
+});
+
+export const NarrateBeatSchema = z.object({
+  nodeId: z.string().min(1).max(100),
+  beatKey: z.string().min(1).max(100),
+  text: z.string().trim().min(1).max(2500),
+  speakerType: z.enum(["narration", "dialogue", "voice"]),
+  speakerId: z.string().max(100).optional(),
+  styleHint: z.string().max(200).optional(),
+  modelConfig: ModelConfigSchema.optional(),
 });
 
 export type LLMStatePatchInput = z.infer<typeof LLMStatePatchSchema>;

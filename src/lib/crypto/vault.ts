@@ -9,6 +9,9 @@ const KEY_PROVIDERS: readonly ApiKeyProvider[] = [
   "custom",
   "fal",
   "runware",
+  "elevenlabs",
+  "fish",
+  "deepinfra",
 ];
 
 function deriveVaultKey(): Buffer {

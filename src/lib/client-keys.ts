@@ -1,4 +1,9 @@
-import type { ApiKeyBag, ImageProviderId, TextProviderId } from "./game/types";
+import type {
+  ApiKeyBag,
+  ImageProviderId,
+  TextProviderId,
+  VoiceProviderId,
+} from "./game/types";
 
 const STORAGE_KEY = "loom_api_keys_v1";
 
@@ -35,4 +40,14 @@ export function buildProviderKeyHeaders(
     headers["x-loom-image-key"] = keys[imageProvider] as string;
   }
   return headers;
+}
+
+export function buildVoiceKeyHeader(
+  voiceProvider?: VoiceProviderId
+): Record<string, string> {
+  if (!voiceProvider || voiceProvider === "off") return {};
+  const keys = loadStoredApiKeys();
+  const value = keys[voiceProvider]?.trim();
+  if (!value) return {};
+  return { "x-loom-voice-key": value };
 }

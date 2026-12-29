@@ -3,11 +3,21 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
-import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Loader2,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
 import { useLookaheadEngine } from "@/hooks/useLookaheadEngine";
+import { useVoiceNarrator } from "@/hooks/useVoiceNarrator";
 import { normalizeStats } from "@/lib/game/checks";
-import { DEFAULT_MODEL_CONFIG } from "@/lib/game/model-catalog";
+import {
+  DEFAULT_MODEL_CONFIG,
+  getVoiceProviderMeta,
+} from "@/lib/game/model-catalog";
 import {
   getGearStatBonuses,
   pickDemoProtagonistPortrait,
@@ -28,13 +38,17 @@ import type {
   Story,
   StoryNode,
   StoryVoice,
+  VoiceProviderId,
 } from "@/lib/game/types";
 import { CharacterSheetModal } from "./CharacterSheetModal";
 import {
   buildOrderedBeats,
   DialogueTranscript,
 } from "./DialogueTranscript";
-import { ModelSettingsModal } from "./ModelSettingsModal";
+import {
+  ModelSettingsModal,
+  type SettingsCategory,
+} from "./ModelSettingsModal";
 import { StoryTreeModal } from "./StoryTreeModal";
 
 interface StoryPlayerProps {
@@ -57,6 +71,8 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [activeDialogueIndex, setActiveDialogueIndex] = useState(0);
   const [revealCount, setRevealCount] = useState(2);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialCategory, setSettingsInitialCategory] =
+    useState<SettingsCategory>("pacing");
   const [treeOpen, setTreeOpen] = useState(false);
   const [stateOpen, setStateOpen] = useState(false);
   const [repaintingProtagonist, setRepaintingProtagonist] = useState(false);
@@ -154,6 +170,27 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         : [],
     [currentNode, story]
   );
+
+  const voiceEnabled = Boolean(
+    story?.modelConfig.enableVoiceNarration &&
+      story?.modelConfig.voiceProvider !== "off"
+  );
+
+  const visibleBeatCount = story
+    ? story.modelConfig.stepReveal
+      ? Math.min(Math.max(revealCount, 2), beats.length)
+      : beats.length
+    : 0;
+
+  const narrator = useVoiceNarrator({
+    storyId,
+    nodeId: currentNode?.id ?? null,
+    beats,
+    visibleCount: visibleBeatCount,
+    config: story?.modelConfig ?? null,
+    characters: story?.characters ?? {},
+    enabled: voiceEnabled,
+  });
 
   // Reset reveal progression when entering a new node.
   useEffect(() => {
@@ -613,6 +650,50 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     selectChoice,
   ]);
 
+  const handleToggleVoiceNarration = useCallback(() => {
+    if (!story) return;
+    const cfg = story.modelConfig;
+    if (cfg.enableVoiceNarration && cfg.voiceProvider !== "off") {
+      narrator.stop();
+      void handleSaveModelConfig({ ...cfg, enableVoiceNarration: false });
+      return;
+    }
+
+    if (cfg.voiceProvider !== "off") {
+      void handleSaveModelConfig({ ...cfg, enableVoiceNarration: true });
+      return;
+    }
+
+    // Auto-select the first connected voice-capable provider if one exists.
+    const localKeys = loadStoredApiKeys();
+    const candidates: Array<Exclude<VoiceProviderId, "off">> = [
+      "elevenlabs",
+      "fish",
+      "deepinfra",
+      "google",
+    ];
+    const matched = candidates.find(
+      (provider) =>
+        Boolean(serverStatus?.profileKeys?.[provider]) ||
+        Boolean(serverStatus?.configuredProviders?.[provider]) ||
+        Boolean(localKeys[provider]?.trim())
+    );
+    if (matched) {
+      const meta = getVoiceProviderMeta(matched);
+      void handleSaveModelConfig({
+        ...cfg,
+        enableVoiceNarration: true,
+        voiceProvider: matched,
+        voiceModel: cfg.voiceModel || meta.models[0]?.id || "",
+        narratorVoiceId: cfg.narratorVoiceId || meta.voices[0]?.id || "",
+      });
+      return;
+    }
+
+    setSettingsInitialCategory("voice");
+    setSettingsOpen(true);
+  }, [story, serverStatus, narrator, handleSaveModelConfig]);
+
   if (loading) {
     return (
       <main className="flex min-h-[100dvh] items-center justify-center bg-[#0d0c0b] text-[#9c9486]">
@@ -713,10 +794,10 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       <div className="relative z-30 flex h-[33dvh] min-h-[210px] max-h-[290px] shrink-0 flex-col justify-between p-3 sm:p-4 md:z-10 md:h-full md:max-h-none md:min-h-0 md:flex-1 md:p-5 lg:p-6">
         {/* Top-left atmospheric brass / newsprint place plate */}
         <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0 space-y-1 drop-shadow-[0_2px_12px_rgba(0,0,0,0.94)]">
+          <div className="min-w-0 flex-1 space-y-1 drop-shadow-[0_2px_12px_rgba(0,0,0,0.94)]">
             <Link
               href="/"
-              className="inline-flex min-h-[38px] items-center gap-1.5 font-display text-sm font-medium uppercase tracking-[0.12em] text-[#ebe3d4]/95 transition-colors hover:text-[#f8f3e8]"
+              className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 font-display text-sm font-medium uppercase tracking-[0.12em] text-[#ebe3d4]/95 transition-colors hover:text-[#f8f3e8]"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[#c95d43]" />
               <span className="truncate">{story.title}</span>
@@ -725,7 +806,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               <span className="loom-cut-corner-sm inline-flex items-center border border-[#d9a952]/55 bg-[#16130f]/90 px-1.5 py-0.5 font-mono text-[0.68rem] font-medium uppercase tracking-[0.14em] text-[#e8be6c]">
                 TURN {turnLabel}
               </span>
-              <span className="truncate font-display text-[0.72rem] uppercase tracking-[0.16em] text-[#dfd6c5]/90">
+              <span className="max-w-full truncate font-display text-[0.72rem] uppercase tracking-[0.16em] text-[#dfd6c5]/90">
                 {location?.name ?? currentNode.locationId}
                 {generatingArt ? ` · painting ${generatingArt}` : ""}
               </span>
@@ -737,7 +818,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             <button
               type="button"
               onClick={() => setStateOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
+              className="min-h-[42px] px-2 transition-colors hover:bg-[#221d18]"
             >
               Sheet
             </button>
@@ -745,15 +826,36 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             <button
               type="button"
               onClick={() => setTreeOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
+              className="min-h-[42px] px-2 transition-colors hover:bg-[#221d18]"
             >
               Log
             </button>
             <span className="h-4 w-px bg-[#3a332b]" aria-hidden="true" />
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="min-h-[42px] px-2.5 transition-colors hover:bg-[#221d18]"
+              onClick={handleToggleVoiceNarration}
+              aria-label={
+                voiceEnabled ? "Mute voice narration" : "Enable voice narration"
+              }
+              title={voiceEnabled ? "Voice On" : "Voice Off"}
+              className={`inline-flex min-h-[42px] items-center justify-center px-2 transition-colors hover:bg-[#221d18] ${
+                voiceEnabled ? "text-[#e9c476]" : "text-[#b5aa98]"
+              }`}
+            >
+              {voiceEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+            <span className="h-4 w-px bg-[#3a332b]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialCategory("pacing");
+                setSettingsOpen(true);
+              }}
+              className="min-h-[42px] px-2 transition-colors hover:bg-[#221d18]"
             >
               Menu
             </button>
@@ -862,7 +964,27 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={handleToggleVoiceNarration}
+                aria-pressed={voiceEnabled}
+                className={`loom-cut-corner-sm inline-flex items-center gap-1.5 border px-2.5 py-1 font-display text-[0.72rem] font-semibold uppercase tracking-[0.14em] shadow-[0_8px_20px_rgba(0,0,0,0.55)] transition-colors ${
+                  voiceEnabled
+                    ? "border-[#d9a952]/75 bg-[#221b11]/95 text-[#e9c476] hover:border-[#e9c476]"
+                    : "border-[#3a332b] bg-[#161411]/95 text-[#e6dfd1] hover:border-[#d9a952] hover:bg-[#201c15]"
+                }`}
+              >
+                {voiceEnabled ? (
+                  <Volume2 className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>{voiceEnabled ? "Voice On" : "Voice Off"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialCategory("pacing");
+                  setSettingsOpen(true);
+                }}
                 className="loom-cut-corner-sm border border-[#3a332b] bg-[#161411]/95 px-2.5 py-1 font-display text-[0.72rem] font-semibold uppercase tracking-[0.14em] text-[#e6dfd1] shadow-[0_8px_20px_rgba(0,0,0,0.55)] transition-colors hover:border-[#5cb6d4] hover:bg-[#141d21]"
               >
                 Settings
@@ -963,6 +1085,33 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           </div>
 
           <div className="loom-scroll min-h-0 flex-1 overflow-y-auto">
+            {narrator.audioError ? (
+              <div className="flex items-center justify-between gap-3 border-b border-[#5e2a25] bg-[#211312]/95 px-4 py-2 text-xs text-[#f0bdb8] sm:px-7">
+                <span className="min-w-0 truncate font-serif italic">
+                  {narrator.audioError}
+                </span>
+                <div className="flex shrink-0 items-center gap-3 font-mono text-[0.65rem] uppercase tracking-[0.12em]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      narrator.clearAudioError();
+                      setSettingsInitialCategory("voice");
+                      setSettingsOpen(true);
+                    }}
+                    className="text-[#e9c476] hover:text-[#faf4e8]"
+                  >
+                    Voice Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={narrator.clearAudioError}
+                    className="text-[#a99e90] hover:text-[#faf4e8]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <DialogueTranscript
               story={story}
               lineageNodes={lineageNodes}
@@ -983,6 +1132,10 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               onAdvanceBeat={advanceBeat}
               onSkipToChoices={skipToChoices}
               sceneHeadingRef={sceneHeadingRef}
+              voiceEnabled={voiceEnabled}
+              playingBeatKey={narrator.playingBeatKey}
+              loadingBeatKey={narrator.loadingBeatKey}
+              onTogglePlayBeat={narrator.playBeat}
             />
           </div>
         </aside>
@@ -991,6 +1144,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       <ModelSettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        initialCategory={settingsInitialCategory}
         modelConfig={config}
         serverStatus={serverStatus}
         onSaveConfig={handleSaveModelConfig}

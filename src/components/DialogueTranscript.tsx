@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { Loader2, Square, Volume2 } from "lucide-react";
 import type { BranchState } from "@/hooks/useLookaheadEngine";
 import {
   calculate2d6Odds,
@@ -22,7 +23,7 @@ import type {
 } from "@/lib/game/types";
 import { DiceRollOverlay } from "./DiceRollOverlay";
 
-type Beat =
+export type Beat =
   | { kind: "narration"; text: string }
   | { kind: "dialogue"; dialogueIndex: number; speakerId: string; text: string }
   | { kind: "voice"; voice: InnerVoiceLine };
@@ -150,6 +151,49 @@ interface DialogueTranscriptProps {
   onAdvanceBeat: () => void;
   onSkipToChoices: () => void;
   sceneHeadingRef: RefObject<HTMLHeadingElement | null>;
+  voiceEnabled?: boolean;
+  playingBeatKey?: string | null;
+  loadingBeatKey?: string | null;
+  onTogglePlayBeat?: (beatKey: string) => void;
+}
+
+function BeatVoiceButton({
+  beatKey,
+  playingBeatKey,
+  loadingBeatKey,
+  onToggle,
+}: {
+  beatKey: string;
+  playingBeatKey?: string | null;
+  loadingBeatKey?: string | null;
+  onToggle: (key: string) => void;
+}) {
+  const isPlaying = playingBeatKey === beatKey;
+  const isLoading = loadingBeatKey === beatKey;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(beatKey);
+      }}
+      aria-label={isPlaying ? "Stop line audio" : "Play line audio"}
+      title={isPlaying ? "Stop audio" : "Play line"}
+      className={`ml-2 inline-flex h-5 w-5 shrink-0 translate-y-[2px] items-center justify-center rounded-sm transition-colors focus-visible:outline-1 focus-visible:outline-[#d9a952] ${
+        isPlaying || isLoading
+          ? "text-[#e9c476]"
+          : "text-[#6f675b] hover:text-[#dfd6c5]"
+      }`}
+    >
+      {isLoading ? (
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+      ) : isPlaying ? (
+        <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+      ) : (
+        <Volume2 className="h-3 w-3" aria-hidden="true" />
+      )}
+    </button>
+  );
 }
 
 export function DialogueTranscript({
@@ -172,6 +216,10 @@ export function DialogueTranscript({
   onAdvanceBeat,
   onSkipToChoices,
   sceneHeadingRef,
+  voiceEnabled = false,
+  playingBeatKey,
+  loadingBeatKey,
+  onTogglePlayBeat,
 }: DialogueTranscriptProps) {
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -310,12 +358,21 @@ export function DialogueTranscript({
         <div className="space-y-3.5">
           {visibleBeats.map((beat, idx) => {
             if (beat.kind === "narration") {
+              const beatKey = `${currentNode.id}-n`;
               return (
                 <p
-                  key={`${currentNode.id}-n`}
+                  key={beatKey}
                   className="loom-beat-enter loom-prose font-serif text-[0.95rem] leading-[1.7] text-[#e1dacb]"
                 >
                   {beat.text}
+                  {voiceEnabled && onTogglePlayBeat ? (
+                    <BeatVoiceButton
+                      beatKey={beatKey}
+                      playingBeatKey={playingBeatKey}
+                      loadingBeatKey={loadingBeatKey}
+                      onToggle={onTogglePlayBeat}
+                    />
+                  ) : null}
                 </p>
               );
             }
@@ -323,9 +380,10 @@ export function DialogueTranscript({
             if (beat.kind === "dialogue") {
               const speaker = story.characters[beat.speakerId];
               const isFocused = beat.dialogueIndex === activeDialogueIndex;
+              const beatKey = `${currentNode.id}-d-${beat.dialogueIndex}`;
               return (
                 <p
-                  key={`${currentNode.id}-d-${beat.dialogueIndex}`}
+                  key={beatKey}
                   onClick={() => onSelectDialogueIndex(beat.dialogueIndex)}
                   className={`loom-beat-enter loom-prose cursor-pointer font-serif text-[0.95rem] leading-[1.7] transition-colors ${
                     isFocused ? "text-[#f4efe3]" : "text-[#e1dacb] hover:text-[#f4efe3]"
@@ -339,14 +397,23 @@ export function DialogueTranscript({
                   </span>
                   <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
                   &ldquo;{beat.text}&rdquo;
+                  {voiceEnabled && onTogglePlayBeat ? (
+                    <BeatVoiceButton
+                      beatKey={beatKey}
+                      playingBeatKey={playingBeatKey}
+                      loadingBeatKey={loadingBeatKey}
+                      onToggle={onTogglePlayBeat}
+                    />
+                  ) : null}
                 </p>
               );
             }
 
             const attr = getVoiceMeta(storyVoices, beat.voice.stat);
+            const beatKey = `${currentNode.id}-v-${idx}`;
             return (
               <p
-                key={`${currentNode.id}-v-${idx}`}
+                key={beatKey}
                 className="loom-beat-enter loom-prose font-serif text-[0.95rem] leading-[1.7] text-[#eae3d5]"
               >
                 <span
@@ -363,6 +430,14 @@ export function DialogueTranscript({
                 ) : null}
                 <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
                 {beat.voice.text}
+                {voiceEnabled && onTogglePlayBeat ? (
+                  <BeatVoiceButton
+                    beatKey={beatKey}
+                    playingBeatKey={playingBeatKey}
+                    loadingBeatKey={loadingBeatKey}
+                    onToggle={onTogglePlayBeat}
+                  />
+                ) : null}
               </p>
             );
           })}

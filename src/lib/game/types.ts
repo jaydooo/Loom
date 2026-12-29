@@ -32,6 +32,16 @@ export type ImageProviderId =
   | "openrouter"
   | "custom";
 
+export type VoiceProviderId =
+  | "off"
+  | "elevenlabs"
+  | "fish"
+  | "google"
+  | "deepinfra"
+  | "custom";
+
+export type VoiceScope = "all" | "dialogue-only" | "narration-only";
+
 export type PresentationMode = "framed-card" | "vn-sprite";
 
 export type DialogueLayout = "disco-tape" | "sleeper-feed" | "bottom-stage";
@@ -163,6 +173,14 @@ export interface ModelConfig {
   stepReveal: boolean;
   showLookaheadPips: boolean;
   mockLatencyMs: number;
+  enableVoiceNarration: boolean;
+  voiceProvider: VoiceProviderId;
+  voiceModel: string;
+  voiceBaseUrl?: string;
+  narratorVoiceId?: string;
+  voiceScope: VoiceScope;
+  voiceAutoPlay: boolean;
+  innerVoicesUseNarrator: boolean;
 }
 
 export interface CharacterProfile {
@@ -173,6 +191,7 @@ export interface CharacterProfile {
   visualPrompt: string;
   accentColor: string;
   portraits: Partial<Record<Expression, string>>;
+  voiceId?: string;
 }
 
 export interface LocationProfile {
@@ -339,6 +358,9 @@ export interface ServerStatus {
     custom: boolean;
     fal: boolean;
     runware: boolean;
+    elevenlabs: boolean;
+    fish: boolean;
+    deepinfra: boolean;
   };
   profileKeys: ApiKeyHints;
   defaultModelConfig: ModelConfig | null;
@@ -352,6 +374,9 @@ export interface ApiKeyBag {
   custom?: string;
   fal?: string;
   runware?: string;
+  elevenlabs?: string;
+  fish?: string;
+  deepinfra?: string;
 }
 
 export interface DiscoveredModel {
@@ -366,6 +391,7 @@ export interface ProviderDiscoveryResult {
   ok: boolean;
   textModels: DiscoveredModel[];
   imageModels: DiscoveredModel[];
+  voices?: DiscoveredModel[];
   error?: string;
   fetchedAt: string;
 }

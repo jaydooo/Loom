@@ -1,0 +1,126 @@
+import fs from "node:fs/promises";
+import { NextResponse } from "next/server";
+import { getAuthContext } from "@/lib/auth";
+import { MissingApiKeyError } from "@/lib/ai/providers";
+import {
+  buildAudioCacheKey,
+  resolveVoiceIdForRole,
+  synthesizeSpeech,
+} from "@/lib/ai/voice-synthesis";
+import { NarrateBeatSchema } from "@/lib/game/schema";
+import { getStoryStore } from "@/lib/storage";
+import { getLocalAssetPath } from "@/lib/storage/file-store";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const parsed = NarrateBeatSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid narration request.", issues: parsed.error.issues },
+      { status: 400 }
+    );
+  }
+
+  const store = getStoryStore();
+  const story = await store.getStory(id, auth.user.id);
+  if (!story) {
+    return NextResponse.json({ error: "Story not found." }, { status: 404 });
+  }
+
+  const effectiveConfig = parsed.data.modelConfig ?? story.modelConfig;
+  if (effectiveConfig.voiceProvider === "off") {
+    return NextResponse.json(
+      { error: "Voice narration is disabled for this story." },
+      { status: 400 }
+    );
+  }
+
+  const provider = effectiveConfig.voiceProvider;
+  const headerVoiceKey = request.headers.get("x-loom-voice-key")?.trim() || undefined;
+  const profile = !headerVoiceKey ? await store.getProfile(auth.user.id) : null;
+  const apiKeyOverride = headerVoiceKey || profile?.apiKeys[provider];
+
+  const characterVoiceId =
+    parsed.data.speakerType === "dialogue" && parsed.data.speakerId
+      ? story.characters[parsed.data.speakerId]?.voiceId
+      : undefined;
+
+  const voiceId = resolveVoiceIdForRole({
+    provider,
+    model: effectiveConfig.voiceModel,
+    narratorVoiceId: effectiveConfig.narratorVoiceId,
+    innerVoicesUseNarrator: effectiveConfig.innerVoicesUseNarrator ?? true,
+    speakerType: parsed.data.speakerType,
+    speakerId: parsed.data.speakerId,
+    characterVoiceId,
+  });
+
+  const hash = buildAudioCacheKey({
+    nodeId: parsed.data.nodeId,
+    beatKey: parsed.data.beatKey,
+    provider,
+    model: effectiveConfig.voiceModel || "",
+    voiceId,
+    text: parsed.data.text,
+  });
+
+  const defaultExt = provider === "google" ? "wav" : "mp3";
+  const candidateKey = `audio_${hash}.${defaultExt}`;
+
+  if (store.backend === "local") {
+    const localPath = getLocalAssetPath(id, candidateKey);
+    if (localPath) {
+      const exists = await fs
+        .access(localPath)
+        .then(() => true)
+        .catch(() => false);
+      if (exists) {
+        return NextResponse.json({
+          url: `/api/assets/${id}/${candidateKey}`,
+          voiceId,
+          cached: true,
+        });
+      }
+    }
+  }
+
+  try {
+    const { bytes, contentType, ext } = await synthesizeSpeech({
+      provider,
+      model: effectiveConfig.voiceModel || "",
+      voiceId,
+      text: parsed.data.text,
+      apiKey: apiKeyOverride,
+      customBaseUrl: effectiveConfig.voiceBaseUrl,
+      styleHint: parsed.data.styleHint,
+    });
+
+    const fileKey = `audio_${hash}.${ext}`;
+    const url = await store.saveAsset(id, fileKey, bytes, contentType);
+    return NextResponse.json({ url, voiceId, cached: false });
+  } catch (err) {
+    if (err instanceof MissingApiKeyError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    const message =
+      err instanceof Error ? err.message : "Voice synthesis failed.";
+    return NextResponse.json({ error: message }, { status: 502 });
+  }
+}

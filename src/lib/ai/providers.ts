@@ -119,6 +119,51 @@ export function getFalApiKey(override?: string): string {
   return key;
 }
 
+export function getElevenLabsApiKey(override?: string): string {
+  const key = override?.trim() || process.env.ELEVENLABS_API_KEY?.trim();
+  if (!key) throw new MissingApiKeyError("ElevenLabs", "ELEVENLABS_API_KEY");
+  return key;
+}
+
+export function getFishAudioApiKey(override?: string): string {
+  const key = override?.trim() || process.env.FISH_AUDIO_API_KEY?.trim();
+  if (!key) throw new MissingApiKeyError("Fish Audio", "FISH_AUDIO_API_KEY");
+  return key;
+}
+
+export function getDeepInfraApiKey(override?: string): string {
+  const key = override?.trim() || process.env.DEEPINFRA_API_KEY?.trim();
+  if (!key) throw new MissingApiKeyError("DeepInfra", "DEEPINFRA_API_KEY");
+  return key;
+}
+
+export const DEFAULT_CUSTOM_VOICE_BASE_URL = "http://127.0.0.1:8880/v1";
+
+export function getCustomVoiceBaseUrl(override?: string): string {
+  const raw =
+    override?.trim() ||
+    process.env.CUSTOM_VOICE_BASE_URL?.trim() ||
+    DEFAULT_CUSTOM_VOICE_BASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      `Invalid custom Voice Base URL: "${raw}". Provide a full URL such as http://127.0.0.1:8880/v1 or https://your-host/v1.`
+    );
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "https:") {
+    return parsed.href.replace(/\/+$/, "");
+  }
+  if (protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
+    return parsed.href.replace(/\/+$/, "");
+  }
+  throw new Error(
+    `Unsafe custom Voice Base URL protocol (${parsed.protocol}) for "${parsed.hostname}". Use https:// or a loopback address (localhost, 127.0.0.1, [::1]).`
+  );
+}
+
 export function resolveTextModel(
   provider: Exclude<TextProviderId, "mock">,
   modelId: string,

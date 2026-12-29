@@ -5,8 +5,10 @@ import {
   IMAGE_PROVIDERS,
   KEY_PROVIDER_CONNECTIONS,
   TEXT_PROVIDERS,
+  VOICE_PROVIDERS,
   getImageProviderMeta,
   getTextProviderMeta,
+  getVoiceProviderMeta,
 } from "@/lib/game/model-catalog";
 import { loadStoredApiKeys, saveStoredApiKeys } from "@/lib/client-keys";
 import type {
@@ -18,12 +20,23 @@ import type {
   ProviderDiscoveryResult,
   ServerStatus,
   TextProviderId,
+  VoiceProviderId,
+  VoiceScope,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
+
+export type SettingsCategory =
+  | "pacing"
+  | "connections"
+  | "text"
+  | "painting"
+  | "voice"
+  | "account";
 
 interface ModelSettingsModalProps {
   open: boolean;
   onClose: () => void;
+  initialCategory?: SettingsCategory;
   modelConfig: ModelConfig;
   serverStatus: ServerStatus | null;
   backdropImageUrl?: string;
@@ -34,9 +47,10 @@ interface ModelSettingsModalProps {
   onRegenerateBranches?: () => void;
 }
 
-type Category = "pacing" | "connections" | "text" | "painting" | "account";
+type Category = SettingsCategory;
 
 const DEFAULT_CUSTOM_URL = "https://api.refuseless.com/v1";
+const DEFAULT_CUSTOM_VOICE_URL = "http://127.0.0.1:8880/v1";
 
 // Module-level cache keeps reopening Settings instant during a session.
 const discoveredCatalogCache: Partial<
@@ -51,6 +65,9 @@ const PROVIDER_LABELS: Record<ApiKeyProvider, string> = {
   custom: "Custom (OpenAI-Compatible)",
   anthropic: "Anthropic Claude",
   fal: "fal.ai",
+  elevenlabs: "ElevenLabs",
+  fish: "Fish Audio",
+  deepinfra: "DeepInfra",
 };
 
 function ArrowStepperRow({
@@ -192,6 +209,7 @@ function mergeModelsForPicker(
 export function ModelSettingsModal({
   open,
   onClose,
+  initialCategory = "pacing",
   modelConfig,
   serverStatus,
   backdropImageUrl,
@@ -201,7 +219,7 @@ export function ModelSettingsModal({
   onRetryFailed,
   onRegenerateBranches,
 }: ModelSettingsModalProps) {
-  const [category, setCategory] = useState<Category>("pacing");
+  const [category, setCategory] = useState<Category>(initialCategory);
   const [draft, setDraft] = useState<ModelConfig>(modelConfig);
   const [keys, setKeys] = useState<ApiKeyBag>({});
   const [syncedKeyInputs, setSyncedKeyInputs] = useState<ApiKeyBag>({});
@@ -371,7 +389,7 @@ export function ModelSettingsModal({
       setTextModelFilter("");
       setImageModelFilter("");
       setDiscoveredCatalog({ ...discoveredCatalogCache });
-      setCategory("pacing");
+      setCategory(initialCategory);
     }
 
     if (!autoScanRanRef.current && serverStatus?.authenticated) {
@@ -400,10 +418,45 @@ export function ModelSettingsModal({
         });
       }
     }
-  }, [open, modelConfig, serverStatus, runDiscovery]);
+  }, [open, initialCategory, modelConfig, serverStatus, runDiscovery]);
 
   const textMeta = getTextProviderMeta(draft.textProvider);
   const imageMeta = getImageProviderMeta(draft.imageProvider);
+  const voiceMeta = getVoiceProviderMeta(draft.voiceProvider);
+
+  const cycleVoiceProvider = (dir: 1 | -1) => {
+    const idx = VOICE_PROVIDERS.findIndex((p) => p.id === draft.voiceProvider);
+    const next =
+      VOICE_PROVIDERS[
+        (idx + dir + VOICE_PROVIDERS.length) % VOICE_PROVIDERS.length
+      ];
+    const discoveredVoice =
+      next.id !== "off"
+        ? discoveredCatalog[next.id as ApiKeyProvider]?.voices?.[0]?.id
+        : undefined;
+    setDraft((prev) => ({
+      ...prev,
+      voiceProvider: next.id as VoiceProviderId,
+      enableVoiceNarration: next.id !== "off",
+      voiceModel: next.models[0]?.id ?? "",
+      narratorVoiceId: discoveredVoice ?? next.voices[0]?.id ?? "",
+      ...(next.id === "custom"
+        ? {
+            voiceBaseUrl:
+              prev.voiceBaseUrl?.trim() || DEFAULT_CUSTOM_VOICE_URL,
+          }
+        : {}),
+    }));
+  };
+
+  const cycleVoiceScope = (dir: 1 | -1) => {
+    const order: VoiceScope[] = ["all", "dialogue-only", "narration-only"];
+    const idx = Math.max(0, order.indexOf(draft.voiceScope));
+    setDraft((prev) => ({
+      ...prev,
+      voiceScope: order[(idx + dir + order.length) % order.length],
+    }));
+  };
 
   const cycleTextProvider = (dir: 1 | -1) => {
     const idx = TEXT_PROVIDERS.findIndex((p) => p.id === draft.textProvider);
@@ -705,6 +758,28 @@ export function ModelSettingsModal({
     [serverStatus, keys, syncedKeyInputs, clearedKeys]
   );
 
+  const connectedVoiceProviders = useMemo(
+    () =>
+      VOICE_PROVIDERS.filter(
+        (p) => p.id === "off" || hasAnyKeyForProvider(p.id as ApiKeyProvider)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [serverStatus, keys, syncedKeyInputs, clearedKeys]
+  );
+
+  const mergedVoiceOptions = useMemo(() => {
+    if (draft.voiceProvider === "off") return [];
+    return mergeModelsForPicker(
+      discoveredCatalog[draft.voiceProvider as ApiKeyProvider]?.voices,
+      voiceMeta.voices
+    );
+  }, [draft.voiceProvider, discoveredCatalog, voiceMeta.voices]);
+
+  const voiceKeyStatus =
+    draft.voiceProvider === "off"
+      ? "Disabled"
+      : resolveKeyStatus(draft.voiceProvider as ApiKeyProvider);
+
   const mergedTextModels = useMemo(() => {
     if (draft.textProvider === "mock") {
       return mergeModelsForPicker([], textMeta.models);
@@ -752,6 +827,7 @@ export function ModelSettingsModal({
     { id: "connections", label: "API Keys" },
     { id: "text", label: "Text Model" },
     { id: "painting", label: "Painting Model" },
+    { id: "voice", label: "Voice" },
     { id: "account", label: "Account & Sync" },
   ];
 
@@ -889,12 +965,13 @@ export function ModelSettingsModal({
                   const hasSaved = Boolean(serverStatus?.profileKeys?.[provider]);
                   const markedClear = clearedKeys.includes(provider);
                   const pendingVal = syncedKeyInputs[provider] ?? "";
-                  const capabilities =
-                    conn.supportsText && conn.supportsImage
-                      ? "Text + Painting"
-                      : conn.supportsText
-                        ? "Text only"
-                        : "Painting only";
+                  const capabilities = [
+                    conn.supportsText ? "Text" : null,
+                    conn.supportsImage ? "Painting" : null,
+                    conn.supportsVoice ? "Voice" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" + ");
                   const canScan =
                     Boolean(pendingVal.trim()) ||
                     hasAnyKeyForProvider(provider) ||
@@ -1020,10 +1097,13 @@ export function ModelSettingsModal({
                                 conn.supportsImage
                                   ? `${result.imageModels.length} painting`
                                   : null,
+                                conn.supportsVoice && result.voices
+                                  ? `${result.voices.length} voices`
+                                  : null,
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}{" "}
-                              models ready
+                              ready
                             </span>
                           ) : (
                             <span className="font-serif text-xs text-[#f0bdb8]">
@@ -1068,6 +1148,32 @@ export function ModelSettingsModal({
                                   {isSelectedImage
                                     ? "◆ Painting"
                                     : "Use for Painting"}
+                                </button>
+                              ) : null}
+                              {conn.supportsVoice ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const vMeta = getVoiceProviderMeta(
+                                      provider as VoiceProviderId
+                                    );
+                                    setDraft((prev) => ({
+                                      ...prev,
+                                      enableVoiceNarration: true,
+                                      voiceProvider: provider as VoiceProviderId,
+                                      voiceModel: vMeta.models[0]?.id ?? "",
+                                      narratorVoiceId:
+                                        result.voices?.[0]?.id ??
+                                        vMeta.voices[0]?.id ??
+                                        "",
+                                    }));
+                                  }}
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  {draft.voiceProvider === provider &&
+                                  draft.enableVoiceNarration
+                                    ? "◆ Voice"
+                                    : "Use for Voice"}
                                 </button>
                               ) : null}
                             </div>
@@ -1736,6 +1842,395 @@ export function ModelSettingsModal({
                       </div>
                     );
                   })()
+                ) : null}
+              </>
+            ) : null}
+
+            {category === "voice" ? (
+              <>
+                <SwitchRow
+                  label="Voice Narration"
+                  description="Speak scene prose, inner voices, and NPC dialogue. Toggle on or off anytime mid-story without re-rolling choices."
+                  checked={
+                    draft.enableVoiceNarration && draft.voiceProvider !== "off"
+                  }
+                  onToggle={() =>
+                    setDraft((prev) => {
+                      const currentlyOn =
+                        prev.enableVoiceNarration &&
+                        prev.voiceProvider !== "off";
+                      if (currentlyOn) {
+                        return { ...prev, enableVoiceNarration: false };
+                      }
+                      if (prev.voiceProvider !== "off") {
+                        return { ...prev, enableVoiceNarration: true };
+                      }
+                      const firstConnected = connectedVoiceProviders.find(
+                        (p) => p.id !== "off"
+                      );
+                      const target = firstConnected ?? getVoiceProviderMeta("elevenlabs");
+                      return {
+                        ...prev,
+                        enableVoiceNarration: true,
+                        voiceProvider: target.id as VoiceProviderId,
+                        voiceModel: target.models[0]?.id ?? "",
+                        narratorVoiceId: target.voices[0]?.id ?? "",
+                      };
+                    })
+                  }
+                />
+
+                <ArrowStepperRow
+                  label="Voice Provider"
+                  description={`Status: ${voiceKeyStatus}. Audio generates lazily only for visited beats and caches for free replays.`}
+                  valueLabel={voiceMeta.label}
+                  onPrev={() => cycleVoiceProvider(-1)}
+                  onNext={() => cycleVoiceProvider(1)}
+                />
+
+                {connectedVoiceProviders.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-4">
+                    <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                      Connected:
+                    </span>
+                    {connectedVoiceProviders.map((provider) => {
+                      const active = draft.voiceProvider === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          onClick={() => {
+                            const discoveredVoice =
+                              provider.id !== "off"
+                                ? discoveredCatalog[
+                                    provider.id as ApiKeyProvider
+                                  ]?.voices?.[0]?.id
+                                : undefined;
+                            setDraft((prev) => ({
+                              ...prev,
+                              voiceProvider: provider.id as VoiceProviderId,
+                              enableVoiceNarration: provider.id !== "off",
+                              voiceModel: provider.models[0]?.id ?? "",
+                              narratorVoiceId:
+                                discoveredVoice ??
+                                provider.voices[0]?.id ??
+                                "",
+                            }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 font-display text-xs uppercase tracking-[0.14em] transition-colors ${
+                            active
+                              ? "font-semibold text-[#e9c476]"
+                              : "text-[#9c9486] hover:text-[#faf4e8]"
+                          }`}
+                        >
+                          {active ? <span aria-hidden="true">◆</span> : null}
+                          <span>
+                            {provider.id === "off"
+                              ? "Off"
+                              : provider.label.replace(
+                                  " (OpenAI-Compatible TTS)",
+                                  ""
+                                )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {draft.voiceProvider !== "off" ? (
+                  <>
+                    <ArrowStepperRow
+                      label="Narration Scope"
+                      description="Choose whether to voice the full cast, spoken dialogue only, or narrator prose only."
+                      valueLabel={
+                        draft.voiceScope === "dialogue-only"
+                          ? "Dialogue Only"
+                          : draft.voiceScope === "narration-only"
+                            ? "Narrator Only"
+                            : "Narrator + Cast"
+                      }
+                      onPrev={() => cycleVoiceScope(-1)}
+                      onNext={() => cycleVoiceScope(1)}
+                    />
+
+                    <ArrowStepperRow
+                      label="Inner Voices"
+                      description="Share the narrator's voice like Disco Elysium, or assign distinct voices to each inner voice."
+                      valueLabel={
+                        draft.innerVoicesUseNarrator
+                          ? "Share Narrator"
+                          : "Distinct Voices"
+                      }
+                      onPrev={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          innerVoicesUseNarrator: !p.innerVoicesUseNarrator,
+                        }))
+                      }
+                      onNext={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          innerVoicesUseNarrator: !p.innerVoicesUseNarrator,
+                        }))
+                      }
+                    />
+
+                    <SwitchRow
+                      label="Auto-Play Lines"
+                      description="Speak each newly revealed line automatically while prefetching the next line in the scene."
+                      checked={draft.voiceAutoPlay}
+                      onToggle={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          voiceAutoPlay: !p.voiceAutoPlay,
+                        }))
+                      }
+                    />
+
+                    {draft.voiceProvider === "custom" ? (
+                      <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                        <label
+                          htmlFor="settings-voice-base-url"
+                          className="min-w-0"
+                        >
+                          <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                            Voice Base URL
+                          </span>
+                          <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                            OpenAI-compatible /audio/speech endpoint (HTTPS or local loopback like Kokoro-FastAPI).
+                          </span>
+                        </label>
+                        <input
+                          id="settings-voice-base-url"
+                          type="url"
+                          value={draft.voiceBaseUrl ?? DEFAULT_CUSTOM_VOICE_URL}
+                          placeholder={DEFAULT_CUSTOM_VOICE_URL}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              voiceBaseUrl: e.target.value,
+                            }))
+                          }
+                          className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                      <label
+                        htmlFor="settings-voice-model"
+                        className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]"
+                      >
+                        Voice Model
+                      </label>
+                      <input
+                        id="settings-voice-model"
+                        type="text"
+                        value={draft.voiceModel}
+                        placeholder={voiceMeta.models[0]?.id ?? ""}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            voiceModel: e.target.value,
+                          }))
+                        }
+                        className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
+                      />
+                    </div>
+
+                    {voiceMeta.models.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-4">
+                        <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                          Presets:
+                        </span>
+                        {voiceMeta.models.map((m) => {
+                          const active =
+                            (draft.voiceModel || voiceMeta.models[0]?.id) === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  voiceModel: m.id,
+                                }))
+                              }
+                              title={m.note}
+                              className={`inline-flex items-center gap-1.5 font-mono text-[0.7rem] transition-colors ${
+                                active
+                                  ? "font-semibold text-[#e9c476]"
+                                  : "text-[#9c9486] hover:text-[#faf4e8]"
+                              }`}
+                            >
+                              {active ? <span aria-hidden="true">◆</span> : null}
+                              <span>{m.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    <div className="space-y-3 py-5">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                        <label
+                          htmlFor="settings-narrator-voice"
+                          className="min-w-0"
+                        >
+                          <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                            Narrator Voice
+                          </span>
+                          <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                            Pick a voice below or paste any custom voice / reference ID. NPCs auto-cast from the rest of the roster.
+                          </span>
+                        </label>
+                        <input
+                          id="settings-narrator-voice"
+                          type="text"
+                          value={draft.narratorVoiceId ?? ""}
+                          placeholder={voiceMeta.voices[0]?.id || "Default voice"}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              narratorVoiceId: e.target.value,
+                            }))
+                          }
+                          className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
+                        />
+                      </div>
+
+                      {mergedVoiceOptions.length > 0 ? (
+                        <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                          {mergedVoiceOptions.map((voice) => {
+                            const active =
+                              (draft.narratorVoiceId ??
+                                voiceMeta.voices[0]?.id ??
+                                "") === voice.id;
+                            return (
+                              <button
+                                key={voice.id || "default-voice"}
+                                type="button"
+                                onClick={() =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    narratorVoiceId: voice.id,
+                                  }))
+                                }
+                                className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`text-[0.65rem] ${
+                                        active
+                                          ? "text-[#e9c476]"
+                                          : "text-transparent"
+                                      }`}
+                                    >
+                                      ◆
+                                    </span>
+                                    <span
+                                      className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                        active
+                                          ? "font-semibold text-[#faf4e8]"
+                                          : "text-[#d6ccba]"
+                                      }`}
+                                    >
+                                      {voice.label}
+                                    </span>
+                                  </div>
+                                  <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                    {voice.id || "default"}
+                                    {voice.note ? ` · ${voice.note}` : ""}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
+                                    voice.source === "live"
+                                      ? "text-[#d9a952]"
+                                      : "text-[#6f675b]"
+                                  }`}
+                                >
+                                  {voice.source === "live" ? "LIVE" : "PRESET"}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {(() => {
+                      const provider = draft.voiceProvider as ApiKeyProvider;
+                      const syncedHint = serverStatus?.profileKeys?.[provider];
+                      const markedClear = clearedKeys.includes(provider);
+                      const isScanning = Boolean(discoveringProviders[provider]);
+                      return (
+                        <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                          <label
+                            htmlFor="settings-voice-key"
+                            className="min-w-0"
+                          >
+                            <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                              Synced API Key
+                            </span>
+                            <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                              {voiceMeta.envVar} &mdash; encrypted in your profile, shared across devices.
+                            </span>
+                          </label>
+                          <div className="flex w-full flex-wrap items-center gap-3 sm:max-w-sm">
+                            <input
+                              id="settings-voice-key"
+                              type="password"
+                              value={syncedKeyInputs[provider] ?? ""}
+                              placeholder={
+                                syncedHint && !markedClear
+                                  ? `Synced (${syncedHint})`
+                                  : serverStatus?.configuredProviders[provider]
+                                    ? "Configured on server"
+                                    : "Paste key..."
+                              }
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setSyncedKeyInputs((prev) => ({
+                                  ...prev,
+                                  [provider]: nextVal,
+                                }));
+                                if (nextVal.trim() && markedClear) {
+                                  toggleClearKey(provider);
+                                }
+                              }}
+                              className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs sm:text-right"
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                isScanning ||
+                                (!syncedKeyInputs[provider]?.trim() &&
+                                  !hasAnyKeyForProvider(provider) &&
+                                  provider !== "custom")
+                              }
+                              onClick={() => void handleConnectAndScan(provider)}
+                              className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                            >
+                              {isScanning ? "Scanning..." : "Scan Voices"}
+                            </button>
+                            {syncedHint ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleClearKey(provider)}
+                                className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#e06a61]"
+                              >
+                                {markedClear ? "Undo" : "Clear"}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
                 ) : null}
               </>
             ) : null}
