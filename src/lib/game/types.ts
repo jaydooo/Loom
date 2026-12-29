@@ -100,11 +100,38 @@ export interface EquippedLoadout {
   rightHand?: string | null;
 }
 
+export interface ProtagonistTraits {
+  pronouns?: string;
+  age?: string;
+  build?: string;
+  skinTone?: string;
+  hairStyle?: string;
+  hairColor?: string;
+  eyes?: string;
+  facialFeature?: string;
+  distinctiveMark?: string;
+  posture?: string;
+  background?: string;
+  vice?: string;
+  extraDetails?: string;
+}
+
+export interface ArtVibeCandidate {
+  id: string;
+  name: string;
+  tagline: string;
+  artStyle: string;
+  palette: string[];
+  imageUrl?: string;
+  demoArtKey?: string;
+}
+
 export interface ProtagonistProfile {
   name: string;
   archetype: string;
   appearance: string;
   visualPrompt: string;
+  traits?: ProtagonistTraits;
   bodyPortraitUrl?: string;
   bodyPortraitSignature?: string;
   portraitsBySignature?: Record<string, string>;
@@ -518,6 +545,7 @@ export interface CharacterConceptOption {
   flaw: string;
   appearance: string;
   visualPrompt: string;
+  traits?: ProtagonistTraits;
   conditionNote: string;
   goalOrSecret: string;
   startingEquipped: Partial<EquippedLoadout>;
@@ -540,6 +568,7 @@ export interface StoryProtagonistSeed {
   flaw?: string;
   appearance?: string;
   visualPrompt?: string;
+  traits?: ProtagonistTraits;
   conditionNote?: string;
   goalOrSecret?: string;
   startingGear?: string[];
@@ -564,6 +593,7 @@ export interface StoryBlueprint {
     flaw?: string;
     appearance: string;
     visualPrompt: string;
+    traits?: ProtagonistTraits;
     conditionNote: string;
     goalOrSecret?: string;
     startingGear: string[];

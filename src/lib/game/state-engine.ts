@@ -6,6 +6,7 @@ import {
 } from "./protagonist";
 import { CLASSIC_DEFAULT_VOICES, resolveStoryVoices } from "./voices";
 import type {
+  ArtVibeCandidate,
   CastMode,
   CharacterConceptOption,
   CheckRollResult,
@@ -353,6 +354,60 @@ function randomCreativeNonce(): string {
     .padStart(8, "0");
 }
 
+export interface ArtVibesInput {
+  title: string;
+  genre: string;
+  premise: string;
+  locationName?: string;
+  locationDescription?: string;
+  userNote?: string;
+  likedCandidate?: ArtVibeCandidate;
+  count?: number;
+}
+
+export function buildArtVibesPrompt(input: ArtVibesInput): string {
+  const lines: string[] = [
+    `You are the Art Director for Loom, a literary CYOA / semi-visual novel. Propose EXACTLY 3 vivid, cohesive visual style directions that will govern every scene backdrop and character portrait in this story.`,
+    ``,
+    `STORY CONTEXT:`,
+    `- Title: ${input.title || "Untitled Story"}`,
+    `- Genre: ${input.genre || "Literary Fiction"}`,
+    `- Premise: ${input.premise || "An atmospheric narrative world."}`,
+    input.locationName ? `- Opening Location: ${input.locationName} — ${input.locationDescription || ""}` : "",
+  ];
+
+  if (input.likedCandidate) {
+    lines.push(
+      ``,
+      `MODE: "MORE LIKE THIS" VARIATIONS`,
+      `The player liked this visual direction:`,
+      `- Name: ${input.likedCandidate.name}`,
+      `- Style Prompt: ${input.likedCandidate.artStyle}`,
+      `- Tagline: ${input.likedCandidate.tagline}`,
+      `Invent 3 nuanced variations that preserve its core medium while shifting lighting temperature, contrast, texture weight, or accent palette.`
+    );
+  } else if (input.userNote?.trim()) {
+    lines.push(
+      ``,
+      `PLAYER VISUAL DIRECTION: "${input.userNote.trim()}"`,
+      `Invent 3 sharply distinct visual takes interpreting the player's direction for this specific world.`
+    );
+  } else {
+    lines.push(
+      ``,
+      `MODE: DISTINCT VISUAL EXPLORATION`,
+      `Random Creative Seed: ${randomCreativeNonce()}`,
+      `Invent 3 strikingly different art directions (for example: impasto chiaroscuro oil, ink wash & watercolor, 35mm neo-noir film still, woodcut & tarnished gold, ligne claire painted sci-fi, dark cel-shaded anime, charcoal & terracotta sketch) suited to this world's mood.`
+    );
+  }
+
+  lines.push(
+    ``,
+    `Return gmReply (1–2 crisp Art Director sentences) and EXACTLY 3 candidates with: kebab-case id, evocative 2–4 word name, 1-sentence tagline, concrete 20–45 word artStyle prompt (mention medium, lighting, brushwork/linework, color grading, and texture), and exactly 4 muted hex colors in palette.`
+  );
+  return lines.filter(Boolean).join("\n");
+}
+
 export function buildWorldPitchPrompt(input: WorldPitchInput): string {
   const isSurprise = input.surpriseMe || !input.prompt.trim();
   const hasExisting = Boolean(input.currentSeeds && input.currentSeeds.length > 0);
@@ -662,6 +717,18 @@ export function buildOpeningPrompt(
   const effectiveEquipped =
     bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
   const effectiveFlaw = bp?.protagonist.flaw ?? input.protagonistSeed?.flaw;
+  const effectiveTraits = bp?.protagonist.traits ?? input.protagonistSeed?.traits;
+  const traitNotes = [
+    effectiveTraits?.pronouns ? `pronouns=${effectiveTraits.pronouns}` : "",
+    effectiveTraits?.background ? `background=${effectiveTraits.background}` : "",
+    effectiveTraits?.vice ? `habit/vice=${effectiveTraits.vice}` : "",
+    effectiveTraits?.distinctiveMark &&
+    effectiveTraits.distinctiveMark.toLowerCase() !== "none"
+      ? `mark=${effectiveTraits.distinctiveMark}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
   const eqSummary = formatEquippedSummary(effectiveEquipped);
 
   if (effectiveToneDials) {
@@ -682,7 +749,7 @@ export function buildOpeningPrompt(
     extraContext.push(
       `LOCKED STORY BLUEPRINT (FOLLOW FAITHFULLY):`,
       `- Location: ${bp.location.id} | ${bp.location.name} — ${bp.location.description}`,
-      `- Protagonist: ${bp.protagonist.name} (${bp.protagonist.archetype}). ${bp.protagonist.appearance}${effectiveFlaw ? ` Core Flaw: ${effectiveFlaw}.` : ""}${bp.protagonist.goalOrSecret ? ` Secret/Goal: ${bp.protagonist.goalOrSecret}.` : ""}${eqSummary ? ` Starting Equipment: ${eqSummary}.` : ""}${bp.protagonist.startingGear.length ? ` Gear: ${bp.protagonist.startingGear.join(", ")}.` : ""}`
+      `- Protagonist: ${bp.protagonist.name} (${bp.protagonist.archetype}). ${bp.protagonist.appearance}${traitNotes ? ` Identity/Details: ${traitNotes}.` : ""}${effectiveFlaw ? ` Core Flaw: ${effectiveFlaw}.` : ""}${bp.protagonist.goalOrSecret ? ` Secret/Goal: ${bp.protagonist.goalOrSecret}.` : ""}${eqSummary ? ` Starting Equipment: ${eqSummary}.` : ""}${bp.protagonist.startingGear.length ? ` Gear: ${bp.protagonist.startingGear.join(", ")}.` : ""}`
     );
     if (bp.cast.length > 0) {
       extraContext.push(

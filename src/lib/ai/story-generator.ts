@@ -8,6 +8,7 @@ import {
   inferItemMeta,
 } from "../game/protagonist";
 import {
+  LLMArtVibesReplySchema,
   LLMBlueprintSchema,
   LLMCharacterPitchReplySchema,
   LLMSessionZeroReplySchema,
@@ -20,6 +21,7 @@ import {
   DEFAULT_WORLD_TONE_DIALS,
   NARRATIVE_SYSTEM_PROMPT,
   applyStatePatch,
+  buildArtVibesPrompt,
   buildBlueprintPrompt,
   buildCharacterPitchPrompt,
   buildContinuationPrompt,
@@ -29,6 +31,7 @@ import {
   createInitialGameState,
   formatToneDialsDirective,
   relationshipToStartingScore,
+  type ArtVibesInput,
   type BlueprintPromptInput,
   type CharacterPitchInput,
   type OpeningPromptInput,
@@ -44,6 +47,7 @@ import {
   slugifyVoiceId,
 } from "../game/voices";
 import type {
+  ArtVibeCandidate,
   CharacterConceptOption,
   CharacterProfile,
   CheckDifficultyLabel,
@@ -65,6 +69,7 @@ import type {
   WorldSeedOption,
 } from "../game/types";
 import {
+  buildMockArtVibes,
   buildMockBlueprint,
   buildMockCharacterPitch,
   buildMockContinuation,
@@ -547,6 +552,87 @@ export async function generateStoryBlueprint(
   }
 
   return { blueprint: normalizedDraft, usage };
+}
+
+export interface GeneratedArtVibesResult {
+  gmReply: string;
+  candidates: ArtVibeCandidate[];
+  usage?: TextUsageMetrics;
+}
+
+export async function generateArtVibes(
+  input: ArtVibesInput,
+  modelConfig: ModelConfig,
+  apiKeyOverride?: string,
+  abortSignal?: AbortSignal
+): Promise<GeneratedArtVibesResult> {
+  if (modelConfig.textProvider === "mock") {
+    return buildMockArtVibes(input);
+  }
+
+  const model = resolveTextModel(
+    modelConfig.textProvider,
+    modelConfig.textModel,
+    apiKeyOverride,
+    modelConfig.customBaseUrl
+  );
+
+  const { data, usage } = await generateStructuredWithFallback({
+    model,
+    system:
+      "You are the Art Director for Loom, a literary CYOA / semi-visual novel. Craft cohesive, concrete, strikingly distinct visual art directions ready for image generation models.",
+    prompt: buildArtVibesPrompt(input),
+    schema: LLMArtVibesReplySchema,
+    abortSignal,
+  });
+
+  const demoKeys = ["harbor", "lantern", "causeway", "title"];
+  const seen = new Set<string>();
+  const candidates: ArtVibeCandidate[] = data.candidates
+    .slice(0, 3)
+    .map((c, idx) => {
+      const base = slugifyVoiceId(c.id || c.name || `vibe-${idx + 1}`);
+      let id = base;
+      let n = 2;
+      while (seen.has(id)) {
+        id = `${base}-${n}`;
+        n += 1;
+      }
+      seen.add(id);
+      const palette = c.palette
+        .slice(0, 4)
+        .map((hex, pi) =>
+          normalizeHexColor(hex, VOICE_PALETTE[(idx + pi) % VOICE_PALETTE.length])
+        );
+      while (palette.length < 4) {
+        palette.push(VOICE_PALETTE[(idx + palette.length) % VOICE_PALETTE.length]);
+      }
+      return {
+        id,
+        name: c.name.trim() || `Visual Direction ${idx + 1}`,
+        tagline: c.tagline.trim() || "Distinct painterly visual direction.",
+        artStyle: c.artStyle.trim().slice(0, 390),
+        palette,
+        demoArtKey: demoKeys[idx % demoKeys.length],
+      };
+    });
+
+  if (candidates.length < 3) {
+    const fb = buildMockArtVibes(input).candidates;
+    for (const item of fb) {
+      if (candidates.length >= 3) break;
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        candidates.push(item);
+      }
+    }
+  }
+
+  return {
+    gmReply: data.gmReply.trim(),
+    candidates,
+    usage,
+  };
 }
 
 export interface GeneratedWorldPitchResult {
@@ -1050,6 +1136,9 @@ export async function generateOpening(
       data.protagonist?.visualPrompt?.trim() ||
       data.protagonist?.appearance?.trim() ||
       baseProtagonist.visualPrompt,
+    ...(bp?.protagonist.traits ?? input.protagonistSeed?.traits
+      ? { traits: bp?.protagonist.traits ?? input.protagonistSeed?.traits }
+      : {}),
   };
 
   const llmVoices = normalizeStoryVoices(data.voices ?? [], input.title);
@@ -1189,10 +1278,29 @@ export async function generateOpening(
     };
   }
   const effectiveFlaw = bp?.protagonist.flaw?.trim() || input.protagonistSeed?.flaw?.trim();
+  const effectiveTraits = bp?.protagonist.traits ?? input.protagonistSeed?.traits;
   if (effectiveFlaw) {
     stateSnapshot.flags = {
       ...stateSnapshot.flags,
       protagonist_flaw: effectiveFlaw,
+    };
+  }
+  if (effectiveTraits?.background?.trim()) {
+    stateSnapshot.flags = {
+      ...stateSnapshot.flags,
+      protagonist_background: effectiveTraits.background.trim(),
+    };
+  }
+  if (effectiveTraits?.vice?.trim()) {
+    stateSnapshot.flags = {
+      ...stateSnapshot.flags,
+      protagonist_vice: effectiveTraits.vice.trim(),
+    };
+  }
+  if (effectiveTraits?.pronouns?.trim()) {
+    stateSnapshot.flags = {
+      ...stateSnapshot.flags,
+      protagonist_pronouns: effectiveTraits.pronouns.trim(),
     };
   }
   protagonist.bodyPortraitSignature = computeLoadoutSignature(

@@ -339,12 +339,65 @@ export const StoryCastSeedSchema = z.object({
   relationship: StartingRelationshipSchema.optional(),
 });
 
+export const ProtagonistTraitsSchema = z.object({
+  pronouns: z.string().trim().max(120).optional(),
+  age: z.string().trim().max(120).optional(),
+  build: z.string().trim().max(120).optional(),
+  skinTone: z.string().trim().max(120).optional(),
+  hairStyle: z.string().trim().max(120).optional(),
+  hairColor: z.string().trim().max(120).optional(),
+  eyes: z.string().trim().max(120).optional(),
+  facialFeature: z.string().trim().max(120).optional(),
+  distinctiveMark: z.string().trim().max(120).optional(),
+  posture: z.string().trim().max(120).optional(),
+  background: z.string().trim().max(120).optional(),
+  vice: z.string().trim().max(120).optional(),
+  extraDetails: z.string().trim().max(260).optional(),
+});
+
+export const ArtVibeCandidateSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(100),
+  tagline: z.string().trim().min(1).max(320),
+  artStyle: z.string().trim().min(1).max(400),
+  palette: z.array(z.string().max(16)).max(6),
+  imageUrl: z.string().max(2000000).optional(),
+  demoArtKey: z.string().max(60).optional(),
+});
+
+export const ArtVibesRequestSchema = z.object({
+  title: z.string().trim().max(100),
+  genre: z.string().trim().max(80),
+  premise: z.string().trim().max(1200),
+  locationName: z.string().trim().max(100).optional(),
+  locationDescription: z.string().trim().max(400).optional(),
+  userNote: z.string().trim().max(600).optional(),
+  likedCandidate: ArtVibeCandidateSchema.optional(),
+  count: z.number().int().min(1).max(4).optional(),
+  modelConfig: ModelConfigSchema,
+});
+
+// Strict-JSON-safe Art Vibes schema (no .optional(), .default(), .min(), .max(), .regex()).
+export const LLMArtVibesReplySchema = z.object({
+  gmReply: z.string().describe("1 to 2 crisp Art Director sentences introducing the visual directions."),
+  candidates: z.array(
+    z.object({
+      id: z.string().describe("Short kebab-case style ID."),
+      name: z.string().describe("Evocative 2 to 4 word art direction title."),
+      tagline: z.string().describe("Crisp one-sentence summary of medium, lighting, brushwork, and mood."),
+      artStyle: z.string().describe("Concrete painter-ready art direction prompt (20 to 45 words) used for all story images."),
+      palette: z.array(z.string()).describe("Exactly 4 muted hex colors representing this style's palette."),
+    })
+  ).describe("3 distinct visual style candidates."),
+});
+
 export const StoryProtagonistSeedSchema = z.object({
   name: z.string().trim().max(80).optional(),
   archetype: z.string().trim().max(100).optional(),
   flaw: z.string().trim().max(120).optional(),
   appearance: z.string().trim().max(450).optional(),
   visualPrompt: z.string().trim().max(500).optional(),
+  traits: ProtagonistTraitsSchema.optional(),
   conditionNote: z.string().trim().max(240).optional(),
   goalOrSecret: z.string().trim().max(350).optional(),
   startingGear: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
@@ -369,6 +422,7 @@ export const StoryBlueprintSchema = z.object({
     flaw: z.string().trim().max(120).optional(),
     appearance: z.string().trim().min(1).max(450),
     visualPrompt: z.string().trim().min(1).max(500),
+    traits: ProtagonistTraitsSchema.optional(),
     conditionNote: z.string().trim().max(240),
     goalOrSecret: z.string().trim().max(350).optional(),
     startingGear: z.array(z.string().trim().min(1).max(80)).max(8),
@@ -489,7 +543,7 @@ export const WorldSeedOptionSchema = z.object({
   locationDescription: z.string().trim().min(1).max(400),
   locationVisualPrompt: z.string().trim().min(1).max(500),
   moodColor: z.string().max(16),
-  artStyle: z.string().trim().min(1).max(360),
+  artStyle: z.string().trim().min(1).max(400),
   toneDials: WorldToneDialsSchema,
   directorNotes: z.string().trim().max(1000).optional(),
 });
@@ -501,6 +555,7 @@ export const CharacterConceptOptionSchema = z.object({
   flaw: z.string().trim().max(120),
   appearance: z.string().trim().min(1).max(450),
   visualPrompt: z.string().trim().min(1).max(500),
+  traits: ProtagonistTraitsSchema.optional(),
   conditionNote: z.string().trim().max(240),
   goalOrSecret: z.string().trim().max(350),
   startingEquipped: EquippedLoadoutInputSchema,
@@ -586,7 +641,7 @@ export const SessionZeroChatRequestSchema = z.object({
   title: z.string().trim().max(100),
   genre: z.string().trim().max(80),
   premise: z.string().trim().max(1200),
-  artStyle: z.string().trim().max(360),
+  artStyle: z.string().trim().max(400),
   openingHook: z.string().trim().max(800).optional(),
   directorNotes: z.string().trim().max(1000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
@@ -602,13 +657,15 @@ export const PreviewArtRequestSchema = z.object({
   kind: z.enum(["protagonist", "location"]),
   title: z.string().trim().max(100),
   genre: z.string().trim().max(80),
-  artStyle: z.string().trim().min(1).max(360),
+  artStyle: z.string().trim().min(1).max(400),
+  demoArtHint: z.string().trim().max(60).optional(),
   protagonist: z
     .object({
       name: z.string().trim().max(80),
       archetype: z.string().trim().max(100),
       appearance: z.string().trim().max(450),
       visualPrompt: z.string().trim().max(500).optional(),
+      traits: ProtagonistTraitsSchema.optional(),
       conditionNote: z.string().trim().max(240).optional(),
       equipped: EquippedLoadoutInputSchema.optional(),
     })
@@ -630,7 +687,7 @@ export const BlueprintRequestSchema = z.object({
   title: z.string().trim().min(1).max(100),
   genre: z.string().trim().min(1).max(80),
   premise: z.string().trim().min(10).max(1200),
-  artStyle: z.string().trim().min(1).max(360),
+  artStyle: z.string().trim().min(1).max(400),
   openingHook: z.string().trim().max(800).optional(),
   directorNotes: z.string().trim().max(1000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
@@ -650,7 +707,7 @@ export const CreateStorySchema = z.object({
   title: z.string().min(1).max(100),
   genre: z.string().min(1).max(80),
   premise: z.string().min(10).max(1200),
-  artStyle: z.string().min(1).max(360),
+  artStyle: z.string().min(1).max(400),
   modelConfig: ModelConfigSchema,
   customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
   openingHook: z.string().trim().max(800).optional(),

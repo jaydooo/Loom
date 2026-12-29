@@ -4,6 +4,7 @@ import type {
   EquippedLoadout,
   GameState,
   ProtagonistProfile,
+  ProtagonistTraits,
   Story,
   StoryVoice,
 } from "./types";
@@ -261,16 +262,75 @@ function getPresetKind(title: string): "cinder" | "orbital" | "harbor" {
   return "harbor";
 }
 
+export function composeAppearanceFromTraits(
+  traits: ProtagonistTraits,
+  fallbackAppearance?: string
+): { appearance: string; visualPrompt: string } {
+  const parts: string[] = [];
+  const age = traits.age?.trim();
+  const build = traits.build?.trim();
+  const skinTone = traits.skinTone?.trim();
+  const hairStyle = traits.hairStyle?.trim();
+  const hairColor = traits.hairColor?.trim();
+  const eyes = traits.eyes?.trim();
+  const facialFeature = traits.facialFeature?.trim();
+  const distinctiveMark = traits.distinctiveMark?.trim();
+  const posture = traits.posture?.trim();
+  const extraDetails = traits.extraDetails?.trim();
+
+  const intro = [age, build, skinTone].filter(Boolean).join(", ");
+  if (intro) parts.push(`${intro} figure`);
+
+  const hair = [hairColor, hairStyle].filter(Boolean).join(" ").trim();
+  if (hair) parts.push(hair.toLowerCase());
+
+  if (eyes) parts.push(`${eyes.toLowerCase()} gaze`);
+  if (facialFeature && facialFeature.toLowerCase() !== "none") {
+    parts.push(facialFeature.toLowerCase());
+  }
+  if (distinctiveMark && distinctiveMark.toLowerCase() !== "none") {
+    parts.push(`distinctive ${distinctiveMark.toLowerCase()}`);
+  }
+  if (posture) parts.push(`${posture.toLowerCase()} bearing`);
+  if (extraDetails) parts.push(extraDetails);
+
+  if (parts.length === 0) {
+    const cleanFallback =
+      fallbackAppearance?.trim() ||
+      "Weathered bearing, sharp watchful eyes, worn dark travel attire.";
+    return {
+      appearance: cleanFallback,
+      visualPrompt: cleanFallback,
+    };
+  }
+
+  const joined = parts.join(", ");
+  const sentence = `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
+  return {
+    appearance: sentence,
+    visualPrompt: joined,
+  };
+}
+
 export function pickDemoProtagonistPortrait(
   title: string,
-  equipped: EquippedLoadout
+  equipped: EquippedLoadout,
+  visualHint?: string
 ): string {
+  const hint = `${title} ${equipped.outerwear ?? ""} ${equipped.outfit ?? ""} ${visualHint ?? ""}`.toLowerCase();
+  if (/(cinder|velvet|envoy|aristocrat|burgundy|palace|cloak|court|cape)/.test(hint)) {
+    return "/demo-art/protagonist-cinder.jpg";
+  }
+  if (/(orbital|parka|flight|spacer|salvager|suit|goggles|sci-fi|reactor)/.test(hint)) {
+    return "/demo-art/protagonist-orbital.jpg";
+  }
+  if (!equipped.outerwear?.trim()) {
+    return "/demo-art/protagonist-harbor-light.jpg";
+  }
   const kind = getPresetKind(title);
   if (kind === "cinder") return "/demo-art/protagonist-cinder.jpg";
   if (kind === "orbital") return "/demo-art/protagonist-orbital.jpg";
-  return equipped.outerwear
-    ? "/demo-art/protagonist-harbor.jpg"
-    : "/demo-art/protagonist-harbor-light.jpg";
+  return "/demo-art/protagonist-harbor.jpg";
 }
 
 export function buildDefaultProtagonist(

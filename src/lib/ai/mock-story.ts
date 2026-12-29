@@ -12,6 +12,7 @@ import {
   createInitialGameState,
   formatToneDialsDirective,
   relationshipToStartingScore,
+  type ArtVibesInput,
   type BlueprintPromptInput,
   type CharacterPitchInput,
   type OpeningPromptInput,
@@ -28,6 +29,7 @@ import {
   slugifyVoiceId,
 } from "../game/voices";
 import type {
+  ArtVibeCandidate,
   CastMode,
   CharacterConceptOption,
   CharacterProfile,
@@ -905,6 +907,146 @@ function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
+const MOCK_ART_VIBE_POOL: ArtVibeCandidate[] = [
+  {
+    id: "impasto-noir-oil",
+    name: "Impasto Noir Oil",
+    tagline: "Thick palette-knife brushwork steeped in ochre streetlight and bruised umber shadow.",
+    artStyle: "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, warm amber lamplight cutting through deep umber and slate shadows, literary noir atmosphere",
+    palette: ["#1b1612", "#6e513a", "#d9a952", "#8e3226"],
+    demoArtKey: "harbor",
+  },
+  {
+    id: "ink-wash-gouache",
+    name: "Ink Wash & Gouache",
+    tagline: "Bleed-edge sumi ink linework floated over muted matte gouache and damp paper grain.",
+    artStyle: "Hand-painted sumi ink wash and matte gouache on textured cold-press cotton paper, expressive dry-brush contours, desaturated indigo, fog grey, and pale rust highlights",
+    palette: ["#1e242b", "#596a78", "#c2bcb0", "#b35842"],
+    demoArtKey: "causeway",
+  },
+  {
+    id: "celluloid-35mm",
+    name: "35mm Rain-Grain Film",
+    tagline: "Tungsten-lit analog cinema stills with wet halation, deep blacks, and moody lens fog.",
+    artStyle: "Moody 1970s 35mm analog cinema still, subtle film grain, tungsten amber practical lighting against teal night shadows, wet reflections, atmospheric depth of field",
+    palette: ["#10181c", "#325861", "#d49851", "#6c362e"],
+    demoArtKey: "lantern",
+  },
+  {
+    id: "gilded-woodcut",
+    name: "Woodcut & Tarnished Gold",
+    tagline: "Carved relief shadows pressed onto soot parchment and veined with oxidized brass leaf.",
+    artStyle: "Dramatic gothic woodcut engraving enhanced with tarnished gold leaf accents, bold cross-hatching, aged soot-and-parchment palette, stark chiaroscuro silhouettes",
+    palette: ["#14110f", "#4b3e2e", "#bfa15f", "#7e2d25"],
+    demoArtKey: "title",
+  },
+  {
+    id: "ligne-claire-dusk",
+    name: "Ligne Claire Dusk",
+    tagline: "Crisp architectural European ink contours flooded with hazy pastel dusk watercolors.",
+    artStyle: "European ligne claire graphic novel illustration with fine clean black ink linework and lush atmospheric dusk watercolor washes, muted teal, coral, and faded ochre",
+    palette: ["#1f2a33", "#4f8490", "#d98c66", "#e0cfab"],
+    demoArtKey: "harbor",
+  },
+  {
+    id: "dark-cel-anime",
+    name: "90s Dark Cel Anime",
+    tagline: "Hand-painted background matte art paired with razor cel shadows and neon-bruised dusk.",
+    artStyle: "1990s hand-painted theatrical dark anime background art, crisp dramatic cel-shaded contrast, deep twilight violet and sodium-vapor amber lighting, atmospheric haze",
+    palette: ["#171321", "#5a4978", "#d9924c", "#c9515a"],
+    demoArtKey: "lantern",
+  },
+  {
+    id: "charcoal-terracotta",
+    name: "Charcoal & Terracotta",
+    tagline: "Restless rubbed vine charcoal studies punctuated by raw sienna and vermilion smudges.",
+    artStyle: "Raw expressive vine charcoal and chalk drawing on warm dark-toned paper, dramatic smudged chiaroscuro shadows accented only by burnt terracotta and pale bone highlights",
+    palette: ["#161311", "#473e38", "#c95d43", "#dfd5c3"],
+    demoArtKey: "causeway",
+  },
+  {
+    id: "candlelit-flemish",
+    name: "Candlelit Flemish Oil",
+    tagline: "Velvet black glazes, silver specular edges, and solemn baroque candle illumination.",
+    artStyle: "Baroque Flemish chiaroscuro oil painting with layered dark translucent glazes, dramatic single-candle lighting, warm antique brass reflections, fine classical brushwork",
+    palette: ["#0f0d0b", "#403122", "#c8a165", "#7a3026"],
+    demoArtKey: "title",
+  },
+];
+
+export interface MockArtVibesResult {
+  gmReply: string;
+  candidates: ArtVibeCandidate[];
+}
+
+export function buildMockArtVibes(input: ArtVibesInput): MockArtVibesResult {
+  const demoKeys = ["harbor", "lantern", "causeway", "title"];
+  if (input.likedCandidate) {
+    const liked = input.likedCandidate;
+    const variations: ArtVibeCandidate[] = [
+      {
+        id: `${slugifyVoiceId(liked.name)}-warmer`,
+        name: `${liked.name} · Amber`,
+        tagline: `Warmer candlelit take on ${liked.name.toLowerCase()} with richer ochre glow and deeper shadows.`,
+        artStyle: `${liked.artStyle}, pushed toward warmer amber tungsten highlights and deep burnt-umber shadow edges`,
+        palette: [liked.palette[0] ?? "#171310", "#6f4a2e", "#e0ab52", "#9e3a28"],
+        demoArtKey: "lantern",
+      },
+      {
+        id: `${slugifyVoiceId(liked.name)}-colder`,
+        name: `${liked.name} · Storm`,
+        tagline: `Bleaker rain-washed interpretation with cold slate fog and razor steel highlights.`,
+        artStyle: `${liked.artStyle}, cooled toward fog-drenched slate blue, storm grey, and sparse silver rim light`,
+        palette: ["#12181e", "#385061", "#9bb0ba", "#6e4038"],
+        demoArtKey: "causeway",
+      },
+      {
+        id: `${slugifyVoiceId(liked.name)}-raw`,
+        name: `${liked.name} · Raw`,
+        tagline: `Rougher, more tactile and expressive grain with bolder contrast and stark composition.`,
+        artStyle: `${liked.artStyle}, heightened raw hand-made texture, bolder high-contrast silhouettes, and rawer analog grain`,
+        palette: ["#110e0c", "#4c4036", "#d08d4f", "#a63a30"],
+        demoArtKey: "harbor",
+      },
+    ];
+    return {
+      gmReply: `Dialed in three closer riffs on "${liked.name}"—warmer amber, colder storm-washed, and rawer high-contrast grain. Paint and pick the exact mood you want to lock.`,
+      candidates: variations,
+    };
+  }
+
+  const note = input.userNote?.trim() ?? "";
+  const lower = note.toLowerCase();
+  const ordered = shuffleArray(MOCK_ART_VIBE_POOL);
+  let picked = ordered;
+  if (note) {
+    picked = [...MOCK_ART_VIBE_POOL].sort((a, b) => {
+      const aHay = `${a.name} ${a.tagline} ${a.artStyle}`.toLowerCase();
+      const bHay = `${b.name} ${b.tagline} ${b.artStyle}`.toLowerCase();
+      const score = (hay: string) =>
+        lower
+          .split(/\s+/)
+          .filter((w) => w.length > 2)
+          .reduce((acc, w) => acc + (hay.includes(w) ? 1 : 0), 0);
+      return score(bHay) - score(aHay);
+    });
+  }
+
+  const finalThree: ArtVibeCandidate[] = picked.slice(0, 3).map((v, idx) => ({
+    ...v,
+    id: `${v.id}-${Math.floor(Math.random() * 900 + 100)}`,
+    artStyle: note ? `${note}. ${v.artStyle}` : v.artStyle,
+    demoArtKey: demoKeys[idx % demoKeys.length],
+  }));
+
+  return {
+    gmReply: note
+      ? `Prepared three visual interpretations echoing "${note.slice(0, 60)}${note.length > 60 ? "…" : ""}". Compare the three plates side-by-side, push "More Like This" on a favorite, or lock one straight into Turn 1.`
+      : `Laid out three contrasting visual mediums for "${input.title || "your story"}". Pick the one whose lighting and texture hits right—or hit "More Like This" to narrow it down.`,
+    candidates: finalThree,
+  };
+}
+
 export interface MockWorldPitchResult {
   gmReply: string;
   quickReplies: string[];
@@ -1486,6 +1628,9 @@ export function buildMockOpening(
       input.protagonistSeed?.visualPrompt?.trim() ||
       input.protagonistSeed?.appearance?.trim() ||
       baseProtagonist.visualPrompt,
+    ...(bp?.protagonist.traits ?? input.protagonistSeed?.traits
+      ? { traits: bp?.protagonist.traits ?? input.protagonistSeed?.traits }
+      : {}),
   };
   const presetLoadout = buildDefaultLoadoutForPreset(input.title);
   const explicitEquipped =
@@ -1543,6 +1688,7 @@ export function buildMockOpening(
     [];
 
   const effectiveFlaw = bp?.protagonist.flaw ?? input.protagonistSeed?.flaw;
+  const effectiveTraits = bp?.protagonist.traits ?? input.protagonistSeed?.traits;
   const openingPatch: StatePatch = {
     addInventory: starterItems,
     setFlags: {
@@ -1553,6 +1699,15 @@ export function buildMockOpening(
         : {}),
       ...(effectiveFlaw?.trim()
         ? { protagonist_flaw: effectiveFlaw.trim() }
+        : {}),
+      ...(effectiveTraits?.background?.trim()
+        ? { protagonist_background: effectiveTraits.background.trim() }
+        : {}),
+      ...(effectiveTraits?.vice?.trim()
+        ? { protagonist_vice: effectiveTraits.vice.trim() }
+        : {}),
+      ...(effectiveTraits?.pronouns?.trim()
+        ? { protagonist_pronouns: effectiveTraits.pronouns.trim() }
         : {}),
     },
     relationshipDeltas,

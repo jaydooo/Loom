@@ -352,7 +352,23 @@ async function callOpenAICompatibleImageGeneration({
   return parsed;
 }
 
-function pickDemoLocationArt(location: LocationProfile): string {
+function pickDemoLocationArt(
+  location: LocationProfile,
+  demoArtHint?: string
+): string {
+  if (demoArtHint) {
+    const h = demoArtHint.toLowerCase();
+    if (h.includes("title")) return "/demo-art/title-canvas.jpg";
+    if (h.includes("lantern") || h.includes("gallery") || h.includes("eclipse")) {
+      return "/demo-art/lantern-gallery.jpg";
+    }
+    if (h.includes("causeway") || h.includes("submerged")) {
+      return "/demo-art/submerged-causeway.jpg";
+    }
+    if (h.includes("harbor") || h.includes("archive")) {
+      return "/demo-art/harbor-archive.jpg";
+    }
+  }
   const id = location.id.toLowerCase();
   if (id.includes("lantern") || id.includes("beacon") || id.includes("gallery") || id.includes("palace") || id.includes("eclipse")) {
     return "/demo-art/lantern-gallery.jpg";
@@ -394,10 +410,14 @@ function pickDemoPortraitArt(character: CharacterProfile): string {
   return pool[hash % pool.length];
 }
 
+const FALLBACK_ART_STYLE =
+  "Expressive impasto oil-on-canvas painting, heavy visible palette-knife brushwork, literary noir atmosphere";
+
 function buildLocationPrompt(artStyle: string, location: LocationProfile, mood: SceneMood): string {
+  const effectiveStyle = artStyle.trim() || FALLBACK_ART_STYLE;
   return [
-    `Wide cinematic 16:9 expressive impasto oil-on-canvas painting. Heavy visible palette-knife brushwork, literary noir atmosphere. No text, no letters, no UI, no people in foreground. Strong focal composition on the left two-thirds so right side frames cleanly behind a dark dialogue column.`,
-    `Art style: ${artStyle}.`,
+    `Art style & medium (follow faithfully): ${effectiveStyle}.`,
+    `Wide cinematic 16:9 environmental backdrop illustration. No text, no letters, no UI, no people in foreground. Strong focal composition on the left two-thirds so right side frames cleanly behind a dark dialogue column.`,
     `Location: ${location.name} — ${location.visualPrompt}.`,
     `Atmosphere/mood: ${mood}. Accent light near ${location.moodColor}.`,
   ].join(" ");
@@ -409,11 +429,12 @@ function buildPortraitPrompt(
   expression: Expression,
   transparent: boolean
 ): string {
+  const effectiveStyle = artStyle.trim() || FALLBACK_ART_STYLE;
   return [
+    `Art style & medium (follow faithfully): ${effectiveStyle}.`,
     transparent
-      ? `Half-body bust oil-painted character portrait isolated cleanly on a transparent background. No text, no frame.`
-      : `Expressive impasto oil-on-canvas bust portrait inspired by literary noir paintings. Heavy visible brushstrokes, abstract smeared painted backdrop matching ${character.accentColor}. No text, no border, no frame.`,
-    `Art style: ${artStyle}.`,
+      ? `Half-body bust character portrait isolated cleanly on a transparent background. No text, no frame.`
+      : `Expressive bust portrait with an abstract smeared painted backdrop matching ${character.accentColor}. No text, no border, no frame.`,
     `Character: ${character.name}, ${character.role}. ${character.visualPrompt}.`,
     `Facial expression: ${expression}. Keep silhouette, hair, clothing, and face strictly consistent.`,
   ].join(" ");
@@ -426,6 +447,7 @@ function buildProtagonistBodyPrompt(
   itemCatalog: Record<string, EquippableItemMeta>,
   conditionNote?: string
 ): string {
+  const effectiveStyle = artStyle.trim() || FALLBACK_ART_STYLE;
   const describe = (name?: string | null, emptyText = "none") => {
     if (!name) return emptyText;
     const meta = itemCatalog[name] ?? inferItemMeta(name);
@@ -433,8 +455,8 @@ function buildProtagonistBodyPrompt(
   };
 
   return [
-    `Full-body head-to-toe 3:4 expressive impasto oil-on-canvas character portrait inspired by Disco Elysium. Entire silhouette from top of head down to boots clearly visible with dark painted breathing room at top and bottom. Heavy visible palette-knife brushwork against an abstract dark smeared charcoal-and-umber canvas background (no scenery, no room details, no text, no letters, no border, no frame, no UI).`,
-    `Art style: ${artStyle}.`,
+    `Art style & medium (follow faithfully): ${effectiveStyle}.`,
+    `Full-body head-to-toe 3:4 character portrait. Entire silhouette from top of head down to boots clearly visible with dark breathing room at top and bottom. Abstract dark smeared neutral backdrop matching the art style (no room scenery, no text, no letters, no border, no frame, no UI).`,
     `Protagonist: ${protagonist.name}, ${protagonist.archetype}. ${protagonist.visualPrompt}.`,
     `Headwear: ${describe(equipped.head, "bareheaded, no hat")}.`,
     `Outerwear: ${describe(equipped.outerwear, "NO outer coat or jacket")}.`,
@@ -500,6 +522,7 @@ export interface GenerateAssetParams {
   equipped?: EquippedLoadout;
   itemCatalog?: Record<string, EquippableItemMeta>;
   conditionNote?: string;
+  demoArtHint?: string;
   modelConfig: ModelConfig;
   apiKeyOverride?: string;
   onUsage?: (usage: {
@@ -527,6 +550,7 @@ export async function generateAndStoreAsset(
     equipped,
     itemCatalog,
     conditionNote,
+    demoArtHint,
     modelConfig,
     apiKeyOverride,
     onUsage,
@@ -538,10 +562,14 @@ export async function generateAndStoreAsset(
 
   if (modelConfig.imageProvider === "mock") {
     if (kind === "location" && location) {
-      return pickDemoLocationArt(location);
+      return pickDemoLocationArt(location, demoArtHint);
     }
     if (kind === "protagonist") {
-      return pickDemoProtagonistPortrait(storyTitle ?? "", equipped ?? {});
+      return pickDemoProtagonistPortrait(
+        storyTitle ?? "",
+        equipped ?? {},
+        protagonist?.visualPrompt
+      );
     }
     if (character) {
       return pickDemoPortraitArt(character);

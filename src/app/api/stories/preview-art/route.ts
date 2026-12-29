@@ -4,7 +4,7 @@ import { getAuthContext } from "@/lib/auth";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
-import { inferItemMeta } from "@/lib/game/protagonist";
+import { composeAppearanceFromTraits, inferItemMeta } from "@/lib/game/protagonist";
 import { PreviewArtRequestSchema } from "@/lib/game/schema";
 import type {
   EquippedLoadout,
@@ -37,8 +37,16 @@ export async function POST(request: Request) {
     );
   }
 
-  const { kind, title, genre, artStyle, protagonist, location, modelConfig } =
-    parsed.data;
+  const {
+    kind,
+    title,
+    genre,
+    artStyle,
+    demoArtHint,
+    protagonist,
+    location,
+    modelConfig,
+  } = parsed.data;
 
   const store = getStoryStore();
   const headerImageKey = request.headers.get("x-loom-image-key")?.trim() || undefined;
@@ -68,16 +76,25 @@ export async function POST(request: Request) {
   try {
     let url: string;
     if (kind === "protagonist") {
+      const composed = protagonist?.traits
+        ? composeAppearanceFromTraits(
+            protagonist.traits,
+            protagonist.appearance
+          )
+        : null;
       const protProfile: ProtagonistProfile = {
         name: protagonist?.name.trim() || "The Drifter",
         archetype: protagonist?.archetype.trim() || "Investigator",
         appearance:
+          composed?.appearance ||
           protagonist?.appearance.trim() ||
           "Weathered bearing, sharp watchful eyes, worn dark travel attire.",
         visualPrompt:
           protagonist?.visualPrompt?.trim() ||
+          composed?.visualPrompt ||
           protagonist?.appearance.trim() ||
-          `Expressive impasto oil-painted full-body portrait of a ${protagonist?.archetype || genre || "noir"} protagonist`,
+          `Expressive portrait of a ${protagonist?.archetype || genre || "noir"} protagonist`,
+        ...(protagonist?.traits ? { traits: protagonist.traits } : {}),
       };
       const equipped: EquippedLoadout = {};
       const itemCatalog: Record<string, EquippableItemMeta> = {};
@@ -102,6 +119,7 @@ export async function POST(request: Request) {
         equipped,
         itemCatalog,
         conditionNote: protagonist?.conditionNote?.trim() || undefined,
+        demoArtHint,
         modelConfig,
         apiKeyOverride: imageKeyOverride,
         onUsage: (u) => {
@@ -118,7 +136,7 @@ export async function POST(request: Request) {
         visualPrompt:
           location?.visualPrompt?.trim() ||
           location?.description.trim() ||
-          `${title || genre || "Moody literary noir"} opening backdrop, impasto oil painting`,
+          `${title || genre || "Moody literary noir"} opening backdrop`,
         moodColor: location?.moodColor?.trim() || "#d9a952",
       };
       url = await generateAndStoreAsset({
@@ -129,6 +147,7 @@ export async function POST(request: Request) {
         kind: "location",
         location: locProfile,
         mood: location?.mood ?? "mysterious",
+        demoArtHint,
         modelConfig,
         apiKeyOverride: imageKeyOverride,
         onUsage: (u) => {
