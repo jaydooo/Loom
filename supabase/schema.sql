@@ -30,6 +30,7 @@ create table if not exists public.story_nodes (
   mood text not null,
   narration text not null,
   dialogue jsonb not null default '[]'::jsonb,
+  inner_voices jsonb not null default '[]'::jsonb,
   choices jsonb not null default '[]'::jsonb,
   check_result jsonb,
   state_patch jsonb not null default '{}'::jsonb,
@@ -59,7 +60,13 @@ create table if not exists public.story_assets (
 create unique index if not exists story_assets_unique
   on public.story_assets (story_id, asset_key);
 
--- Storage setup (run once in Supabase Dashboard -> Storage, or uncomment below):
--- insert into storage.buckets (id, name, public)
--- values ('loom-assets', 'loom-assets', true)
--- on conflict (id) do nothing;
+-- Enable Row Level Security with no anon/authenticated policies so access goes strictly
+-- through Loom's server-side SUPABASE_SERVICE_ROLE_KEY client.
+alter table public.stories enable row level security;
+alter table public.story_nodes enable row level security;
+alter table public.story_assets enable row level security;
+
+-- Storage setup (public bucket for painted backdrops and portraits).
+insert into storage.buckets (id, name, public)
+values ('loom-assets', 'loom-assets', true)
+on conflict (id) do nothing;
