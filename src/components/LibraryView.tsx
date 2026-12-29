@@ -143,6 +143,11 @@ export function LibraryView() {
   );
 
   const [passcode, setPasscode] = useState("");
+  const [authModeForm, setAuthModeForm] = useState<"signin" | "signup">("signin");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authDisplayName, setAuthDisplayName] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const parallaxRef = useRef<HTMLDivElement>(null);
@@ -190,6 +195,22 @@ export function LibraryView() {
       const statusData = (await statusRes.json()) as ServerStatus;
       setStatus(statusData);
 
+      if (statusData.defaultModelConfig) {
+        const merged = {
+          ...DEFAULT_MODEL_CONFIG,
+          ...statusData.defaultModelConfig,
+        };
+        setDefaultModelConfig(merged);
+        try {
+          window.localStorage.setItem(
+            DEFAULT_CONFIG_STORAGE_KEY,
+            JSON.stringify(merged)
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+
       if (statusData.authRequired && !statusData.authenticated) {
         setStories([]);
         return;
@@ -218,16 +239,50 @@ export function LibraryView() {
   const handleUnlock = async (event: React.FormEvent) => {
     event.preventDefault();
     setAuthError(null);
-    const res = await fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passcode }),
-    });
-    if (!res.ok) {
-      setAuthError("Incorrect passcode.");
-      return;
+    setAuthSubmitting(true);
+    try {
+      const payload =
+        status?.authMode === "supabase-auth"
+          ? authModeForm === "signup"
+            ? {
+                action: "signup" as const,
+                email: authEmail.trim(),
+                password: authPassword,
+                ...(authDisplayName.trim()
+                  ? { displayName: authDisplayName.trim() }
+                  : {}),
+              }
+            : {
+                action: "signin" as const,
+                email: authEmail.trim(),
+                password: authPassword,
+              }
+          : { passcode };
+
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAuthError(data.error || "Sign in failed.");
+        return;
+      }
+      setPasscode("");
+      setAuthPassword("");
+      await fetchAll();
+    } finally {
+      setAuthSubmitting(false);
     }
-    setPasscode("");
+  };
+
+  const handleSignOut = async () => {
+    await fetch("/api/auth", { method: "DELETE" });
+    setStories([]);
+    setSelectedLoadId(null);
+    setHoverBackdropUrl(null);
+    setPanel("title");
     await fetchAll();
   };
 
@@ -257,6 +312,17 @@ export function LibraryView() {
       );
     } catch {
       // Ignore storage quota errors
+    }
+    if (status?.authenticated) {
+      try {
+        await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ defaultModelConfig: next }),
+        });
+      } catch {
+        // Non-fatal; localStorage copy remains saved.
+      }
     }
   };
 
@@ -452,35 +518,132 @@ export function LibraryView() {
           </header>
 
           {isLocked ? (
-            <section className="max-w-xs space-y-4">
-              <div className="flex items-center gap-2 font-display text-sm font-semibold uppercase tracking-[0.18em] text-[#d9a952]">
-                <Lock className="h-3.5 w-3.5" />
-                Unlock Loom
-              </div>
-              <p className="font-serif text-xs italic leading-relaxed text-[#b5aa98]">
-                Enter your passcode to access synced worlds.
-              </p>
-              <form onSubmit={handleUnlock} className="space-y-4">
-                <input
-                  type="password"
-                  value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="Passcode..."
-                  required
-                  className="loom-ink-input w-full py-2 text-sm"
-                />
-                {authError ? (
-                  <p className="font-mono text-xs text-[#e06a61]">{authError}</p>
-                ) : null}
-                <button
-                  type="submit"
-                  className="loom-cut-corner inline-flex min-h-[44px] items-center gap-3 bg-[#8e3226] px-6 py-2 font-display text-xs font-semibold uppercase tracking-[0.2em] text-[#f5f0e5] transition-colors hover:bg-[#a63a2c]"
-                >
-                  <span>Enter</span>
-                  <span aria-hidden="true">&#9654;</span>
-                </button>
-              </form>
-            </section>
+            status?.authMode === "supabase-auth" ? (
+              <section className="max-w-sm space-y-5">
+                <div className="flex items-center gap-6">
+                  {(["signin", "signup"] as const).map((mode) => {
+                    const active = authModeForm === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          setAuthModeForm(mode);
+                          setAuthError(null);
+                        }}
+                        className={`flex min-h-[40px] items-center gap-2 font-display text-sm uppercase tracking-[0.16em] transition-colors ${
+                          active
+                            ? "font-semibold text-[#faf4e8]"
+                            : "font-medium text-[#8a8174] hover:text-[#dfd6c5]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rotate-45 ${
+                            active ? "bg-[#d9a952]" : "bg-transparent"
+                          }`}
+                        />
+                        <span>{mode === "signin" ? "Sign In" : "Create Account"}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="font-serif text-xs italic leading-relaxed text-[#b5aa98] drop-shadow-[0_1px_10px_rgba(0,0,0,0.9)]">
+                  {authModeForm === "signin"
+                    ? "Your worlds and encrypted API keys sync across every device."
+                    : "Create a private account with separate saves and an encrypted key vault."}
+                </p>
+
+                <form onSubmit={handleUnlock} className="space-y-4">
+                  {authModeForm === "signup" ? (
+                    <input
+                      type="text"
+                      value={authDisplayName}
+                      onChange={(e) => setAuthDisplayName(e.target.value)}
+                      placeholder="Display name (optional)"
+                      autoComplete="name"
+                      className="loom-ink-input w-full py-2 text-sm"
+                    />
+                  ) : null}
+                  <input
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="Email address..."
+                    autoComplete="email"
+                    required
+                    className="loom-ink-input w-full py-2 text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder={
+                      authModeForm === "signup"
+                        ? "Password (8+ characters)..."
+                        : "Password..."
+                    }
+                    autoComplete={
+                      authModeForm === "signup" ? "new-password" : "current-password"
+                    }
+                    minLength={authModeForm === "signup" ? 8 : 1}
+                    required
+                    className="loom-ink-input w-full py-2 text-sm"
+                  />
+                  {authError ? (
+                    <p className="border-l-2 border-[#d05147] pl-2.5 font-serif text-xs text-[#f0bdb8] drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]">
+                      {authError}
+                    </p>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={authSubmitting}
+                    className="loom-cut-corner inline-flex min-h-[44px] items-center gap-3 bg-[#8e3226] px-6 py-2 font-display text-xs font-semibold uppercase tracking-[0.2em] text-[#f5f0e5] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
+                  >
+                    <span>
+                      {authSubmitting
+                        ? "Entering..."
+                        : authModeForm === "signup"
+                          ? "Create Account"
+                          : "Enter Loom"}
+                    </span>
+                    <span aria-hidden="true">&#9654;</span>
+                  </button>
+                </form>
+              </section>
+            ) : (
+              <section className="max-w-xs space-y-4">
+                <div className="flex items-center gap-2 font-display text-sm font-semibold uppercase tracking-[0.18em] text-[#d9a952]">
+                  <Lock className="h-3.5 w-3.5" />
+                  Unlock Loom
+                </div>
+                <p className="font-serif text-xs italic leading-relaxed text-[#b5aa98]">
+                  Enter your passcode to access synced worlds.
+                </p>
+                <form onSubmit={handleUnlock} className="space-y-4">
+                  <input
+                    type="password"
+                    value={passcode}
+                    onChange={(e) => setPasscode(e.target.value)}
+                    placeholder="Passcode..."
+                    required
+                    className="loom-ink-input w-full py-2 text-sm"
+                  />
+                  {authError ? (
+                    <p className="font-mono text-xs text-[#e06a61]">{authError}</p>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={authSubmitting}
+                    className="loom-cut-corner inline-flex min-h-[44px] items-center gap-3 bg-[#8e3226] px-6 py-2 font-display text-xs font-semibold uppercase tracking-[0.2em] text-[#f5f0e5] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
+                  >
+                    <span>{authSubmitting ? "Entering..." : "Enter"}</span>
+                    <span aria-hidden="true">&#9654;</span>
+                  </button>
+                </form>
+              </section>
+            )
           ) : (
             <main className="space-y-4">
               {error ? (
@@ -595,15 +758,31 @@ export function LibraryView() {
             </main>
           )}
 
-          <footer className="flex items-center gap-2 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#b5aa98]/65 drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]">
-            <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${
-                status?.backend === "supabase" ? "bg-[#7f9468]" : "bg-[#d9a952]"
-              }`}
-            />
-            <span>
-              {status?.backend === "supabase" ? "Cloud Sync" : "Local Sync"}
+          <footer className="flex flex-wrap items-center gap-3 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#b5aa98]/70 drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]">
+            <span className="inline-flex items-center gap-2">
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  status?.backend === "supabase" ? "bg-[#7f9468]" : "bg-[#d9a952]"
+                }`}
+              />
+              <span>
+                {status?.backend === "supabase" ? "Cloud Sync" : "Local Sync"}
+              </span>
             </span>
+            {status?.authenticated && status.user ? (
+              <span className="text-[#d9d0bf]/80">
+                &middot; {status.user.displayName || status.user.email}
+              </span>
+            ) : null}
+            {status?.authMode === "supabase-auth" && status.authenticated ? (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="ml-2 text-[#a99e90] underline decoration-[#5c5347] underline-offset-4 transition-colors hover:text-[#f5efe2]"
+              >
+                Sign Out
+              </button>
+            ) : null}
           </footer>
         </div>
       ) : null}
@@ -1005,6 +1184,8 @@ export function LibraryView() {
         serverStatus={status}
         backdropImageUrl={TITLE_CANVAS_URL}
         onSaveConfig={handleSaveDefaultConfig}
+        onProfileUpdated={() => void fetchAll()}
+        onSignOut={handleSignOut}
       />
     </div>
   );

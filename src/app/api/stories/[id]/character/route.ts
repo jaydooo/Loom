@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import {
   EQUIPMENT_SLOTS,
   resolveCharacterLoadout,
@@ -15,7 +15,8 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -36,7 +37,7 @@ export async function PATCH(
   }
 
   const store = getStoryStore();
-  const story = await store.getStory(id);
+  const story = await store.getStory(id, auth.user.id);
   if (!story) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
@@ -90,12 +91,16 @@ export async function PATCH(
     preservedItems = Array.from(ownedSet);
   }
 
-  const updated = await store.updateCharacterState(story.id, {
-    protagonist: nextProtagonist,
-    nodeId: targetNodeId,
-    equipped: nextEquipped,
-    addInventory: preservedItems,
-  });
+  const updated = await store.updateCharacterState(
+    story.id,
+    {
+      protagonist: nextProtagonist,
+      nodeId: targetNodeId,
+      equipped: nextEquipped,
+      addInventory: preservedItems,
+    },
+    auth.user.id
+  );
 
   if (!updated) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });

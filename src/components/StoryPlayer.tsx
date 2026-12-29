@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
@@ -44,6 +45,7 @@ function normalizeConfig(raw?: Partial<ModelConfig>): ModelConfig {
 }
 
 export function StoryPlayer({ storyId }: StoryPlayerProps) {
+  const router = useRouter();
   const [story, setStory] = useState<Story | null>(null);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -949,6 +951,16 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         modelConfig={config}
         serverStatus={serverStatus}
         onSaveConfig={handleSaveModelConfig}
+        onProfileUpdated={async () => {
+          const res = await fetch("/api/status");
+          if (res.ok) {
+            setServerStatus((await res.json()) as ServerStatus);
+          }
+        }}
+        onSignOut={async () => {
+          await fetch("/api/auth", { method: "DELETE" });
+          router.push("/");
+        }}
         onRetryFailed={retryFailed}
         onRegenerateBranches={() => regenerateBranches()}
       />

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import {
   computeCheckModifiers,
   getEffectiveCheck,
@@ -17,7 +17,8 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -39,7 +40,7 @@ export async function POST(
 
   const { parentNodeId, choiceId, force = false } = parsed.data;
   const store = getStoryStore();
-  const story = await store.getStory(id);
+  const story = await store.getStory(id, auth.user.id);
   if (!story) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
@@ -65,7 +66,16 @@ export async function POST(
   }
 
   const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
-  const textKeyOverride = request.headers.get("x-loom-text-key") ?? undefined;
+  const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
+  const profile =
+    modelConfig.textProvider !== "mock" && !headerTextKey
+      ? await store.getProfile(auth.user.id)
+      : null;
+  const textKeyOverride =
+    headerTextKey ||
+    (modelConfig.textProvider !== "mock"
+      ? profile?.apiKeys[modelConfig.textProvider]
+      : undefined);
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
 
   let checkResult = undefined;
@@ -98,7 +108,8 @@ export async function POST(
       generated.node,
       generated.newCharacters,
       generated.newLocations,
-      { replaceExisting: force }
+      { replaceExisting: force },
+      auth.user.id
     );
 
     return NextResponse.json({

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { CommitSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 
@@ -9,7 +9,8 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -30,7 +31,7 @@ export async function POST(
   }
 
   const store = getStoryStore();
-  const result = await store.updateCursor(id, parsed.data.nodeId);
+  const result = await store.updateCursor(id, parsed.data.nodeId, auth.user.id);
   if (!result) {
     return NextResponse.json(
       { error: "Story or node not found." },

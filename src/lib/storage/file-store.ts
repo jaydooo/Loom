@@ -1,6 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import {
+  decryptApiKeys,
+  encryptApiKeys,
+  mergeApiKeyBag,
+} from "../crypto/vault";
 import { resolveProtagonist } from "../game/protagonist";
 import type {
   AssetTarget,
@@ -14,12 +19,14 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  UserProfileRecord,
 } from "../game/types";
-import type { StoryStore } from "./types";
+import type { ProfilePatch, StoryStore } from "./types";
 
 const DATA_ROOT = path.join(process.cwd(), ".loom-data");
 const STORIES_DIR = path.join(DATA_ROOT, "stories");
 const ASSETS_DIR = path.join(DATA_ROOT, "assets");
+const PROFILES_DIR = path.join(DATA_ROOT, "profiles");
 
 function sanitizeId(raw: string): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -60,6 +67,19 @@ async function withStoryLock<T>(storyId: string, fn: () => Promise<T>): Promise<
 async function ensureDirs(): Promise<void> {
   await fs.mkdir(STORIES_DIR, { recursive: true });
   await fs.mkdir(ASSETS_DIR, { recursive: true });
+  await fs.mkdir(PROFILES_DIR, { recursive: true });
+}
+
+interface StoredLocalProfile {
+  userId: string;
+  displayName: string;
+  defaultModelConfig: ModelConfig | null;
+  encryptedApiKeys: string | null;
+  updatedAt: string;
+}
+
+function profilePath(userId: string): string {
+  return path.join(PROFILES_DIR, `${sanitizeId(userId)}.json`);
 }
 
 async function readStoryRaw(id: string): Promise<Story | null> {
@@ -84,7 +104,7 @@ async function writeStoryAtomic(story: Story): Promise<void> {
 export class LocalFileStoryStore implements StoryStore {
   readonly backend = "local" as const;
 
-  async listStories(): Promise<StorySummary[]> {
+  async listStories(_userId?: string): Promise<StorySummary[]> {
     await ensureDirs();
     const files = await fs.readdir(STORIES_DIR);
     const summaries: StorySummary[] = [];
@@ -118,12 +138,12 @@ export class LocalFileStoryStore implements StoryStore {
     );
   }
 
-  async getStory(id: string): Promise<Story | null> {
+  async getStory(id: string, _userId?: string): Promise<Story | null> {
     await ensureDirs();
     return readStoryRaw(id);
   }
 
-  async createStory(story: Story): Promise<Story> {
+  async createStory(story: Story, _userId?: string): Promise<Story> {
     return withStoryLock(story.id, async () => {
       await writeStoryAtomic(story);
       return story;
@@ -135,7 +155,8 @@ export class LocalFileStoryStore implements StoryStore {
     node: StoryNode,
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
-    options?: { replaceExisting?: boolean }
+    options?: { replaceExisting?: boolean },
+    _userId?: string
   ): Promise<StoryNode | null> {
     return withStoryLock(storyId, async () => {
       const story = await readStoryRaw(storyId);
@@ -181,7 +202,8 @@ export class LocalFileStoryStore implements StoryStore {
 
   async updateCursor(
     storyId: string,
-    nodeId: string
+    nodeId: string,
+    _userId?: string
   ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
     return withStoryLock(storyId, async () => {
       const story = await readStoryRaw(storyId);
@@ -204,7 +226,8 @@ export class LocalFileStoryStore implements StoryStore {
 
   async updateModelConfig(
     storyId: string,
-    modelConfig: ModelConfig
+    modelConfig: ModelConfig,
+    _userId?: string
   ): Promise<ModelConfig | null> {
     return withStoryLock(storyId, async () => {
       const story = await readStoryRaw(storyId);
@@ -220,7 +243,8 @@ export class LocalFileStoryStore implements StoryStore {
   async updateAssetUrl(
     storyId: string,
     target: AssetTarget,
-    url: string
+    url: string,
+    _userId?: string
   ): Promise<boolean> {
     return withStoryLock(storyId, async () => {
       const story = await readStoryRaw(storyId);
@@ -262,7 +286,8 @@ export class LocalFileStoryStore implements StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
-    }
+    },
+    _userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
@@ -330,7 +355,7 @@ export class LocalFileStoryStore implements StoryStore {
     });
   }
 
-  async deleteStory(id: string): Promise<boolean> {
+  async deleteStory(id: string, _userId?: string): Promise<boolean> {
     return withStoryLock(id, async () => {
       let deleted = false;
       try {
@@ -343,6 +368,64 @@ export class LocalFileStoryStore implements StoryStore {
       await fs.rm(assetDir, { recursive: true, force: true });
       return deleted;
     });
+  }
+
+  async getProfile(userId: string): Promise<UserProfileRecord | null> {
+    await ensureDirs();
+    try {
+      const raw = await fs.readFile(profilePath(userId), "utf8");
+      const parsed = JSON.parse(raw) as StoredLocalProfile;
+      return {
+        userId: parsed.userId,
+        displayName: parsed.displayName ?? "",
+        defaultModelConfig: parsed.defaultModelConfig ?? null,
+        apiKeys: decryptApiKeys(parsed.encryptedApiKeys),
+        updatedAt: parsed.updatedAt,
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async upsertProfile(
+    userId: string,
+    patch: ProfilePatch
+  ): Promise<UserProfileRecord> {
+    await ensureDirs();
+    const existing = await this.getProfile(userId);
+    const nextDisplayName =
+      patch.displayName !== undefined
+        ? patch.displayName.trim()
+        : (existing?.displayName ?? "");
+    const nextDefaultConfig =
+      patch.defaultModelConfig !== undefined
+        ? patch.defaultModelConfig
+        : (existing?.defaultModelConfig ?? null);
+    const nextApiKeys = mergeApiKeyBag(
+      existing?.apiKeys ?? {},
+      patch.setKeys,
+      patch.clearKeys
+    );
+    const updatedAt = new Date().toISOString();
+    const stored: StoredLocalProfile = {
+      userId,
+      displayName: nextDisplayName,
+      defaultModelConfig: nextDefaultConfig,
+      encryptedApiKeys: encryptApiKeys(nextApiKeys),
+      updatedAt,
+    };
+    const target = profilePath(userId);
+    const temp = `${target}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(temp, JSON.stringify(stored, null, 2), "utf8");
+    await fs.rename(temp, target);
+    return {
+      userId,
+      displayName: nextDisplayName,
+      defaultModelConfig: nextDefaultConfig,
+      apiKeys: nextApiKeys,
+      updatedAt,
+    };
   }
 
   async saveAsset(

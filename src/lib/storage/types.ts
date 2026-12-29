@@ -1,4 +1,6 @@
 import type {
+  ApiKeyBag,
+  ApiKeyProvider,
   AssetTarget,
   CharacterProfile,
   EquippedLoadout,
@@ -10,32 +12,44 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  UserProfileRecord,
 } from "../game/types";
+
+export interface ProfilePatch {
+  displayName?: string;
+  defaultModelConfig?: ModelConfig;
+  setKeys?: ApiKeyBag;
+  clearKeys?: ApiKeyProvider[];
+}
 
 export interface StoryStore {
   backend: "supabase" | "local";
-  listStories(): Promise<StorySummary[]>;
-  getStory(id: string): Promise<Story | null>;
-  createStory(story: Story): Promise<Story>;
+  listStories(userId?: string): Promise<StorySummary[]>;
+  getStory(id: string, userId?: string): Promise<Story | null>;
+  createStory(story: Story, userId?: string): Promise<Story>;
   upsertNodeAndRegistries(
     storyId: string,
     node: StoryNode,
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
-    options?: { replaceExisting?: boolean }
+    options?: { replaceExisting?: boolean },
+    userId?: string
   ): Promise<StoryNode | null>;
   updateCursor(
     storyId: string,
-    nodeId: string
+    nodeId: string,
+    userId?: string
   ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null>;
   updateModelConfig(
     storyId: string,
-    modelConfig: ModelConfig
+    modelConfig: ModelConfig,
+    userId?: string
   ): Promise<ModelConfig | null>;
   updateAssetUrl(
     storyId: string,
     target: AssetTarget,
-    url: string
+    url: string,
+    userId?: string
   ): Promise<boolean>;
   updateCharacterState(
     storyId: string,
@@ -45,13 +59,16 @@ export interface StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
-    }
+    },
+    userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
     updatedAt: string;
   } | null>;
-  deleteStory(id: string): Promise<boolean>;
+  deleteStory(id: string, userId?: string): Promise<boolean>;
+  getProfile(userId: string): Promise<UserProfileRecord | null>;
+  upsertProfile(userId: string, patch: ProfilePatch): Promise<UserProfileRecord>;
   saveAsset(
     storyId: string,
     key: string,

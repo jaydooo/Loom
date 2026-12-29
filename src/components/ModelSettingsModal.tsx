@@ -10,6 +10,7 @@ import {
 import { loadStoredApiKeys, saveStoredApiKeys } from "@/lib/client-keys";
 import type {
   ApiKeyBag,
+  ApiKeyProvider,
   ImageProviderId,
   ModelConfig,
   ServerStatus,
@@ -24,11 +25,23 @@ interface ModelSettingsModalProps {
   serverStatus: ServerStatus | null;
   backdropImageUrl?: string;
   onSaveConfig: (next: ModelConfig) => Promise<void>;
+  onProfileUpdated?: () => void | Promise<void>;
+  onSignOut?: () => void | Promise<void>;
   onRetryFailed?: () => void;
   onRegenerateBranches?: () => void;
 }
 
-type Category = "pacing" | "text" | "painting";
+type Category = "pacing" | "text" | "painting" | "account";
+
+const PROVIDER_LABELS: Record<ApiKeyProvider, string> = {
+  google: "Google Gemini / Nano Banana",
+  anthropic: "Anthropic Claude",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  custom: "Custom (OpenAI-Compatible)",
+  fal: "fal.ai",
+  runware: "Runware",
+};
 
 function ArrowStepperRow({
   label,
@@ -147,21 +160,31 @@ export function ModelSettingsModal({
   serverStatus,
   backdropImageUrl,
   onSaveConfig,
+  onProfileUpdated,
+  onSignOut,
   onRetryFailed,
   onRegenerateBranches,
 }: ModelSettingsModalProps) {
   const [category, setCategory] = useState<Category>("pacing");
   const [draft, setDraft] = useState<ModelConfig>(modelConfig);
   const [keys, setKeys] = useState<ApiKeyBag>({});
+  const [syncedKeyInputs, setSyncedKeyInputs] = useState<ApiKeyBag>({});
+  const [clearedKeys, setClearedKeys] = useState<ApiKeyProvider[]>([]);
+  const [displayName, setDisplayName] = useState("");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (open) {
       setDraft(modelConfig);
       setKeys(loadStoredApiKeys());
+      setSyncedKeyInputs({});
+      setClearedKeys([]);
+      setDisplayName(serverStatus?.user?.displayName ?? "");
+      setSaveError(null);
       setCategory("pacing");
     }
-  }, [open, modelConfig]);
+  }, [open, modelConfig, serverStatus?.user?.displayName]);
 
   const textMeta = getTextProviderMeta(draft.textProvider);
   const imageMeta = getImageProviderMeta(draft.imageProvider);
@@ -220,34 +243,90 @@ export function ModelSettingsModal({
     setDraft((prev) => ({ ...prev, imageModel: next.id }));
   };
 
+  const toggleClearKey = (provider: ApiKeyProvider) => {
+    setClearedKeys((prev) =>
+      prev.includes(provider)
+        ? prev.filter((item) => item !== provider)
+        : [...prev, provider]
+    );
+  };
+
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(null);
     try {
-      saveStoredApiKeys(keys);
+      const nextLocalKeys: ApiKeyBag = { ...keys };
+      const setKeysPayload: ApiKeyBag = {};
+      for (const [provider, val] of Object.entries(syncedKeyInputs)) {
+        const trimmed = val?.trim();
+        if (trimmed) {
+          const p = provider as ApiKeyProvider;
+          setKeysPayload[p] = trimmed;
+          delete nextLocalKeys[p];
+        }
+      }
+      for (const p of clearedKeys) {
+        delete nextLocalKeys[p];
+      }
+
+      const trimmedName = displayName.trim();
+      const nameChanged =
+        Boolean(trimmedName) &&
+        trimmedName !== (serverStatus?.user?.displayName ?? "");
+      const hasProfileChange =
+        Object.keys(setKeysPayload).length > 0 ||
+        clearedKeys.length > 0 ||
+        nameChanged;
+
+      if (serverStatus?.authenticated && hasProfileChange) {
+        const res = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(nameChanged ? { displayName: trimmedName } : {}),
+            ...(Object.keys(setKeysPayload).length > 0
+              ? { setKeys: setKeysPayload }
+              : {}),
+            ...(clearedKeys.length > 0 ? { clearKeys: clearedKeys } : {}),
+          }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          setSaveError(body.error || "Could not sync profile settings.");
+          return;
+        }
+      }
+
+      saveStoredApiKeys(nextLocalKeys);
       await onSaveConfig(draft);
+      await onProfileUpdated?.();
       onClose();
     } finally {
       setSaving(false);
     }
   };
 
+  const resolveKeyStatus = (provider: ApiKeyProvider): string => {
+    if (syncedKeyInputs[provider]?.trim()) return "Will sync on apply";
+    if (serverStatus?.profileKeys?.[provider] && !clearedKeys.includes(provider)) {
+      return "Synced in profile";
+    }
+    if (serverStatus?.configuredProviders[provider]) return "Server key ready";
+    if (keys[provider]?.trim()) return "Browser key set";
+    return "Key needed";
+  };
+
   const textKeyStatus =
     draft.textProvider === "mock"
       ? "Built-in demo"
-      : serverStatus?.configuredProviders[draft.textProvider]
-        ? "Server key ready"
-        : keys[draft.textProvider]?.trim()
-          ? "Browser key set"
-          : "Key needed";
+      : resolveKeyStatus(draft.textProvider);
 
   const imageKeyStatus =
     draft.imageProvider === "mock"
       ? "Local oil demo"
-      : serverStatus?.configuredProviders[draft.imageProvider]
-        ? "Server key ready"
-        : keys[draft.imageProvider]?.trim()
-          ? "Browser key set"
-          : "Key needed";
+      : resolveKeyStatus(draft.imageProvider);
 
   const currentTextModelLabel =
     textMeta.models.find((m) => m.id === draft.textModel)?.label ?? "Custom ID";
@@ -258,7 +337,12 @@ export function ModelSettingsModal({
     { id: "pacing", label: "Pacing & Rules" },
     { id: "text", label: "Text Model" },
     { id: "painting", label: "Painting Model" },
+    { id: "account", label: "Account & Sync" },
   ];
+
+  const vaultEntries = (Object.entries(serverStatus?.profileKeys ?? {}) as Array<
+    [ApiKeyProvider, string]
+  >).filter(([, hint]) => Boolean(hint));
 
   return (
     <ModalDialog
@@ -425,36 +509,60 @@ export function ModelSettingsModal({
                   />
                 </div>
                 {draft.textProvider !== "mock" ? (
-                  <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-                    <label
-                      htmlFor="settings-text-key"
-                      className="min-w-0"
-                    >
-                      <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
-                        Browser API Key
-                      </span>
-                      <span className="mt-1 block font-serif text-xs italic text-[#999080]">
-                        {textMeta.envVar} &mdash; stored only in this browser.
-                      </span>
-                    </label>
-                    <input
-                      id="settings-text-key"
-                      type="password"
-                      value={keys[draft.textProvider] ?? ""}
-                      placeholder={
-                        serverStatus?.configuredProviders[draft.textProvider]
-                          ? "Configured on server"
-                          : "Paste key..."
-                      }
-                      onChange={(e) =>
-                        setKeys((prev) => ({
-                          ...prev,
-                          [draft.textProvider]: e.target.value,
-                        }))
-                      }
-                      className="loom-ink-input w-full py-1.5 font-mono text-xs sm:max-w-xs sm:text-right"
-                    />
-                  </div>
+                  (() => {
+                    const provider = draft.textProvider;
+                    const syncedHint = serverStatus?.profileKeys?.[provider];
+                    const markedClear = clearedKeys.includes(provider);
+                    return (
+                      <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                        <label
+                          htmlFor="settings-text-key"
+                          className="min-w-0"
+                        >
+                          <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                            Synced API Key
+                          </span>
+                          <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                            {textMeta.envVar} &mdash; encrypted in your profile, syncs across devices.
+                          </span>
+                        </label>
+                        <div className="flex w-full items-center gap-3 sm:max-w-xs">
+                          <input
+                            id="settings-text-key"
+                            type="password"
+                            value={syncedKeyInputs[provider] ?? ""}
+                            placeholder={
+                              syncedHint && !markedClear
+                                ? `Synced (${syncedHint})`
+                                : serverStatus?.configuredProviders[provider]
+                                  ? "Configured on server"
+                                  : "Paste key..."
+                            }
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setSyncedKeyInputs((prev) => ({
+                                ...prev,
+                                [provider]: nextVal,
+                              }));
+                              if (nextVal.trim() && markedClear) {
+                                toggleClearKey(provider);
+                              }
+                            }}
+                            className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs sm:text-right"
+                          />
+                          {syncedHint ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleClearKey(provider)}
+                              className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#e06a61]"
+                            >
+                              {markedClear ? "Undo" : "Clear"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label
@@ -532,35 +640,173 @@ export function ModelSettingsModal({
                   </div>
                 ) : null}
                 {draft.imageProvider !== "mock" ? (
-                  <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-                    <label
-                      htmlFor="settings-image-key"
-                      className="min-w-0"
+                  (() => {
+                    const provider = draft.imageProvider;
+                    const syncedHint = serverStatus?.profileKeys?.[provider];
+                    const markedClear = clearedKeys.includes(provider);
+                    return (
+                      <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                        <label
+                          htmlFor="settings-image-key"
+                          className="min-w-0"
+                        >
+                          <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                            Synced API Key
+                          </span>
+                          <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                            {imageMeta.envVar} &mdash; encrypted in your profile, syncs across devices.
+                          </span>
+                        </label>
+                        <div className="flex w-full items-center gap-3 sm:max-w-xs">
+                          <input
+                            id="settings-image-key"
+                            type="password"
+                            value={syncedKeyInputs[provider] ?? ""}
+                            placeholder={
+                              syncedHint && !markedClear
+                                ? `Synced (${syncedHint})`
+                                : serverStatus?.configuredProviders[provider]
+                                  ? "Configured on server"
+                                  : "Paste key..."
+                            }
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setSyncedKeyInputs((prev) => ({
+                                ...prev,
+                                [provider]: nextVal,
+                              }));
+                              if (nextVal.trim() && markedClear) {
+                                toggleClearKey(provider);
+                              }
+                            }}
+                            className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs sm:text-right"
+                          />
+                          {syncedHint ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleClearKey(provider)}
+                              className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#e06a61]"
+                            >
+                              {markedClear ? "Undo" : "Clear"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : null}
+              </>
+            ) : null}
+
+            {category === "account" ? (
+              <>
+                <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                  <label
+                    htmlFor="settings-display-name"
+                    className="min-w-0"
+                  >
+                    <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                      Display Name
+                    </span>
+                    <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                      Shown on the title screen footer for this profile.
+                    </span>
+                  </label>
+                  <input
+                    id="settings-display-name"
+                    type="text"
+                    value={displayName}
+                    placeholder="Player"
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="loom-ink-input w-full py-1.5 font-display text-sm uppercase tracking-[0.08em] text-[#f5efe2] sm:max-w-xs sm:text-right"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                      Account
+                    </div>
+                    <p className="mt-1 font-serif text-xs italic text-[#999080]">
+                      {serverStatus?.authMode === "supabase-auth"
+                        ? "Cloud Account (Supabase) — separate saves and synced keys."
+                        : "Local Profile — keys saved in encrypted local profile storage."}
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs text-[#d9d0bf]">
+                    {serverStatus?.user?.email || "Not signed in"}
+                  </span>
+                </div>
+
+                <div className="space-y-3 py-5">
+                  <div>
+                    <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                      Synced Key Vault
+                    </div>
+                    <p className="mt-1 font-serif text-xs italic text-[#999080]">
+                      Encrypted at rest with AES-256-GCM. Raw keys are never sent back to your browser.
+                    </p>
+                  </div>
+
+                  {vaultEntries.length > 0 ? (
+                    <ul className="divide-y divide-[#25201b] border-t border-[#25201b]">
+                      {vaultEntries.map(([provider, hint]) => {
+                        const markedClear = clearedKeys.includes(provider);
+                        return (
+                          <li
+                            key={provider}
+                            className="flex items-center justify-between gap-4 py-2.5"
+                          >
+                            <span
+                              className={`font-display text-xs uppercase tracking-[0.12em] ${
+                                markedClear ? "text-[#6f675b] line-through" : "text-[#e5dccb]"
+                              }`}
+                            >
+                              {PROVIDER_LABELS[provider]}
+                            </span>
+                            <div className="flex items-center gap-4">
+                              <span className="font-mono text-xs text-[#e9c476]">
+                                {markedClear ? "Removing..." : hint}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleClearKey(provider)}
+                                className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#e06a61]"
+                              >
+                                {markedClear ? "Restore" : "Clear"}
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="font-serif text-xs italic text-[#8a8174]">
+                      No keys saved in your profile yet. Add one under Text Model or Painting Model and click Apply Settings.
+                    </p>
+                  )}
+                </div>
+
+                {serverStatus?.authMode === "supabase-auth" && onSignOut ? (
+                  <div className="flex items-center justify-between gap-4 py-5">
+                    <div>
+                      <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        Session
+                      </div>
+                      <p className="mt-1 font-serif text-xs italic text-[#999080]">
+                        Sign out of this device. Your cloud saves and keys stay safe.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onSignOut();
+                        onClose();
+                      }}
+                      className="min-h-[44px] font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#e06a61] transition-colors hover:text-[#f59f97]"
                     >
-                      <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
-                        Browser API Key
-                      </span>
-                      <span className="mt-1 block font-serif text-xs italic text-[#999080]">
-                        {imageMeta.envVar} &mdash; stored only in this browser.
-                      </span>
-                    </label>
-                    <input
-                      id="settings-image-key"
-                      type="password"
-                      value={keys[draft.imageProvider] ?? ""}
-                      placeholder={
-                        serverStatus?.configuredProviders[draft.imageProvider]
-                          ? "Configured on server"
-                          : "Paste key..."
-                      }
-                      onChange={(e) =>
-                        setKeys((prev) => ({
-                          ...prev,
-                          [draft.imageProvider]: e.target.value,
-                        }))
-                      }
-                      className="loom-ink-input w-full py-1.5 font-mono text-xs sm:max-w-xs sm:text-right"
-                    />
+                      Sign Out
+                    </button>
                   </div>
                 ) : null}
               </>
@@ -571,6 +817,9 @@ export function ModelSettingsModal({
         {/* Unboxed bottom hairline action bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#2b251f] pt-5">
           <div className="flex flex-wrap items-center gap-6">
+            {saveError ? (
+              <p className="font-serif text-xs text-[#f0bdb8]">{saveError}</p>
+            ) : null}
             {onRetryFailed ? (
               <button
                 type="button"

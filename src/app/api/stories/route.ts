@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { CreateStorySchema } from "@/lib/game/schema";
 import { computeLoadoutSignature } from "@/lib/game/protagonist";
 import type { Story } from "@/lib/game/types";
@@ -12,17 +12,19 @@ import { getStoryStore } from "@/lib/storage";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
   const store = getStoryStore();
-  const stories = await store.listStories();
+  const stories = await store.listStories(auth.user.id);
   return NextResponse.json({ backend: store.backend, stories });
 }
 
 export async function POST(request: Request) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -42,8 +44,24 @@ export async function POST(request: Request) {
   }
 
   const { title, genre, premise, artStyle, modelConfig } = parsed.data;
-  const textKeyOverride = request.headers.get("x-loom-text-key") ?? undefined;
-  const imageKeyOverride = request.headers.get("x-loom-image-key") ?? undefined;
+  const store = getStoryStore();
+  const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
+  const headerImageKey = request.headers.get("x-loom-image-key")?.trim() || undefined;
+  const profile =
+    (modelConfig.textProvider !== "mock" && !headerTextKey) ||
+    (modelConfig.imageProvider !== "mock" && !headerImageKey)
+      ? await store.getProfile(auth.user.id)
+      : null;
+  const textKeyOverride =
+    headerTextKey ||
+    (modelConfig.textProvider !== "mock"
+      ? profile?.apiKeys[modelConfig.textProvider]
+      : undefined);
+  const imageKeyOverride =
+    headerImageKey ||
+    (modelConfig.imageProvider !== "mock"
+      ? profile?.apiKeys[modelConfig.imageProvider]
+      : undefined);
 
   try {
     const opening = await generateOpening(
@@ -53,7 +71,6 @@ export async function POST(request: Request) {
       request.signal
     );
 
-    const store = getStoryStore();
     const storyId = `story-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
 
@@ -165,7 +182,7 @@ export async function POST(request: Request) {
       visitedNodeIds: [opening.rootNode.id],
     };
 
-    const created = await store.createStory(story);
+    const created = await store.createStory(story, auth.user.id);
     return NextResponse.json({ story: created }, { status: 201 });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {

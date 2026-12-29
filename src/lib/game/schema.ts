@@ -280,4 +280,48 @@ export const PatchStorySchema = z.object({
   modelConfig: ModelConfigSchema,
 });
 
+export const ApiKeyProviderSchema = z.enum([
+  "google",
+  "anthropic",
+  "openai",
+  "openrouter",
+  "custom",
+  "fal",
+  "runware",
+]);
+
+export const ApiKeyBagSchema = z.object({
+  google: z.string().max(400).optional(),
+  anthropic: z.string().max(400).optional(),
+  openai: z.string().max(400).optional(),
+  openrouter: z.string().max(400).optional(),
+  custom: z.string().max(400).optional(),
+  fal: z.string().max(400).optional(),
+  runware: z.string().max(400).optional(),
+});
+
+export const PatchProfileSchema = z.object({
+  displayName: z.string().trim().min(1).max(60).optional(),
+  defaultModelConfig: ModelConfigSchema.optional(),
+  setKeys: ApiKeyBagSchema.optional(),
+  clearKeys: z.array(ApiKeyProviderSchema).optional(),
+});
+
+export const AuthRequestSchema = z.union([
+  z.object({
+    action: z.literal("signin"),
+    email: z.string().trim().email().max(200),
+    password: z.string().min(1).max(200),
+  }),
+  z.object({
+    action: z.literal("signup"),
+    email: z.string().trim().email().max(200),
+    password: z.string().min(8).max(200),
+    displayName: z.string().trim().min(1).max(60).optional(),
+  }),
+  z.object({
+    passcode: z.string().min(1).max(200),
+  }),
+]);
+
 export type LLMStatePatchInput = z.infer<typeof LLMStatePatchSchema>;

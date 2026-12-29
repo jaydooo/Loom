@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { PatchStorySchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 
@@ -9,13 +9,14 @@ export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
   const { id } = await context.params;
   const store = getStoryStore();
-  const story = await store.getStory(id);
+  const story = await store.getStory(id, auth.user.id);
   if (!story) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
@@ -27,7 +28,8 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -48,7 +50,11 @@ export async function PATCH(
   }
 
   const store = getStoryStore();
-  const updated = await store.updateModelConfig(id, parsed.data.modelConfig);
+  const updated = await store.updateModelConfig(
+    id,
+    parsed.data.modelConfig,
+    auth.user.id
+  );
   if (!updated) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
@@ -60,13 +66,14 @@ export async function DELETE(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
   const { id } = await context.params;
   const store = getStoryStore();
-  const deleted = await store.deleteStory(id);
+  const deleted = await store.deleteStory(id, auth.user.id);
   if (!deleted) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }

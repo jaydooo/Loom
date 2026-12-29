@@ -1,4 +1,9 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  decryptApiKeys,
+  encryptApiKeys,
+  mergeApiKeyBag,
+} from "../crypto/vault";
 import { buildDefaultProtagonist } from "../game/protagonist";
 import type {
   AssetTarget,
@@ -12,13 +17,15 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  UserProfileRecord,
 } from "../game/types";
-import type { StoryStore } from "./types";
+import type { ProfilePatch, StoryStore } from "./types";
 
 const ASSET_BUCKET = "loom-assets";
 
 interface StoryRow {
   id: string;
+  user_id?: string | null;
   title: string;
   genre: string;
   premise: string;
@@ -113,11 +120,29 @@ export class SupabaseStoryStore implements StoryStore {
     });
   }
 
-  async listStories(): Promise<StorySummary[]> {
-    const { data, error } = await this.client
+  private async verifyStoryOwner(
+    storyId: string,
+    userId?: string
+  ): Promise<boolean> {
+    if (!userId) return true;
+    const { data } = await this.client
+      .from("stories")
+      .select("id")
+      .eq("id", storyId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    return Boolean(data);
+  }
+
+  async listStories(userId?: string): Promise<StorySummary[]> {
+    let query = this.client
       .from("stories")
       .select("*")
       .order("updated_at", { ascending: false });
+    if (userId) {
+      query = query.eq("user_id", userId);
+    }
+    const { data, error } = await query;
     if (error) throw new Error(`Supabase listStories failed: ${error.message}`);
 
     const rows = (data ?? []) as StoryRow[];
@@ -160,12 +185,12 @@ export class SupabaseStoryStore implements StoryStore {
     return summaries;
   }
 
-  async getStory(id: string): Promise<Story | null> {
-    const { data: storyData, error: storyError } = await this.client
-      .from("stories")
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
+  async getStory(id: string, userId?: string): Promise<Story | null> {
+    let query = this.client.from("stories").select("*").eq("id", id);
+    if (userId) {
+      query = query.eq("user_id", userId);
+    }
+    const { data: storyData, error: storyError } = await query.maybeSingle();
     if (storyError) {
       throw new Error(`Supabase getStory failed: ${storyError.message}`);
     }
@@ -204,9 +229,10 @@ export class SupabaseStoryStore implements StoryStore {
     };
   }
 
-  async createStory(story: Story): Promise<Story> {
+  async createStory(story: Story, userId?: string): Promise<Story> {
     const { error: storyError } = await this.client.from("stories").insert({
       id: story.id,
+      user_id: userId ?? null,
       title: story.title,
       genre: story.genre,
       premise: story.premise,
@@ -245,8 +271,12 @@ export class SupabaseStoryStore implements StoryStore {
     node: StoryNode,
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
-    options?: { replaceExisting?: boolean }
+    options?: { replaceExisting?: boolean },
+    userId?: string
   ): Promise<StoryNode | null> {
+    if (!(await this.verifyStoryOwner(storyId, userId))) {
+      return null;
+    }
     let nodeToSave = node;
     // Check existing branch first to guarantee idempotent concurrent prefetches or in-place replacement.
     if (node.parentNodeId && node.fromChoiceId) {
@@ -331,13 +361,15 @@ export class SupabaseStoryStore implements StoryStore {
 
   async updateCursor(
     storyId: string,
-    nodeId: string
+    nodeId: string,
+    userId?: string
   ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
-    const { data: storyRow } = await this.client
+    let storyQuery = this.client
       .from("stories")
       .select("visited_node_ids")
-      .eq("id", storyId)
-      .maybeSingle();
+      .eq("id", storyId);
+    if (userId) storyQuery = storyQuery.eq("user_id", userId);
+    const { data: storyRow } = await storyQuery.maybeSingle();
     if (!storyRow) return null;
 
     const { data: nodeExists } = await this.client
@@ -369,17 +401,18 @@ export class SupabaseStoryStore implements StoryStore {
 
   async updateModelConfig(
     storyId: string,
-    modelConfig: ModelConfig
+    modelConfig: ModelConfig,
+    userId?: string
   ): Promise<ModelConfig | null> {
-    const { data, error } = await this.client
+    let query = this.client
       .from("stories")
       .update({
         model_config: modelConfig,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", storyId)
-      .select("model_config")
-      .maybeSingle();
+      .eq("id", storyId);
+    if (userId) query = query.eq("user_id", userId);
+    const { data, error } = await query.select("model_config").maybeSingle();
     if (error) {
       throw new Error(`Supabase updateModelConfig failed: ${error.message}`);
     }
@@ -389,13 +422,15 @@ export class SupabaseStoryStore implements StoryStore {
   async updateAssetUrl(
     storyId: string,
     target: AssetTarget,
-    url: string
+    url: string,
+    userId?: string
   ): Promise<boolean> {
-    const { data: storyRow } = await this.client
+    let storyQuery = this.client
       .from("stories")
       .select("title, genre, protagonist, characters, locations")
-      .eq("id", storyId)
-      .maybeSingle();
+      .eq("id", storyId);
+    if (userId) storyQuery = storyQuery.eq("user_id", userId);
+    const { data: storyRow } = await storyQuery.maybeSingle();
     if (!storyRow) return false;
 
     const typed = storyRow as {
@@ -458,17 +493,19 @@ export class SupabaseStoryStore implements StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
-    }
+    },
+    userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
     updatedAt: string;
   } | null> {
-    const { data: storyRow } = await this.client
+    let storyQuery = this.client
       .from("stories")
       .select("title, genre, current_node_id, protagonist")
-      .eq("id", storyId)
-      .maybeSingle();
+      .eq("id", storyId);
+    if (userId) storyQuery = storyQuery.eq("user_id", userId);
+    const { data: storyRow } = await storyQuery.maybeSingle();
     if (!storyRow) return null;
 
     const typed = storyRow as {
@@ -555,10 +592,82 @@ export class SupabaseStoryStore implements StoryStore {
     };
   }
 
-  async deleteStory(id: string): Promise<boolean> {
-    const { error } = await this.client.from("stories").delete().eq("id", id);
+  async deleteStory(id: string, userId?: string): Promise<boolean> {
+    let query = this.client.from("stories").delete().eq("id", id);
+    if (userId) query = query.eq("user_id", userId);
+    const { error } = await query;
     if (error) throw new Error(`Supabase deleteStory failed: ${error.message}`);
     return true;
+  }
+
+  async getProfile(userId: string): Promise<UserProfileRecord | null> {
+    const { data, error } = await this.client
+      .from("user_profiles")
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Supabase getProfile failed: ${error.message}`);
+    }
+    if (!data) return null;
+    const row = data as {
+      user_id: string;
+      display_name: string;
+      default_model_config: ModelConfig | null;
+      encrypted_api_keys: string | null;
+      updated_at: string;
+    };
+    return {
+      userId: row.user_id,
+      displayName: row.display_name ?? "",
+      defaultModelConfig: row.default_model_config ?? null,
+      apiKeys: decryptApiKeys(row.encrypted_api_keys),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async upsertProfile(
+    userId: string,
+    patch: ProfilePatch
+  ): Promise<UserProfileRecord> {
+    const existing = await this.getProfile(userId);
+    const nextDisplayName =
+      patch.displayName !== undefined
+        ? patch.displayName.trim()
+        : (existing?.displayName ?? "");
+    const nextDefaultConfig =
+      patch.defaultModelConfig !== undefined
+        ? patch.defaultModelConfig
+        : (existing?.defaultModelConfig ?? null);
+    const nextApiKeys = mergeApiKeyBag(
+      existing?.apiKeys ?? {},
+      patch.setKeys,
+      patch.clearKeys
+    );
+    const encrypted = encryptApiKeys(nextApiKeys);
+    const updatedAt = new Date().toISOString();
+
+    const { error } = await this.client.from("user_profiles").upsert(
+      {
+        user_id: userId,
+        display_name: nextDisplayName,
+        default_model_config: nextDefaultConfig,
+        encrypted_api_keys: encrypted,
+        updated_at: updatedAt,
+      },
+      { onConflict: "user_id" }
+    );
+    if (error) {
+      throw new Error(`Supabase upsertProfile failed: ${error.message}`);
+    }
+
+    return {
+      userId,
+      displayName: nextDisplayName,
+      defaultModelConfig: nextDefaultConfig,
+      apiKeys: nextApiKeys,
+      updatedAt,
+    };
   }
 
   async saveAsset(

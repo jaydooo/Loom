@@ -1,18 +1,36 @@
 import { NextResponse } from "next/server";
-import { isAuthRequired, isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
+import { maskApiKeyBag } from "@/lib/crypto/vault";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const store = getStoryStore();
-  const authRequired = isAuthRequired();
-  const authenticated = await isRequestAuthorized();
+  const auth = await getAuthContext();
+
+  let profile = null;
+  if (auth.authenticated && auth.user) {
+    try {
+      profile = await store.getProfile(auth.user.id);
+    } catch {
+      profile = null;
+    }
+  }
+
+  const user = auth.user
+    ? {
+        ...auth.user,
+        displayName: profile?.displayName || auth.user.displayName,
+      }
+    : null;
 
   return NextResponse.json({
     backend: store.backend,
-    authRequired,
-    authenticated,
+    authMode: auth.mode,
+    authRequired: auth.authRequired,
+    authenticated: auth.authenticated,
+    user,
     configuredProviders: {
       google: Boolean(process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()),
       anthropic: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
@@ -25,5 +43,7 @@ export async function GET() {
       fal: Boolean(process.env.FAL_KEY?.trim() || process.env.FAL_API_KEY?.trim()),
       runware: Boolean(process.env.RUNWARE_API_KEY?.trim()),
     },
+    profileKeys: maskApiKeyBag(profile?.apiKeys ?? {}),
+    defaultModelConfig: profile?.defaultModelConfig ?? null,
   });
 }

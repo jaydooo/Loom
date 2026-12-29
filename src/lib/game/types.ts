@@ -291,10 +291,32 @@ export interface AssetTarget {
   signature?: string;
 }
 
+export type AuthMode = "supabase-auth" | "passcode" | "none";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+export type ApiKeyProvider = keyof ApiKeyBag;
+
+export type ApiKeyHints = Partial<Record<ApiKeyProvider, string>>;
+
+export interface UserProfileRecord {
+  userId: string;
+  displayName: string;
+  defaultModelConfig?: ModelConfig | null;
+  apiKeys: ApiKeyBag;
+  updatedAt: string;
+}
+
 export interface ServerStatus {
   backend: "supabase" | "local";
+  authMode: AuthMode;
   authRequired: boolean;
   authenticated: boolean;
+  user: AuthUser | null;
   configuredProviders: {
     google: boolean;
     anthropic: boolean;
@@ -304,6 +326,8 @@ export interface ServerStatus {
     fal: boolean;
     runware: boolean;
   };
+  profileKeys: ApiKeyHints;
+  defaultModelConfig: ModelConfig | null;
 }
 
 export interface ApiKeyBag {

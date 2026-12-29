@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRequestAuthorized } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { GenerateAssetSchema } from "@/lib/game/schema";
 import {
   computeLoadoutSignature,
@@ -16,7 +16,8 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isRequestAuthorized())) {
+  const auth = await getAuthContext();
+  if (!auth.authenticated || !auth.user) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -38,13 +39,22 @@ export async function POST(
 
   const { kind, targetId, expression = "neutral", nodeId, force } = parsed.data;
   const store = getStoryStore();
-  const story = await store.getStory(id);
+  const story = await store.getStory(id, auth.user.id);
   if (!story) {
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
 
   const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
-  const imageKeyOverride = request.headers.get("x-loom-image-key") ?? undefined;
+  const headerImageKey = request.headers.get("x-loom-image-key")?.trim() || undefined;
+  const profile =
+    modelConfig.imageProvider !== "mock" && !headerImageKey
+      ? await store.getProfile(auth.user.id)
+      : null;
+  const imageKeyOverride =
+    headerImageKey ||
+    (modelConfig.imageProvider !== "mock"
+      ? profile?.apiKeys[modelConfig.imageProvider]
+      : undefined);
 
   if (kind === "location") {
     const location = story.locations[targetId];
@@ -70,7 +80,8 @@ export async function POST(
       await store.updateAssetUrl(
         story.id,
         { kind: "location", targetId },
-        url
+        url,
+        auth.user.id
       );
       return NextResponse.json({ url, cached: false });
     } catch (err) {
@@ -118,7 +129,8 @@ export async function POST(
       await store.updateAssetUrl(
         story.id,
         { kind: "protagonist", targetId: "protagonist", signature },
-        url
+        url,
+        auth.user.id
       );
       return NextResponse.json({ url, signature, cached: false });
     } catch (err) {
@@ -156,7 +168,8 @@ export async function POST(
     await store.updateAssetUrl(
       story.id,
       { kind: "portrait", targetId, expression },
-      url
+      url,
+      auth.user.id
     );
     return NextResponse.json({ url, cached: false });
   } catch (err) {
