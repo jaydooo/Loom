@@ -361,6 +361,12 @@ export function LibraryView() {
       ...prev,
       imageProvider: next.id as ImageProviderId,
       imageModel: next.models[0]?.id ?? "",
+      ...(next.id === "custom"
+        ? {
+            customBaseUrl:
+              prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1",
+          }
+        : {}),
     }));
   };
 
@@ -1067,9 +1073,13 @@ export function LibraryView() {
                 value={
                   defaultModelConfig.textProvider === "custom"
                     ? "Custom"
-                    : getTextProviderMeta(
-                        defaultModelConfig.textProvider
-                      ).label.split(" ")[0]
+                    : defaultModelConfig.textProvider === "runware"
+                      ? "Runware"
+                      : defaultModelConfig.textProvider === "openrouter"
+                        ? "OpenRouter"
+                        : getTextProviderMeta(
+                            defaultModelConfig.textProvider
+                          ).label.split(" ")[0]
                 }
                 onPrev={() => cycleTextProvider(-1)}
                 onNext={() => cycleTextProvider(1)}
@@ -1079,9 +1089,15 @@ export function LibraryView() {
                 value={
                   defaultModelConfig.imageProvider === "mock"
                     ? "Demo Oil"
-                    : getImageProviderMeta(
-                        defaultModelConfig.imageProvider
-                      ).label.split(" ")[0]
+                    : defaultModelConfig.imageProvider === "custom"
+                      ? "Custom"
+                      : defaultModelConfig.imageProvider === "runware"
+                        ? "Runware"
+                        : defaultModelConfig.imageProvider === "openrouter"
+                          ? "OpenRouter"
+                          : getImageProviderMeta(
+                              defaultModelConfig.imageProvider
+                            ).label.split(" ")[0]
                 }
                 onPrev={() => cycleImageProvider(-1)}
                 onNext={() => cycleImageProvider(1)}

@@ -20,9 +20,17 @@ export type TextProviderId =
   | "anthropic"
   | "openai"
   | "openrouter"
+  | "runware"
   | "custom";
 
-export type ImageProviderId = "mock" | "google" | "openai" | "fal" | "runware";
+export type ImageProviderId =
+  | "mock"
+  | "google"
+  | "openai"
+  | "fal"
+  | "runware"
+  | "openrouter"
+  | "custom";
 
 export type PresentationMode = "framed-card" | "vn-sprite";
 
@@ -344,4 +352,20 @@ export interface ApiKeyBag {
   custom?: string;
   fal?: string;
   runware?: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  label: string;
+  note?: string;
+  source: "live" | "preset";
+}
+
+export interface ProviderDiscoveryResult {
+  provider: ApiKeyProvider;
+  ok: boolean;
+  textModels: DiscoveredModel[];
+  imageModels: DiscoveredModel[];
+  error?: string;
+  fetchedAt: string;
 }

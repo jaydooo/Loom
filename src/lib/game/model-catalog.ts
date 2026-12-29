@@ -1,10 +1,96 @@
 import type {
+  ApiKeyProvider,
   DialogueLayout,
   ImageProviderId,
   ModelConfig,
   TextProviderId,
   VisualTheme,
 } from "./types";
+
+export interface KeyProviderConnectionMeta {
+  id: ApiKeyProvider;
+  label: string;
+  envVar: string;
+  keyUrl?: string;
+  supportsText: boolean;
+  supportsImage: boolean;
+  description: string;
+  keyPrefixHint?: string;
+}
+
+export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
+  {
+    id: "runware",
+    label: "Runware",
+    envVar: "RUNWARE_API_KEY",
+    keyUrl: "https://my.runware.ai/keys",
+    supportsText: true,
+    supportsImage: true,
+    description:
+      "Unified low-cost gateway for both LLM chat completions and image generation (Muse Image 2, Nano Banana, Seedream, FLUX 3).",
+  },
+  {
+    id: "google",
+    label: "Google AI Studio",
+    envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+    keyUrl: "https://aistudio.google.com/apikey",
+    supportsText: true,
+    supportsImage: true,
+    description:
+      "Single key for Gemini text models and Nano Banana / Imagen painting models.",
+    keyPrefixHint: "AIza...",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    envVar: "OPENROUTER_API_KEY",
+    keyUrl: "https://openrouter.ai/keys",
+    supportsText: true,
+    supportsImage: true,
+    description:
+      "Multi-provider router offering both LLM text endpoints and image generation models.",
+    keyPrefixHint: "sk-or-v1-...",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    envVar: "OPENAI_API_KEY",
+    keyUrl: "https://platform.openai.com/api-keys",
+    supportsText: true,
+    supportsImage: true,
+    description:
+      "Single key for GPT / reasoning text models and GPT Image generation.",
+    keyPrefixHint: "sk-...",
+  },
+  {
+    id: "custom",
+    label: "Custom (OpenAI-Compatible)",
+    envVar: "CUSTOM_OPENAI_API_KEY",
+    supportsText: true,
+    supportsImage: true,
+    description:
+      "Any OpenAI-compatible HTTPS or local loopback endpoint (Refuseless, DeepSeek, Ollama, LM Studio, vLLM).",
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic Claude",
+    envVar: "ANTHROPIC_API_KEY",
+    keyUrl: "https://console.anthropic.com/",
+    supportsText: true,
+    supportsImage: false,
+    description: "Claude models for rich literary prose and fast parallel lookahead.",
+    keyPrefixHint: "sk-ant-...",
+  },
+  {
+    id: "fal",
+    label: "fal.ai",
+    envVar: "FAL_KEY",
+    keyUrl: "https://fal.ai/dashboard/keys",
+    supportsText: false,
+    supportsImage: true,
+    description: "Fast Black Forest Labs FLUX 3 image generation via fal.ai.",
+  },
+];
 
 export interface ModelOption {
   id: string;
@@ -132,6 +218,31 @@ export const TEXT_PROVIDERS: TextProviderMeta[] = [
         id: "deepseek/deepseek-v4.1-flash-1214",
         label: "DeepSeek V4.1 Flash 1214 (via OpenRouter)",
         note: "552B MoE · 1M context · ultra-low cache cost",
+      },
+    ],
+  },
+  {
+    id: "runware",
+    label: "Runware",
+    envVar: "RUNWARE_API_KEY",
+    keyUrl: "https://my.runware.ai/keys",
+    description:
+      "Unified OpenAI-compatible LLM chat completions sharing the same key as Runware image models.",
+    models: [
+      {
+        id: "zai:glm@5.4",
+        label: "GLM 5.4 (via Runware)",
+        note: "Fast general-purpose LLM endpoint",
+      },
+      {
+        id: "google:gemini@3.1-pro",
+        label: "Gemini 3.1 Pro (via Runware)",
+        note: "High-capability narrative reasoning",
+      },
+      {
+        id: "anthropic:claude@opus-4.8",
+        label: "Claude Opus 4.8 (via Runware)",
+        note: "Rich literary prose via Runware AIR ID",
       },
     ],
   },
@@ -275,6 +386,45 @@ export const IMAGE_PROVIDERS: ImageProviderMeta[] = [
         id: "bfl:flux@3-image-klein",
         label: "FLUX 3 Klein (via Runware)",
         note: "Ultra-fast budget tier",
+      },
+    ],
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter Images",
+    envVar: "OPENROUTER_API_KEY",
+    keyUrl: "https://openrouter.ai/keys",
+    description:
+      "Unified image generation via OpenRouter using the same API key as OpenRouter text models.",
+    models: [
+      {
+        id: "google/gemini-3.1-flash-image-preview",
+        label: "Gemini 3.1 Flash Image (via OpenRouter)",
+        note: "Fast multimodal image generation",
+      },
+      {
+        id: "bytedance-seed/seedream-4.5",
+        label: "Seedream 4.5 (via OpenRouter)",
+        note: "Painterly illustrations & scenes",
+      },
+      {
+        id: "openai/gpt-image-1",
+        label: "GPT Image 1 (via OpenRouter)",
+        note: "Detailed character & scene art",
+      },
+    ],
+  },
+  {
+    id: "custom",
+    label: "Custom (OpenAI-Compatible)",
+    envVar: "CUSTOM_OPENAI_API_KEY",
+    description:
+      "Any OpenAI-compatible /images/generations endpoint sharing your Custom Base URL and key.",
+    models: [
+      {
+        id: "gpt-image-1",
+        label: "OpenAI-Compatible Image Model",
+        note: "Editable placeholder — replace with your endpoint's model ID",
       },
     ],
   },

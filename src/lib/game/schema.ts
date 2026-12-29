@@ -24,6 +24,7 @@ export const TextProviderIdSchema = z.enum([
   "anthropic",
   "openai",
   "openrouter",
+  "runware",
   "custom",
 ]);
 
@@ -33,6 +34,8 @@ export const ImageProviderIdSchema = z.enum([
   "openai",
   "fal",
   "runware",
+  "openrouter",
+  "custom",
 ]);
 
 export const PresentationModeSchema = z.enum(["framed-card", "vn-sprite"]);
@@ -349,5 +352,12 @@ export const AuthRequestSchema = z.union([
     passcode: z.string().min(1).max(200),
   }),
 ]);
+
+export const DiscoverModelsSchema = z.object({
+  providers: z.array(ApiKeyProviderSchema).max(10).optional(),
+  keyOverrides: ApiKeyBagSchema.optional(),
+  customBaseUrl: z.string().max(400).optional(),
+  search: z.string().max(120).optional(),
+});
 
 export type LLMStatePatchInput = z.infer<typeof LLMStatePatchSchema>;

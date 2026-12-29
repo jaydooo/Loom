@@ -23,9 +23,12 @@ import { getLocalAssetPath } from "../storage/file-store";
 import type { StoryStore } from "../storage/types";
 import {
   RUNWARE_API_URL,
+  getCustomOpenAIApiKey,
+  getCustomOpenAIBaseUrl,
   getFalApiKey,
   getGoogleApiKey,
   getOpenAIApiKey,
+  getOpenRouterApiKey,
   getRunwareApiKey,
 } from "./providers";
 import { renderPortraitSvg } from "./svg-art";
@@ -202,6 +205,135 @@ function isRunwareAuthError(err: unknown): boolean {
   return /\b(401|403|unauthorized|forbidden|invalid api key|authentication)\b/i.test(
     err.message
   );
+}
+
+export function parseOpenAICompatibleImageResponse(
+  payload: unknown
+): { bytes: Buffer; mediaType: string } | { imageUrl: string } {
+  if (!payload || typeof payload !== "object") {
+    throw new Error("Image endpoint returned an invalid JSON payload.");
+  }
+
+  const record = payload as {
+    data?: Array<Record<string, unknown>>;
+    error?: { message?: string; code?: string | number } | string;
+    errors?: Array<{ message?: string; code?: string }>;
+  };
+
+  if (record.error) {
+    const msg =
+      typeof record.error === "string"
+        ? record.error
+        : record.error.message || "Image generation failed.";
+    throw new Error(`Image endpoint error: ${msg}`);
+  }
+
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    const first = record.errors[0];
+    throw new Error(
+      `Image endpoint error: ${first.message || "Image generation failed."}`
+    );
+  }
+
+  const item = Array.isArray(record.data) ? record.data[0] : undefined;
+  if (!item || typeof item !== "object") {
+    throw new Error("Image endpoint did not return an image asset.");
+  }
+
+  if (typeof item.b64_json === "string" && item.b64_json.trim().length > 0) {
+    const bytes = Buffer.from(item.b64_json.trim(), "base64");
+    return { bytes, mediaType: detectImageMimeType(bytes) };
+  }
+
+  if (typeof item.url === "string" && item.url.trim().length > 0) {
+    const trimmed = item.url.trim();
+    const dataMatch = trimmed.match(/^data:([^;]+);base64,(.+)$/);
+    if (dataMatch) {
+      return {
+        bytes: Buffer.from(dataMatch[2], "base64"),
+        mediaType: dataMatch[1],
+      };
+    }
+    return { imageUrl: trimmed };
+  }
+
+  throw new Error("Image endpoint did not return an image asset.");
+}
+
+async function callOpenAICompatibleImageGeneration({
+  url,
+  apiKey,
+  body,
+  providerLabel,
+  extraHeaders,
+}: {
+  url: string;
+  apiKey: string;
+  body: Record<string, unknown>;
+  providerLabel: string;
+  extraHeaders?: Record<string, string>;
+}): Promise<{ bytes: Buffer; mediaType: string }> {
+  const send = async (payloadBody: Record<string, unknown>) => {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        ...extraHeaders,
+      },
+      body: JSON.stringify(payloadBody),
+    });
+    let payload: unknown = null;
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+    return { res, payload };
+  };
+
+  let { res, payload } = await send(body);
+  if (!res.ok && res.status === 400 && "response_format" in body) {
+    const retryBody = { ...body };
+    delete retryBody.response_format;
+    ({ res, payload } = await send(retryBody));
+  }
+
+  if (!res.ok) {
+    const record =
+      payload && typeof payload === "object"
+        ? (payload as {
+            error?: { message?: string } | string;
+            errors?: Array<{ message?: string }>;
+          })
+        : null;
+    const detail =
+      typeof record?.error === "string"
+        ? record.error
+        : record?.error?.message ||
+          record?.errors?.[0]?.message ||
+          `HTTP ${res.status}`;
+    throw new Error(`${providerLabel} image request failed: ${detail}`);
+  }
+
+  const parsed = parseOpenAICompatibleImageResponse(payload);
+  if ("imageUrl" in parsed) {
+    const imgRes = await fetch(parsed.imageUrl);
+    if (!imgRes.ok) {
+      throw new Error(
+        `Failed to download ${providerLabel} image (${imgRes.status}).`
+      );
+    }
+    const downloadedBytes = Buffer.from(await imgRes.arrayBuffer());
+    const contentType = imgRes.headers.get("content-type");
+    const detectedType =
+      contentType && contentType.startsWith("image/")
+        ? contentType.split(";")[0].trim()
+        : detectImageMimeType(downloadedBytes);
+    return { bytes: downloadedBytes, mediaType: detectedType };
+  }
+
+  return parsed;
 }
 
 function pickDemoLocationArt(location: LocationProfile): string {
@@ -577,6 +709,40 @@ export async function generateAndStoreAsset(
       bytes = parsed.bytes;
       mediaType = parsed.mediaType;
     }
+  } else if (modelConfig.imageProvider === "openrouter") {
+    const apiKey = getOpenRouterApiKey(apiKeyOverride);
+    const result = await callOpenAICompatibleImageGeneration({
+      url: "https://openrouter.ai/api/v1/images/generations",
+      apiKey,
+      providerLabel: "OpenRouter",
+      extraHeaders: { "X-Title": "Loom CYOA" },
+      body: {
+        model: modelConfig.imageModel,
+        prompt,
+        aspect_ratio: kind === "location" ? "16:9" : "3:4",
+        n: 1,
+        response_format: "b64_json",
+      },
+    });
+    bytes = result.bytes;
+    mediaType = result.mediaType;
+  } else if (modelConfig.imageProvider === "custom") {
+    const baseUrl = getCustomOpenAIBaseUrl(modelConfig.customBaseUrl);
+    const apiKey = getCustomOpenAIApiKey(apiKeyOverride, baseUrl);
+    const result = await callOpenAICompatibleImageGeneration({
+      url: `${baseUrl}/images/generations`,
+      apiKey,
+      providerLabel: "Custom",
+      body: {
+        model: modelConfig.imageModel,
+        prompt,
+        size: kind === "location" ? "1344x768" : "896x1152",
+        n: 1,
+        response_format: "b64_json",
+      },
+    });
+    bytes = result.bytes;
+    mediaType = result.mediaType;
   } else {
     const fal = createFal({
       apiKey: getFalApiKey(apiKeyOverride),

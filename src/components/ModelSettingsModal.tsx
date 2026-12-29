@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IMAGE_PROVIDERS,
+  KEY_PROVIDER_CONNECTIONS,
   TEXT_PROVIDERS,
   getImageProviderMeta,
   getTextProviderMeta,
@@ -11,8 +12,10 @@ import { loadStoredApiKeys, saveStoredApiKeys } from "@/lib/client-keys";
 import type {
   ApiKeyBag,
   ApiKeyProvider,
+  DiscoveredModel,
   ImageProviderId,
   ModelConfig,
+  ProviderDiscoveryResult,
   ServerStatus,
   TextProviderId,
 } from "@/lib/game/types";
@@ -31,16 +34,23 @@ interface ModelSettingsModalProps {
   onRegenerateBranches?: () => void;
 }
 
-type Category = "pacing" | "text" | "painting" | "account";
+type Category = "pacing" | "connections" | "text" | "painting" | "account";
+
+const DEFAULT_CUSTOM_URL = "https://api.refuseless.com/v1";
+
+// Module-level cache keeps reopening Settings instant during a session.
+const discoveredCatalogCache: Partial<
+  Record<ApiKeyProvider, ProviderDiscoveryResult>
+> = {};
 
 const PROVIDER_LABELS: Record<ApiKeyProvider, string> = {
-  google: "Google Gemini / Nano Banana",
-  anthropic: "Anthropic Claude",
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-  custom: "Custom (OpenAI-Compatible)",
-  fal: "fal.ai",
   runware: "Runware",
+  google: "Google AI Studio",
+  openrouter: "OpenRouter",
+  openai: "OpenAI",
+  custom: "Custom (OpenAI-Compatible)",
+  anthropic: "Anthropic Claude",
+  fal: "fal.ai",
 };
 
 function ArrowStepperRow({
@@ -90,7 +100,7 @@ function ArrowStepperRow({
         >
           &#9664;
         </button>
-        <span className="min-w-[168px] text-center font-display text-sm font-medium uppercase tracking-[0.1em] text-[#f5efe2]">
+        <span className="min-w-[140px] max-w-[200px] truncate text-center font-display text-sm font-medium uppercase tracking-[0.1em] text-[#f5efe2] sm:min-w-[168px]">
           {valueLabel}
         </span>
         <button
@@ -153,6 +163,32 @@ function SwitchRow({
   );
 }
 
+function mergeModelsForPicker(
+  live: DiscoveredModel[] | undefined,
+  presets: Array<{ id: string; label: string; note: string }>
+): DiscoveredModel[] {
+  const seen = new Set<string>();
+  const out: DiscoveredModel[] = [];
+  for (const item of live ?? []) {
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(item);
+  }
+  for (const preset of presets) {
+    const id = preset.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label: preset.label,
+      note: preset.note,
+      source: "preset",
+    });
+  }
+  return out;
+}
+
 export function ModelSettingsModal({
   open,
   onClose,
@@ -174,17 +210,197 @@ export function ModelSettingsModal({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [discoveredCatalog, setDiscoveredCatalog] = useState<
+    Partial<Record<ApiKeyProvider, ProviderDiscoveryResult>>
+  >(() => ({ ...discoveredCatalogCache }));
+  const [discoveringProviders, setDiscoveringProviders] = useState<
+    Partial<Record<ApiKeyProvider, boolean>>
+  >({});
+  const [textModelFilter, setTextModelFilter] = useState("");
+  const [imageModelFilter, setImageModelFilter] = useState("");
+  const [runwareSearchBusy, setRunwareSearchBusy] = useState(false);
+  const autoScanRanRef = useRef(false);
+  const wasOpenRef = useRef(false);
+
+  const runDiscovery = useCallback(
+    async (
+      providers: ApiKeyProvider[],
+      options?: {
+        keyOverrides?: ApiKeyBag;
+        customBaseUrl?: string;
+        search?: string;
+        mergeLiveResults?: boolean;
+      }
+    ) => {
+      if (providers.length === 0) return;
+
+      setDiscoveringProviders((prev) => {
+        const next = { ...prev };
+        for (const p of providers) next[p] = true;
+        return next;
+      });
+
+      try {
+        const res = await fetch("/api/providers/discover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            providers,
+            ...(options?.keyOverrides &&
+            Object.keys(options.keyOverrides).length > 0
+              ? { keyOverrides: options.keyOverrides }
+              : {}),
+            ...(options?.customBaseUrl?.trim()
+              ? { customBaseUrl: options.customBaseUrl.trim() }
+              : {}),
+            ...(options?.search?.trim()
+              ? { search: options.search.trim() }
+              : {}),
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          results?: Partial<Record<ApiKeyProvider, ProviderDiscoveryResult>>;
+          error?: string;
+        };
+
+        if (!res.ok || !payload.results) {
+          const errText = payload.error || `Discovery failed (${res.status}).`;
+          setDiscoveredCatalog((prev) => {
+            const next = { ...prev };
+            for (const p of providers) {
+              next[p] = {
+                provider: p,
+                ok: false,
+                textModels: prev[p]?.textModels ?? [],
+                imageModels: prev[p]?.imageModels ?? [],
+                error: errText,
+                fetchedAt: new Date().toISOString(),
+              };
+            }
+            return next;
+          });
+          return;
+        }
+
+        const fetchedResults = payload.results;
+        setDiscoveredCatalog((prev) => {
+          const next = { ...prev };
+          for (const [key, value] of Object.entries(fetchedResults)) {
+            if (!value) continue;
+            const p = key as ApiKeyProvider;
+            if (options?.mergeLiveResults && prev[p]?.ok && value.ok) {
+              const mergeUnique = (
+                incoming: DiscoveredModel[],
+                existing: DiscoveredModel[]
+              ) => {
+                const seen = new Set<string>();
+                const combined: DiscoveredModel[] = [];
+                for (const item of [...incoming, ...existing]) {
+                  if (seen.has(item.id)) continue;
+                  seen.add(item.id);
+                  combined.push(item);
+                }
+                return combined;
+              };
+              const merged: ProviderDiscoveryResult = {
+                ...value,
+                textModels: mergeUnique(value.textModels, prev[p]!.textModels),
+                imageModels: mergeUnique(
+                  value.imageModels,
+                  prev[p]!.imageModels
+                ),
+              };
+              next[p] = merged;
+              discoveredCatalogCache[p] = merged;
+            } else {
+              next[p] = value;
+              if (value.ok) {
+                discoveredCatalogCache[p] = value;
+              }
+            }
+          }
+          return next;
+        });
+      } catch (err) {
+        const errText =
+          err instanceof Error ? err.message : "Could not scan provider models.";
+        setDiscoveredCatalog((prev) => {
+          const next = { ...prev };
+          for (const p of providers) {
+            next[p] = {
+              provider: p,
+              ok: false,
+              textModels: prev[p]?.textModels ?? [],
+              imageModels: prev[p]?.imageModels ?? [],
+              error: errText,
+              fetchedAt: new Date().toISOString(),
+            };
+          }
+          return next;
+        });
+      } finally {
+        setDiscoveringProviders((prev) => {
+          const next = { ...prev };
+          for (const p of providers) delete next[p];
+          return next;
+        });
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    if (open) {
+    if (!open) {
+      wasOpenRef.current = false;
+      autoScanRanRef.current = false;
+      return;
+    }
+
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    const localKeys = loadStoredApiKeys();
+
+    if (justOpened) {
       setDraft(modelConfig);
-      setKeys(loadStoredApiKeys());
+      setKeys(localKeys);
       setSyncedKeyInputs({});
       setClearedKeys([]);
       setDisplayName(serverStatus?.user?.displayName ?? "");
       setSaveError(null);
+      setTextModelFilter("");
+      setImageModelFilter("");
+      setDiscoveredCatalog({ ...discoveredCatalogCache });
       setCategory("pacing");
     }
-  }, [open, modelConfig, serverStatus?.user?.displayName]);
+
+    if (!autoScanRanRef.current && serverStatus?.authenticated) {
+      const toScan = KEY_PROVIDER_CONNECTIONS.map((c) => c.id).filter((id) => {
+        const hasKey =
+          Boolean(serverStatus.profileKeys?.[id]) ||
+          Boolean(serverStatus.configuredProviders[id]) ||
+          Boolean(localKeys[id]?.trim());
+        return hasKey && !discoveredCatalogCache[id]?.ok;
+      });
+      if (toScan.length > 0) {
+        autoScanRanRef.current = true;
+        const keyOverrides: ApiKeyBag = {};
+        for (const p of toScan) {
+          if (
+            !serverStatus.profileKeys?.[p] &&
+            !serverStatus.configuredProviders[p] &&
+            localKeys[p]?.trim()
+          ) {
+            keyOverrides[p] = localKeys[p]?.trim();
+          }
+        }
+        void runDiscovery(toScan, {
+          keyOverrides,
+          customBaseUrl: modelConfig.customBaseUrl,
+        });
+      }
+    }
+  }, [open, modelConfig, serverStatus, runDiscovery]);
 
   const textMeta = getTextProviderMeta(draft.textProvider);
   const imageMeta = getImageProviderMeta(draft.imageProvider);
@@ -193,28 +409,20 @@ export function ModelSettingsModal({
     const idx = TEXT_PROVIDERS.findIndex((p) => p.id === draft.textProvider);
     const next =
       TEXT_PROVIDERS[(idx + dir + TEXT_PROVIDERS.length) % TEXT_PROVIDERS.length];
+    const discoveredFirst =
+      next.id !== "mock"
+        ? discoveredCatalog[next.id as ApiKeyProvider]?.textModels[0]?.id
+        : undefined;
     setDraft((prev) => ({
       ...prev,
       textProvider: next.id as TextProviderId,
-      textModel: next.models[0]?.id ?? "",
+      textModel: discoveredFirst || next.models[0]?.id || "",
       ...(next.id === "custom"
         ? {
-            customBaseUrl:
-              prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1",
+            customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
           }
         : {}),
     }));
-  };
-
-  const cycleTextModel = (dir: 1 | -1) => {
-    if (textMeta.models.length === 0) return;
-    const idx = Math.max(
-      0,
-      textMeta.models.findIndex((m) => m.id === draft.textModel)
-    );
-    const next =
-      textMeta.models[(idx + dir + textMeta.models.length) % textMeta.models.length];
-    setDraft((prev) => ({ ...prev, textModel: next.id }));
   };
 
   const cycleImageProvider = (dir: 1 | -1) => {
@@ -223,24 +431,20 @@ export function ModelSettingsModal({
       IMAGE_PROVIDERS[
         (idx + dir + IMAGE_PROVIDERS.length) % IMAGE_PROVIDERS.length
       ];
+    const discoveredFirst =
+      next.id !== "mock"
+        ? discoveredCatalog[next.id as ApiKeyProvider]?.imageModels[0]?.id
+        : undefined;
     setDraft((prev) => ({
       ...prev,
       imageProvider: next.id as ImageProviderId,
-      imageModel: next.models[0]?.id ?? "",
+      imageModel: discoveredFirst || next.models[0]?.id || "",
+      ...(next.id === "custom"
+        ? {
+            customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
+          }
+        : {}),
     }));
-  };
-
-  const cycleImageModel = (dir: 1 | -1) => {
-    if (imageMeta.models.length === 0) return;
-    const idx = Math.max(
-      0,
-      imageMeta.models.findIndex((m) => m.id === draft.imageModel)
-    );
-    const next =
-      imageMeta.models[
-        (idx + dir + imageMeta.models.length) % imageMeta.models.length
-      ];
-    setDraft((prev) => ({ ...prev, imageModel: next.id }));
   };
 
   const toggleClearKey = (provider: ApiKeyProvider) => {
@@ -249,6 +453,160 @@ export function ModelSettingsModal({
         ? prev.filter((item) => item !== provider)
         : [...prev, provider]
     );
+  };
+
+  const hasAnyKeyForProvider = (provider: ApiKeyProvider): boolean => {
+    if (clearedKeys.includes(provider)) return false;
+    return Boolean(
+      syncedKeyInputs[provider]?.trim() ||
+        serverStatus?.profileKeys?.[provider] ||
+        serverStatus?.configuredProviders[provider] ||
+        keys[provider]?.trim()
+    );
+  };
+
+  const handleConnectAndScan = async (provider: ApiKeyProvider) => {
+    setSaveError(null);
+    const pendingKey = syncedKeyInputs[provider]?.trim();
+    const customBaseUrl =
+      provider === "custom"
+        ? draft.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL
+        : draft.customBaseUrl?.trim();
+
+    if (pendingKey) {
+      if (serverStatus?.authenticated) {
+        const res = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            setKeys: { [provider]: pendingKey },
+          }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          setSaveError(body.error || "Could not save API key to your profile.");
+          return;
+        }
+        const nextLocalKeys = { ...keys };
+        delete nextLocalKeys[provider];
+        setKeys(nextLocalKeys);
+        saveStoredApiKeys(nextLocalKeys);
+        setSyncedKeyInputs((prev) => ({ ...prev, [provider]: "" }));
+        setClearedKeys((prev) => prev.filter((p) => p !== provider));
+        await onProfileUpdated?.();
+      } else {
+        const nextLocalKeys = { ...keys, [provider]: pendingKey };
+        setKeys(nextLocalKeys);
+        saveStoredApiKeys(nextLocalKeys);
+        setSyncedKeyInputs((prev) => ({ ...prev, [provider]: "" }));
+      }
+    }
+
+    const keyOverrides: ApiKeyBag = {};
+    const fallbackLocalKey = pendingKey || keys[provider]?.trim();
+    if (
+      fallbackLocalKey &&
+      !serverStatus?.authenticated
+    ) {
+      keyOverrides[provider] = fallbackLocalKey;
+    } else if (
+      fallbackLocalKey &&
+      !pendingKey &&
+      !serverStatus?.profileKeys?.[provider] &&
+      !serverStatus?.configuredProviders[provider]
+    ) {
+      keyOverrides[provider] = fallbackLocalKey;
+    }
+
+    await runDiscovery([provider], {
+      keyOverrides,
+      customBaseUrl,
+    });
+  };
+
+  const handleRefreshAll = async () => {
+    const connected = KEY_PROVIDER_CONNECTIONS.map((c) => c.id).filter((id) =>
+      hasAnyKeyForProvider(id)
+    );
+    if (connected.length === 0) return;
+    const keyOverrides: ApiKeyBag = {};
+    for (const p of connected) {
+      const pending = syncedKeyInputs[p]?.trim();
+      const local = keys[p]?.trim();
+      if (pending) {
+        keyOverrides[p] = pending;
+      } else if (
+        local &&
+        !serverStatus?.profileKeys?.[p] &&
+        !serverStatus?.configuredProviders[p]
+      ) {
+        keyOverrides[p] = local;
+      }
+    }
+    await runDiscovery(connected, {
+      keyOverrides,
+      customBaseUrl: draft.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
+    });
+  };
+
+  const handleRunwareCatalogSearch = async (query: string) => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+    setRunwareSearchBusy(true);
+    try {
+      const pending = syncedKeyInputs.runware?.trim();
+      const local = keys.runware?.trim();
+      const keyOverrides: ApiKeyBag = {};
+      if (pending) keyOverrides.runware = pending;
+      else if (
+        local &&
+        !serverStatus?.profileKeys?.runware &&
+        !serverStatus?.configuredProviders.runware
+      ) {
+        keyOverrides.runware = local;
+      }
+      await runDiscovery(["runware"], {
+        keyOverrides,
+        search: trimmed,
+        mergeLiveResults: true,
+      });
+    } finally {
+      setRunwareSearchBusy(false);
+    }
+  };
+
+  const applyProviderToDraft = (
+    provider: ApiKeyProvider,
+    mode: "both" | "text" | "image"
+  ) => {
+    const result = discoveredCatalog[provider];
+    const tMeta = TEXT_PROVIDERS.find((p) => p.id === provider);
+    const iMeta = IMAGE_PROVIDERS.find((p) => p.id === provider);
+    const nextTextModel =
+      result?.textModels[0]?.id ?? tMeta?.models[0]?.id ?? "";
+    const nextImageModel =
+      result?.imageModels[0]?.id ?? iMeta?.models[0]?.id ?? "";
+
+    setDraft((prev) => ({
+      ...prev,
+      ...((mode === "both" || mode === "text") && tMeta
+        ? {
+            textProvider: provider as TextProviderId,
+            textModel: nextTextModel || prev.textModel,
+          }
+        : {}),
+      ...((mode === "both" || mode === "image") && iMeta
+        ? {
+            imageProvider: provider as ImageProviderId,
+            imageModel: nextImageModel || prev.imageModel,
+          }
+        : {}),
+      ...(provider === "custom"
+        ? { customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL }
+        : {}),
+    }));
   };
 
   const handleSave = async () => {
@@ -267,6 +625,7 @@ export function ModelSettingsModal({
       }
       for (const p of clearedKeys) {
         delete nextLocalKeys[p];
+        delete discoveredCatalogCache[p];
       }
 
       const trimmedName = displayName.trim();
@@ -309,13 +668,13 @@ export function ModelSettingsModal({
   };
 
   const resolveKeyStatus = (provider: ApiKeyProvider): string => {
-    if (syncedKeyInputs[provider]?.trim()) return "Will sync on apply";
-    if (serverStatus?.profileKeys?.[provider] && !clearedKeys.includes(provider)) {
-      return "Synced in profile";
-    }
+    if (clearedKeys.includes(provider)) return "Will clear on apply";
+    if (syncedKeyInputs[provider]?.trim()) return "Ready to sync";
+    const hint = serverStatus?.profileKeys?.[provider];
+    if (hint) return `Synced (${hint})`;
     if (serverStatus?.configuredProviders[provider]) return "Server key ready";
     if (keys[provider]?.trim()) return "Browser key set";
-    return "Key needed";
+    return "Not connected";
   };
 
   const textKeyStatus =
@@ -328,13 +687,69 @@ export function ModelSettingsModal({
       ? "Local oil demo"
       : resolveKeyStatus(draft.imageProvider);
 
-  const currentTextModelLabel =
-    textMeta.models.find((m) => m.id === draft.textModel)?.label ?? "Custom ID";
-  const currentImageModelLabel =
-    imageMeta.models.find((m) => m.id === draft.imageModel)?.label ?? "Custom ID";
+  const connectedTextProviders = useMemo(
+    () =>
+      TEXT_PROVIDERS.filter(
+        (p) => p.id === "mock" || hasAnyKeyForProvider(p.id as ApiKeyProvider)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [serverStatus, keys, syncedKeyInputs, clearedKeys]
+  );
+
+  const connectedImageProviders = useMemo(
+    () =>
+      IMAGE_PROVIDERS.filter(
+        (p) => p.id === "mock" || hasAnyKeyForProvider(p.id as ApiKeyProvider)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [serverStatus, keys, syncedKeyInputs, clearedKeys]
+  );
+
+  const mergedTextModels = useMemo(() => {
+    if (draft.textProvider === "mock") {
+      return mergeModelsForPicker([], textMeta.models);
+    }
+    return mergeModelsForPicker(
+      discoveredCatalog[draft.textProvider]?.textModels,
+      textMeta.models
+    );
+  }, [draft.textProvider, discoveredCatalog, textMeta.models]);
+
+  const filteredTextModels = useMemo(() => {
+    const q = textModelFilter.trim().toLowerCase();
+    if (!q) return mergedTextModels;
+    return mergedTextModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        m.label.toLowerCase().includes(q) ||
+        (m.note?.toLowerCase().includes(q) ?? false)
+    );
+  }, [mergedTextModels, textModelFilter]);
+
+  const mergedImageModels = useMemo(() => {
+    if (draft.imageProvider === "mock") {
+      return mergeModelsForPicker([], imageMeta.models);
+    }
+    return mergeModelsForPicker(
+      discoveredCatalog[draft.imageProvider]?.imageModels,
+      imageMeta.models
+    );
+  }, [draft.imageProvider, discoveredCatalog, imageMeta.models]);
+
+  const filteredImageModels = useMemo(() => {
+    const q = imageModelFilter.trim().toLowerCase();
+    if (!q) return mergedImageModels;
+    return mergedImageModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        m.label.toLowerCase().includes(q) ||
+        (m.note?.toLowerCase().includes(q) ?? false)
+    );
+  }, [mergedImageModels, imageModelFilter]);
 
   const categories: Array<{ id: Category; label: string }> = [
     { id: "pacing", label: "Pacing & Rules" },
+    { id: "connections", label: "API Keys" },
     { id: "text", label: "Text Model" },
     { id: "painting", label: "Painting Model" },
     { id: "account", label: "Account & Sync" },
@@ -344,12 +759,17 @@ export function ModelSettingsModal({
     [ApiKeyProvider, string]
   >).filter(([, hint]) => Boolean(hint));
 
+  const anyConnectedKey = KEY_PROVIDER_CONNECTIONS.some((c) =>
+    hasAnyKeyForProvider(c.id)
+  );
+  const anyDiscovering = Object.keys(discoveringProviders).length > 0;
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title="Settings"
-      subtitle="Tune pacing, rules, and live text or painting models."
+      subtitle="Connect keys once to populate both text and painting models."
       maxWidthClass="max-w-5xl"
       backdropImageUrl={backdropImageUrl}
     >
@@ -376,7 +796,9 @@ export function ModelSettingsModal({
                   <span
                     aria-hidden="true"
                     className={`h-2 w-2 shrink-0 rotate-45 transition-opacity ${
-                      active ? "bg-[#d9a952] opacity-100" : "bg-[#d9a952] opacity-0 group-hover:opacity-45"
+                      active
+                        ? "bg-[#d9a952] opacity-100"
+                        : "bg-[#d9a952] opacity-0 group-hover:opacity-45"
                     }`}
                   />
                   <span>{cat.label}</span>
@@ -386,7 +808,7 @@ export function ModelSettingsModal({
           </nav>
 
           {/* Right unboxed hairline ledger */}
-          <div className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
+          <div className="min-w-0 divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
             {category === "pacing" ? (
               <>
                 <ArrowStepperRow
@@ -421,7 +843,7 @@ export function ModelSettingsModal({
                 />
                 <SwitchRow
                   label="Passive Inner Voices"
-                  description="Allow Insight, Psyche, Resolve, and Clout to chime in between spoken lines."
+                  description="Allow your story's inner voices to chime in between spoken lines."
                   checked={draft.enableInnerVoices}
                   onToggle={() =>
                     setDraft((p) => ({
@@ -444,6 +866,220 @@ export function ModelSettingsModal({
               </>
             ) : null}
 
+            {category === "connections" ? (
+              <>
+                <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <p className="font-serif text-sm italic leading-relaxed text-[#b9ae9c]">
+                    Add an API key once. Loom inspects what your key can access and populates both Text Model and Painting Model automatically.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!anyConnectedKey || anyDiscovering}
+                    onClick={() => void handleRefreshAll()}
+                    className="shrink-0 self-start font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#d9a952] transition-colors hover:text-[#f7dba0] disabled:opacity-40 sm:self-center"
+                  >
+                    {anyDiscovering ? "Scanning..." : "Refresh All"}
+                  </button>
+                </div>
+
+                {KEY_PROVIDER_CONNECTIONS.map((conn) => {
+                  const provider = conn.id;
+                  const result = discoveredCatalog[provider];
+                  const isScanning = Boolean(discoveringProviders[provider]);
+                  const hasSaved = Boolean(serverStatus?.profileKeys?.[provider]);
+                  const markedClear = clearedKeys.includes(provider);
+                  const pendingVal = syncedKeyInputs[provider] ?? "";
+                  const capabilities =
+                    conn.supportsText && conn.supportsImage
+                      ? "Text + Painting"
+                      : conn.supportsText
+                        ? "Text only"
+                        : "Painting only";
+                  const canScan =
+                    Boolean(pendingVal.trim()) ||
+                    hasAnyKeyForProvider(provider) ||
+                    provider === "custom";
+                  const isSelectedText = draft.textProvider === provider;
+                  const isSelectedImage = draft.imageProvider === provider;
+
+                  return (
+                    <div key={provider} className="space-y-3 py-5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                              {conn.label}
+                            </span>
+                            <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#c9a86a]">
+                              {capabilities}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-serif text-xs italic leading-relaxed text-[#999080]">
+                            {conn.description}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] ${
+                            markedClear
+                              ? "text-[#e06a61]"
+                              : hasAnyKeyForProvider(provider)
+                                ? "text-[#e9c476]"
+                                : "text-[#786f63]"
+                          }`}
+                        >
+                          {resolveKeyStatus(provider)}
+                        </span>
+                      </div>
+
+                      {provider === "custom" ? (
+                        <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                          <label
+                            htmlFor="conn-custom-base-url"
+                            className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#9c9486]"
+                          >
+                            Base URL
+                          </label>
+                          <input
+                            id="conn-custom-base-url"
+                            type="url"
+                            value={draft.customBaseUrl ?? DEFAULT_CUSTOM_URL}
+                            placeholder={DEFAULT_CUSTOM_URL}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                customBaseUrl: e.target.value,
+                              }))
+                            }
+                            className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-sm sm:text-right"
+                          />
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                        <input
+                          id={`conn-key-${provider}`}
+                          type="password"
+                          value={pendingVal}
+                          placeholder={
+                            hasSaved && !markedClear
+                              ? `Synced (${serverStatus?.profileKeys?.[provider]}) — paste to replace`
+                              : serverStatus?.configuredProviders[provider]
+                                ? "Configured on server — paste to override"
+                                : conn.keyPrefixHint
+                                  ? `Paste ${conn.envVar} (${conn.keyPrefixHint})`
+                                  : `Paste ${conn.envVar}...`
+                          }
+                          aria-label={`${conn.label} API key`}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setSyncedKeyInputs((prev) => ({
+                              ...prev,
+                              [provider]: nextVal,
+                            }));
+                            if (nextVal.trim() && markedClear) {
+                              toggleClearKey(provider);
+                            }
+                          }}
+                          className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs"
+                        />
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-4">
+                          <button
+                            type="button"
+                            disabled={!canScan || isScanning}
+                            onClick={() => void handleConnectAndScan(provider)}
+                            className="min-h-[40px] font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#e9c476] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                          >
+                            {isScanning
+                              ? "Scanning..."
+                              : pendingVal.trim()
+                                ? "Connect & Scan"
+                                : "Scan Models"}
+                          </button>
+
+                          {hasSaved ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleClearKey(provider)}
+                              className="min-h-[40px] font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#e06a61]"
+                            >
+                              {markedClear ? "Undo" : "Clear"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {result ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          {result.ok ? (
+                            <span className="font-mono text-[0.7rem] text-[#d6c9ae]">
+                              {[
+                                conn.supportsText
+                                  ? `${result.textModels.length} text`
+                                  : null,
+                                conn.supportsImage
+                                  ? `${result.imageModels.length} painting`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}{" "}
+                              models ready
+                            </span>
+                          ) : (
+                            <span className="font-serif text-xs text-[#f0bdb8]">
+                              {result.error || "Could not scan models."}
+                            </span>
+                          )}
+
+                          {result.ok ? (
+                            <div className="flex flex-wrap items-center gap-4">
+                              {conn.supportsText && conn.supportsImage ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyProviderToDraft(provider, "both")
+                                  }
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  {isSelectedText && isSelectedImage
+                                    ? "◆ Active for Both"
+                                    : "Use for Text & Painting"}
+                                </button>
+                              ) : null}
+                              {conn.supportsText ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyProviderToDraft(provider, "text")
+                                  }
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  {isSelectedText ? "◆ Text" : "Use for Text"}
+                                </button>
+                              ) : null}
+                              {conn.supportsImage ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyProviderToDraft(provider, "image")
+                                  }
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#a99e90] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  {isSelectedImage
+                                    ? "◆ Painting"
+                                    : "Use for Painting"}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </>
+            ) : null}
+
             {category === "text" ? (
               <>
                 <ArrowStepperRow
@@ -453,6 +1089,57 @@ export function ModelSettingsModal({
                   onPrev={() => cycleTextProvider(-1)}
                   onNext={() => cycleTextProvider(1)}
                 />
+
+                {connectedTextProviders.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-4">
+                    <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                      Connected:
+                    </span>
+                    {connectedTextProviders.map((provider) => {
+                      const active = draft.textProvider === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          onClick={() => {
+                            const discoveredFirst =
+                              provider.id !== "mock"
+                                ? discoveredCatalog[
+                                    provider.id as ApiKeyProvider
+                                  ]?.textModels[0]?.id
+                                : undefined;
+                            setDraft((prev) => ({
+                              ...prev,
+                              textProvider: provider.id as TextProviderId,
+                              textModel:
+                                discoveredFirst || provider.models[0]?.id || "",
+                              ...(provider.id === "custom"
+                                ? {
+                                    customBaseUrl:
+                                      prev.customBaseUrl?.trim() ||
+                                      DEFAULT_CUSTOM_URL,
+                                  }
+                                : {}),
+                            }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 font-display text-xs uppercase tracking-[0.14em] transition-colors ${
+                            active
+                              ? "font-semibold text-[#e9c476]"
+                              : "text-[#9c9486] hover:text-[#faf4e8]"
+                          }`}
+                        >
+                          {active ? <span aria-hidden="true">◆</span> : null}
+                          <span>
+                            {provider.id === "mock"
+                              ? "Demo"
+                              : provider.label.replace(" (OpenAI-Compatible)", "")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
                 {draft.textProvider === "custom" ? (
                   <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label
@@ -469,8 +1156,8 @@ export function ModelSettingsModal({
                     <input
                       id="settings-custom-base-url"
                       type="url"
-                      value={draft.customBaseUrl ?? "https://api.refuseless.com/v1"}
-                      placeholder="https://api.refuseless.com/v1"
+                      value={draft.customBaseUrl ?? DEFAULT_CUSTOM_URL}
+                      placeholder={DEFAULT_CUSTOM_URL}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -481,13 +1168,7 @@ export function ModelSettingsModal({
                     />
                   </div>
                 ) : null}
-                <ArrowStepperRow
-                  label="Model Preset"
-                  description="Cycles recommended presets for the selected provider."
-                  valueLabel={currentTextModelLabel}
-                  onPrev={() => cycleTextModel(-1)}
-                  onNext={() => cycleTextModel(1)}
-                />
+
                 <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                   <label
                     htmlFor="settings-text-model-id"
@@ -508,11 +1189,141 @@ export function ModelSettingsModal({
                     className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
                   />
                 </div>
+
+                {draft.textProvider !== "mock" ? (
+                  <div className="space-y-3 py-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                          Available Models
+                        </div>
+                        <p className="mt-0.5 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#8a8174]">
+                          {filteredTextModels.length} shown
+                          {discoveredCatalog[draft.textProvider]?.ok
+                            ? ` · live catalog loaded`
+                            : ` · showing presets`}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4">
+                        {draft.textProvider === "runware" &&
+                        textModelFilter.trim().length >= 2 ? (
+                          <button
+                            type="button"
+                            disabled={runwareSearchBusy}
+                            onClick={() =>
+                              void handleRunwareCatalogSearch(textModelFilter)
+                            }
+                            className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#e9c476] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                          >
+                            {runwareSearchBusy
+                              ? "Searching..."
+                              : "Search Runware Catalog"}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={Boolean(
+                            discoveringProviders[draft.textProvider]
+                          )}
+                          onClick={() =>
+                            void handleConnectAndScan(
+                              draft.textProvider as ApiKeyProvider
+                            )
+                          }
+                          className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                        >
+                          {discoveringProviders[draft.textProvider]
+                            ? "Scanning..."
+                            : "Refresh Models"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      id="settings-text-model-filter"
+                      type="text"
+                      value={textModelFilter}
+                      onChange={(e) => setTextModelFilter(e.target.value)}
+                      placeholder="Filter models by name or ID..."
+                      className="loom-ink-input w-full py-1.5 font-mono text-xs"
+                    />
+
+                    {discoveredCatalog[draft.textProvider]?.error ? (
+                      <p className="font-serif text-xs text-[#f0bdb8]">
+                        {discoveredCatalog[draft.textProvider]?.error}
+                      </p>
+                    ) : null}
+
+                    <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                      {filteredTextModels.length > 0 ? (
+                        filteredTextModels.map((model) => {
+                          const active = draft.textModel === model.id;
+                          return (
+                            <button
+                              key={model.id}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  textModel: model.id,
+                                }))
+                              }
+                              className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    aria-hidden="true"
+                                    className={`text-[0.65rem] ${
+                                      active
+                                        ? "text-[#e9c476]"
+                                        : "text-transparent"
+                                    }`}
+                                  >
+                                    ◆
+                                  </span>
+                                  <span
+                                    className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                      active
+                                        ? "font-semibold text-[#faf4e8]"
+                                        : "text-[#d6ccba]"
+                                    }`}
+                                  >
+                                    {model.label}
+                                  </span>
+                                </div>
+                                <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                  {model.id}
+                                  {model.note ? ` · ${model.note}` : ""}
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
+                                  model.source === "live"
+                                    ? "text-[#d9a952]"
+                                    : "text-[#6f675b]"
+                                }`}
+                              >
+                                {model.source === "live" ? "LIVE" : "PRESET"}
+                              </span>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <p className="py-4 font-serif text-xs italic text-[#8a8174]">
+                          No models match &ldquo;{textModelFilter}&rdquo;.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
                 {draft.textProvider !== "mock" ? (
                   (() => {
                     const provider = draft.textProvider;
                     const syncedHint = serverStatus?.profileKeys?.[provider];
                     const markedClear = clearedKeys.includes(provider);
+                    const isScanning = Boolean(discoveringProviders[provider]);
                     return (
                       <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                         <label
@@ -523,10 +1334,10 @@ export function ModelSettingsModal({
                             Synced API Key
                           </span>
                           <span className="mt-1 block font-serif text-xs italic text-[#999080]">
-                            {textMeta.envVar} &mdash; encrypted in your profile, syncs across devices.
+                            {textMeta.envVar} &mdash; shared across both text and painting for this provider.
                           </span>
                         </label>
-                        <div className="flex w-full items-center gap-3 sm:max-w-xs">
+                        <div className="flex w-full flex-wrap items-center gap-3 sm:max-w-sm">
                           <input
                             id="settings-text-key"
                             type="password"
@@ -550,6 +1361,19 @@ export function ModelSettingsModal({
                             }}
                             className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs sm:text-right"
                           />
+                          <button
+                            type="button"
+                            disabled={
+                              isScanning ||
+                              (!syncedKeyInputs[provider]?.trim() &&
+                                !hasAnyKeyForProvider(provider) &&
+                                provider !== "custom")
+                            }
+                            onClick={() => void handleConnectAndScan(provider)}
+                            className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                          >
+                            {isScanning ? "Scanning..." : "Scan Models"}
+                          </button>
                           {syncedHint ? (
                             <button
                               type="button"
@@ -610,13 +1434,88 @@ export function ModelSettingsModal({
                   onPrev={() => cycleImageProvider(-1)}
                   onNext={() => cycleImageProvider(1)}
                 />
-                <ArrowStepperRow
-                  label="Painting Preset"
-                  description="Choose the active image model for new scenes and gear repaints."
-                  valueLabel={currentImageModelLabel}
-                  onPrev={() => cycleImageModel(-1)}
-                  onNext={() => cycleImageModel(1)}
-                />
+
+                {connectedImageProviders.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-4">
+                    <span className="font-mono text-[0.65rem] uppercase tracking-[0.14em] text-[#8a8174]">
+                      Connected:
+                    </span>
+                    {connectedImageProviders.map((provider) => {
+                      const active = draft.imageProvider === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          onClick={() => {
+                            const discoveredFirst =
+                              provider.id !== "mock"
+                                ? discoveredCatalog[
+                                    provider.id as ApiKeyProvider
+                                  ]?.imageModels[0]?.id
+                                : undefined;
+                            setDraft((prev) => ({
+                              ...prev,
+                              imageProvider: provider.id as ImageProviderId,
+                              imageModel:
+                                discoveredFirst || provider.models[0]?.id || "",
+                              ...(provider.id === "custom"
+                                ? {
+                                    customBaseUrl:
+                                      prev.customBaseUrl?.trim() ||
+                                      DEFAULT_CUSTOM_URL,
+                                  }
+                                : {}),
+                            }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 font-display text-xs uppercase tracking-[0.14em] transition-colors ${
+                            active
+                              ? "font-semibold text-[#e9c476]"
+                              : "text-[#9c9486] hover:text-[#faf4e8]"
+                          }`}
+                        >
+                          {active ? <span aria-hidden="true">◆</span> : null}
+                          <span>
+                            {provider.id === "mock"
+                              ? "Demo Oil"
+                              : provider.label
+                                  .replace(" (OpenAI-Compatible)", "")
+                                  .replace(" Images", "")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {draft.imageProvider === "custom" ? (
+                  <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                    <label
+                      htmlFor="settings-image-custom-base-url"
+                      className="min-w-0"
+                    >
+                      <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        Base URL
+                      </span>
+                      <span className="mt-1 block font-serif text-xs italic text-[#999080]">
+                        Uses /images/generations under your Custom OpenAI-compatible endpoint.
+                      </span>
+                    </label>
+                    <input
+                      id="settings-image-custom-base-url"
+                      type="url"
+                      value={draft.customBaseUrl ?? DEFAULT_CUSTOM_URL}
+                      placeholder={DEFAULT_CUSTOM_URL}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          customBaseUrl: e.target.value,
+                        }))
+                      }
+                      className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
+                    />
+                  </div>
+                ) : null}
+
                 {draft.imageProvider !== "mock" ? (
                   <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                     <label
@@ -639,11 +1538,141 @@ export function ModelSettingsModal({
                     />
                   </div>
                 ) : null}
+
+                {draft.imageProvider !== "mock" ? (
+                  <div className="space-y-3 py-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                          Available Models
+                        </div>
+                        <p className="mt-0.5 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#8a8174]">
+                          {filteredImageModels.length} shown
+                          {discoveredCatalog[draft.imageProvider]?.ok
+                            ? ` · live catalog loaded`
+                            : ` · showing presets`}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4">
+                        {draft.imageProvider === "runware" &&
+                        imageModelFilter.trim().length >= 2 ? (
+                          <button
+                            type="button"
+                            disabled={runwareSearchBusy}
+                            onClick={() =>
+                              void handleRunwareCatalogSearch(imageModelFilter)
+                            }
+                            className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#e9c476] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                          >
+                            {runwareSearchBusy
+                              ? "Searching..."
+                              : "Search Runware Catalog"}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={Boolean(
+                            discoveringProviders[draft.imageProvider]
+                          )}
+                          onClick={() =>
+                            void handleConnectAndScan(
+                              draft.imageProvider as ApiKeyProvider
+                            )
+                          }
+                          className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                        >
+                          {discoveringProviders[draft.imageProvider]
+                            ? "Scanning..."
+                            : "Refresh Models"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      id="settings-image-model-filter"
+                      type="text"
+                      value={imageModelFilter}
+                      onChange={(e) => setImageModelFilter(e.target.value)}
+                      placeholder="Filter models by name or ID..."
+                      className="loom-ink-input w-full py-1.5 font-mono text-xs"
+                    />
+
+                    {discoveredCatalog[draft.imageProvider]?.error ? (
+                      <p className="font-serif text-xs text-[#f0bdb8]">
+                        {discoveredCatalog[draft.imageProvider]?.error}
+                      </p>
+                    ) : null}
+
+                    <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                      {filteredImageModels.length > 0 ? (
+                        filteredImageModels.map((model) => {
+                          const active = draft.imageModel === model.id;
+                          return (
+                            <button
+                              key={model.id}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  imageModel: model.id,
+                                }))
+                              }
+                              className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    aria-hidden="true"
+                                    className={`text-[0.65rem] ${
+                                      active
+                                        ? "text-[#e9c476]"
+                                        : "text-transparent"
+                                    }`}
+                                  >
+                                    ◆
+                                  </span>
+                                  <span
+                                    className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                      active
+                                        ? "font-semibold text-[#faf4e8]"
+                                        : "text-[#d6ccba]"
+                                    }`}
+                                  >
+                                    {model.label}
+                                  </span>
+                                </div>
+                                <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                  {model.id}
+                                  {model.note ? ` · ${model.note}` : ""}
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
+                                  model.source === "live"
+                                    ? "text-[#d9a952]"
+                                    : "text-[#6f675b]"
+                                }`}
+                              >
+                                {model.source === "live" ? "LIVE" : "PRESET"}
+                              </span>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <p className="py-4 font-serif text-xs italic text-[#8a8174]">
+                          No models match &ldquo;{imageModelFilter}&rdquo;.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
                 {draft.imageProvider !== "mock" ? (
                   (() => {
                     const provider = draft.imageProvider;
                     const syncedHint = serverStatus?.profileKeys?.[provider];
                     const markedClear = clearedKeys.includes(provider);
+                    const isScanning = Boolean(discoveringProviders[provider]);
                     return (
                       <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
                         <label
@@ -654,10 +1683,10 @@ export function ModelSettingsModal({
                             Synced API Key
                           </span>
                           <span className="mt-1 block font-serif text-xs italic text-[#999080]">
-                            {imageMeta.envVar} &mdash; encrypted in your profile, syncs across devices.
+                            {imageMeta.envVar} &mdash; shared across both text and painting for this provider.
                           </span>
                         </label>
-                        <div className="flex w-full items-center gap-3 sm:max-w-xs">
+                        <div className="flex w-full flex-wrap items-center gap-3 sm:max-w-sm">
                           <input
                             id="settings-image-key"
                             type="password"
@@ -681,6 +1710,19 @@ export function ModelSettingsModal({
                             }}
                             className="loom-ink-input min-w-0 flex-1 py-1.5 font-mono text-xs sm:text-right"
                           />
+                          <button
+                            type="button"
+                            disabled={
+                              isScanning ||
+                              (!syncedKeyInputs[provider]?.trim() &&
+                                !hasAnyKeyForProvider(provider) &&
+                                provider !== "custom")
+                            }
+                            onClick={() => void handleConnectAndScan(provider)}
+                            className="shrink-0 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#d9a952] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                          >
+                            {isScanning ? "Scanning..." : "Scan Models"}
+                          </button>
                           {syncedHint ? (
                             <button
                               type="button"
@@ -759,7 +1801,9 @@ export function ModelSettingsModal({
                           >
                             <span
                               className={`font-display text-xs uppercase tracking-[0.12em] ${
-                                markedClear ? "text-[#6f675b] line-through" : "text-[#e5dccb]"
+                                markedClear
+                                  ? "text-[#6f675b] line-through"
+                                  : "text-[#e5dccb]"
                               }`}
                             >
                               {PROVIDER_LABELS[provider]}
@@ -782,7 +1826,7 @@ export function ModelSettingsModal({
                     </ul>
                   ) : (
                     <p className="font-serif text-xs italic text-[#8a8174]">
-                      No keys saved in your profile yet. Add one under Text Model or Painting Model and click Apply Settings.
+                      No keys saved in your profile yet. Add one under API Keys, Text Model, or Painting Model.
                     </p>
                   )}
                 </div>

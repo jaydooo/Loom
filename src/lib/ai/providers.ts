@@ -155,6 +155,14 @@ export function resolveTextModel(
       });
       return openrouter.chatModel(modelId);
     }
+    case "runware": {
+      const runware = createOpenAICompatible({
+        name: "runware",
+        baseURL: RUNWARE_API_URL,
+        apiKey: getRunwareApiKey(apiKeyOverride),
+      });
+      return runware.chatModel(modelId);
+    }
     case "custom": {
       const baseURL = getCustomOpenAIBaseUrl(customBaseUrl);
       const custom = createOpenAICompatible({
@@ -168,7 +176,7 @@ export function resolveTextModel(
 }
 
 export function resolveImageProvider(
-  provider: Exclude<ImageProviderId, "mock" | "runware">,
+  provider: Exclude<ImageProviderId, "mock" | "runware" | "openrouter" | "custom">,
   apiKeyOverride?: string
 ) {
   switch (provider) {
