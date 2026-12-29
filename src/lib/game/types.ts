@@ -30,7 +30,22 @@ export type DialogueLayout = "disco-tape" | "sleeper-feed" | "bottom-stage";
 
 export type VisualTheme = "hybrid" | "disco-noir" | "scifi-hud";
 
-export type InnerVoiceStat = "insight" | "psyche" | "resolve" | "clout";
+export type InnerVoiceStat = string;
+
+export interface StoryVoice {
+  id: string;
+  name: string;
+  persona: string;
+  color: string;
+  startingLevel: number;
+}
+
+export interface CustomVoiceInput {
+  name: string;
+  persona?: string;
+  color?: string;
+  startingLevel?: number;
+}
 
 export type InnerVoiceDifficulty =
   | "Trivial"
@@ -187,12 +202,7 @@ export interface FlagEntry {
   value: PrimitiveFlagValue;
 }
 
-export interface StatDeltas {
-  resolve?: number;
-  insight?: number;
-  psyche?: number;
-  clout?: number;
-}
+export type StatDeltas = Record<string, number>;
 
 export interface StatePatch {
   addInventory?: string[];
@@ -212,12 +222,7 @@ export interface RelationshipState {
 
 export interface GameState {
   turn: number;
-  stats: {
-    resolve: number;
-    insight: number;
-    psyche?: number;
-    clout: number;
-  };
+  stats: Record<string, number>;
   inventory: string[];
   flags: Record<string, PrimitiveFlagValue>;
   relationships: Record<string, RelationshipState>;
@@ -261,6 +266,7 @@ export interface Story {
   currentNodeId: string;
   rootNodeId: string;
   modelConfig: ModelConfig;
+  voices?: StoryVoice[];
   protagonist?: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;

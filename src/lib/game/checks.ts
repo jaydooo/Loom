@@ -1,4 +1,10 @@
 import { resolveCharacterLoadout } from "./protagonist";
+import {
+  CLASSIC_DEFAULT_VOICES,
+  inferVoiceForTone,
+  isSocialAffinityVoice,
+  resolveStoryVoices,
+} from "./voices";
 import type {
   CheckDifficultyLabel,
   CheckModifier,
@@ -6,22 +12,10 @@ import type {
   Choice,
   ChoiceCheck,
   GameState,
-  InnerVoiceStat,
   Story,
   StoryNode,
+  StoryVoice,
 } from "./types";
-
-function inferStatFromTone(tone: string): InnerVoiceStat {
-  const lower = tone.toLowerCase();
-  if (lower.includes("insight") || lower.includes("analytical")) return "insight";
-  if (lower.includes("psyche") || lower.includes("social") || lower.includes("empathy")) {
-    return "psyche";
-  }
-  if (lower.includes("clout") || lower.includes("deceptive") || lower.includes("motor")) {
-    return "clout";
-  }
-  return "resolve";
-}
 
 export const DIFFICULTY_TARGET: Record<CheckDifficultyLabel, number> = {
   Easy: 8,
@@ -30,25 +24,39 @@ export const DIFFICULTY_TARGET: Record<CheckDifficultyLabel, number> = {
   Hard: 14,
 };
 
-export function normalizeStats(stats: GameState["stats"]): Record<InnerVoiceStat, number> {
-  return {
-    insight: stats.insight ?? 5,
-    psyche: stats.psyche ?? 5,
-    resolve: stats.resolve ?? 5,
-    clout: stats.clout ?? 4,
-  };
+export function normalizeStats(
+  stats: GameState["stats"],
+  voices?: StoryVoice[]
+): Record<string, number> {
+  const list = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(stats ?? {})) {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      out[k] = v;
+    }
+  }
+  for (const voice of list) {
+    if (typeof out[voice.id] !== "number" || !Number.isFinite(out[voice.id])) {
+      out[voice.id] = voice.startingLevel ?? 5;
+    }
+  }
+  return out;
 }
 
 export function makeCheckKey(parentNodeId: string, choiceId: string): string {
   return `${parentNodeId}::${choiceId}`;
 }
 
-export function getEffectiveCheck(choice: Choice): ChoiceCheck | null {
+export function getEffectiveCheck(
+  choice: Choice,
+  voices?: StoryVoice[]
+): ChoiceCheck | null {
   if (choice.check) return choice.check;
+  const list = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
   if (choice.risk === "high") {
     return {
       kind: "red",
-      stat: inferStatFromTone(choice.tone),
+      stat: inferVoiceForTone(choice.tone, list),
       difficulty: DIFFICULTY_TARGET.Challenging,
       difficultyLabel: "Challenging",
     };
@@ -56,7 +64,7 @@ export function getEffectiveCheck(choice: Choice): ChoiceCheck | null {
   if (choice.risk === "medium") {
     return {
       kind: "white",
-      stat: inferStatFromTone(choice.tone),
+      stat: inferVoiceForTone(choice.tone, list),
       difficulty: DIFFICULTY_TARGET.Medium,
       difficultyLabel: "Medium",
     };
@@ -64,12 +72,30 @@ export function getEffectiveCheck(choice: Choice): ChoiceCheck | null {
   return null;
 }
 
-const STAT_ITEM_KEYWORDS: Record<InnerVoiceStat, string[]> = {
-  insight: ["receiver", "prism", "key", "slate", "card", "map", "chart", "lens"],
-  psyche: ["ledger", "schedule", "letter", "note", "diary", "ring", "photo"],
-  resolve: ["pick", "fob", "coil", "bar", "crowbar", "knife", "lantern", "coat"],
-  clout: ["decree", "token", "badge", "seal", "warrant", "pass", "uniform"],
+const ARCHETYPE_ITEM_KEYWORDS: Record<string, string[]> = {
+  analytical: ["receiver", "prism", "key", "slate", "card", "map", "chart", "lens", "loupe"],
+  emotional: ["ledger", "schedule", "letter", "note", "diary", "ring", "photo", "scarf"],
+  grit: ["pick", "fob", "coil", "bar", "crowbar", "knife", "lantern", "coat", "parka", "cap"],
+  social: ["decree", "token", "badge", "seal", "warrant", "pass", "uniform", "pin"],
 };
+
+function keywordsForVoice(voice?: StoryVoice, statId = ""): string[] {
+  const hay = `${statId} ${voice?.name ?? ""} ${voice?.persona ?? ""}`.toLowerCase();
+  const out = new Set<string>();
+  if (/(insight|logic|forensic|telemetry|eye|clock|clue|scan|tech|deduct)/.test(hay)) {
+    for (const k of ARCHETYPE_ITEM_KEYWORDS.analytical) out.add(k);
+  }
+  if (/(psyche|memory|empathy|tide|dream|cabin|fever|heart|ghost|soul)/.test(hay)) {
+    for (const k of ARCHETYPE_ITEM_KEYWORDS.emotional) out.add(k);
+  }
+  if (/(resolve|nerve|grit|half-light|hull|dread|iron|salt|blood|pain|survive)/.test(hay)) {
+    for (const k of ARCHETYPE_ITEM_KEYWORDS.grit) out.add(k);
+  }
+  if (/(clout|poise|tongue|court|backchannel|authority|charm|bluff|oath|velvet)/.test(hay)) {
+    for (const k of ARCHETYPE_ITEM_KEYWORDS.social) out.add(k);
+  }
+  return Array.from(out);
+}
 
 export function computeCheckModifiers(
   story: Story,
@@ -79,8 +105,10 @@ export function computeCheckModifiers(
 ): CheckModifier[] {
   const mods: CheckModifier[] = [];
   const state = node.stateSnapshot;
+  const voices = resolveStoryVoices(story);
+  const voice = voices.find((v) => v.id === check.stat);
   const loadout = resolveCharacterLoadout(story, state);
-  const keywords = STAT_ITEM_KEYWORDS[check.stat] ?? [];
+  const keywords = keywordsForVoice(voice, check.stat);
 
   let itemBonusCount = 0;
   const usedItems = new Set<string>();
@@ -117,7 +145,11 @@ export function computeCheckModifiers(
     mods.push({ label: "Field evidence", delta: 1 });
   }
 
-  if (check.stat === "psyche" || check.stat === "clout") {
+  if (
+    check.stat === "psyche" ||
+    check.stat === "clout" ||
+    isSocialAffinityVoice(voice)
+  ) {
     const firstSpeakerId = node.dialogue[0]?.speakerId;
     if (firstSpeakerId) {
       const rel = state.relationships[firstSpeakerId];
@@ -135,7 +167,7 @@ export function computeCheckModifiers(
   if (
     check.kind === "white" &&
     state.failedWhiteChecks?.[checkKey] &&
-    !isWhiteCheckLocked(state, checkKey, check)
+    !isWhiteCheckLocked(state, checkKey, check, voices)
   ) {
     mods.push({ label: "Second attempt", delta: 1 });
   }
@@ -146,13 +178,14 @@ export function computeCheckModifiers(
 export function isWhiteCheckLocked(
   state: GameState,
   checkKey: string,
-  check: ChoiceCheck
+  check: ChoiceCheck,
+  voices?: StoryVoice[]
 ): boolean {
   if (check.kind !== "white") return false;
   const record = state.failedWhiteChecks?.[checkKey];
   if (!record) return false;
-  const stats = normalizeStats(state.stats);
-  const improvedStat = stats[check.stat] > record.statAtFail;
+  const stats = normalizeStats(state.stats, voices);
+  const improvedStat = (stats[check.stat] ?? 0) > record.statAtFail;
   const foundNewClue = state.inventory.length > record.inventoryCountAtFail;
   return !(improvedStat || foundNewClue);
 }

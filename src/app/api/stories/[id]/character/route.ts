@@ -6,6 +6,7 @@ import {
   resolveProtagonist,
 } from "@/lib/game/protagonist";
 import { UpdateCharacterSchema } from "@/lib/game/schema";
+import { normalizeStoryVoices } from "@/lib/game/voices";
 import type { EquippedLoadout } from "@/lib/game/types";
 import { getStoryStore } from "@/lib/storage";
 
@@ -42,8 +43,12 @@ export async function PATCH(
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
 
-  const { nodeId, protagonist: protagonistPatch, equipped: equippedPatch } =
-    parsed.data;
+  const {
+    nodeId,
+    protagonist: protagonistPatch,
+    equipped: equippedPatch,
+    voices: voicesPatch,
+  } = parsed.data;
   const targetNodeId = nodeId ?? story.currentNodeId;
   const targetNode = story.nodes[targetNodeId];
   if (!targetNode) {
@@ -91,6 +96,10 @@ export async function PATCH(
     preservedItems = Array.from(ownedSet);
   }
 
+  const normalizedVoices = voicesPatch
+    ? normalizeStoryVoices(voicesPatch, story.title)
+    : undefined;
+
   const updated = await store.updateCharacterState(
     story.id,
     {
@@ -98,6 +107,10 @@ export async function PATCH(
       nodeId: targetNodeId,
       equipped: nextEquipped,
       addInventory: preservedItems,
+      voices:
+        normalizedVoices && normalizedVoices.length > 0
+          ? normalizedVoices
+          : undefined,
     },
     auth.user.id
   );
@@ -109,6 +122,7 @@ export async function PATCH(
   return NextResponse.json({
     protagonist: updated.protagonist ?? currentProtagonist,
     stateSnapshot: updated.stateSnapshot ?? targetNode.stateSnapshot,
+    voices: updated.voices ?? story.voices,
     updatedAt: updated.updatedAt,
   });
 }

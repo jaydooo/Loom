@@ -80,10 +80,11 @@ export async function POST(
 
   let checkResult = undefined;
   if (enableSkillChecks) {
-    const check = getEffectiveCheck(choice);
+    const check = getEffectiveCheck(choice, story.voices);
     if (check) {
       const modifiers = computeCheckModifiers(story, parentNode, choice, check);
-      const statValue = normalizeStats(parentNode.stateSnapshot.stats)[check.stat];
+      const statValue =
+        normalizeStats(parentNode.stateSnapshot.stats, story.voices)[check.stat] ?? 5;
       checkResult = roll2d6Check(check, statValue, modifiers);
     }
   }
@@ -109,13 +110,15 @@ export async function POST(
       generated.newCharacters,
       generated.newLocations,
       { replaceExisting: force },
-      auth.user.id
+      auth.user.id,
+      generated.newVoices
     );
 
     return NextResponse.json({
       node: storedNode ?? generated.node,
       newCharacters: generated.newCharacters,
       newLocations: generated.newLocations,
+      ...(generated.newVoices ? { newVoices: generated.newVoices } : {}),
       cached: false,
     });
   } catch (err) {

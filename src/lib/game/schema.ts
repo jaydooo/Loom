@@ -45,12 +45,32 @@ export const DialogueLayoutSchema = z.enum([
 
 export const VisualThemeSchema = z.enum(["hybrid", "disco-noir", "scifi-hud"]);
 
-export const InnerVoiceStatSchema = z.enum([
-  "insight",
-  "psyche",
-  "resolve",
-  "clout",
-]);
+export const LLMInnerVoiceStatSchema = z
+  .string()
+  .describe("Exact voice id from this story's inner voices list.");
+
+export const StoryVoiceSchema = z.object({
+  id: z.string().min(1).max(60),
+  name: z.string().trim().min(1).max(40),
+  persona: z.string().trim().max(220),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  startingLevel: z.number().int().min(1).max(8),
+});
+
+export const CustomVoiceInputSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  persona: z.string().trim().max(220).optional(),
+  color: z.string().max(16).optional(),
+  startingLevel: z.number().int().min(1).max(8).optional(),
+});
+
+export const LLMStoryVoiceSchema = z.object({
+  id: z.string().describe("Short kebab-case voice ID (e.g. tide-memory, half-light, cold-telemetry)."),
+  name: z.string().describe("Evocative 1–3 word Disco-Elysium-style inner voice name."),
+  persona: z.string().describe("One vivid sentence describing what this voice obsesses over and how it speaks."),
+  color: z.string().describe("Distinct muted impasto hex color like #5cb6d4, #a578d6, #d05147, #d9a952, #7f9468."),
+  startingLevel: z.number().describe("Starting integer level from 3 to 6."),
+});
 
 export const InnerVoiceDifficultySchema = z.enum([
   "Trivial",
@@ -97,7 +117,7 @@ export const LLMChoiceSchema = z.object({
   hint: z.string().nullable().describe("Optional short mechanical hint, or null."),
   risk: z.enum(["low", "medium", "high"]).nullable().describe("Risk level, or null."),
   checkKind: z.enum(["none", "white", "red"]).describe("Skill check type: none, white (retryable), or red (one-shot irreversible)."),
-  checkStat: InnerVoiceStatSchema.nullable().describe("Attribute rolled for the check, or null when checkKind is none."),
+  checkStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID rolled for the check, or null when checkKind is none."),
   checkDifficulty: z.enum(["Easy", "Medium", "Challenging", "Hard"]).nullable().describe("Target difficulty, or null when checkKind is none."),
 });
 
@@ -129,7 +149,7 @@ export const LLMStartingEquipSchema = z.object({
   itemName: z.string().describe("Concise evocative item name."),
   description: z.string().describe("One crisp literary sentence describing the item."),
   visualDetail: z.string().describe("Concrete painter-ready visual description for full-body oil portrait."),
-  bonusStat: InnerVoiceStatSchema.nullable().describe("Stat boosted by +1 if any, or null."),
+  bonusStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID boosted by +1 if any, or null."),
   bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
 });
 
@@ -162,12 +182,14 @@ export const LLMStatePatchSchema = z.object({
       })
     )
     .describe("Relationship changes (empty array if none)."),
-  statDeltas: z.object({
-    resolve: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
-    insight: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
-    psyche: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
-    clout: z.number().describe("Integer change from -3 to 3 (0 if unchanged)."),
-  }),
+  statDeltas: z
+    .array(
+      z.object({
+        stat: z.string().describe("Voice ID from this story's inner voices."),
+        delta: z.number().describe("Integer change from -3 to 3."),
+      })
+    )
+    .describe("Stat changes for this scene's voices (empty array if unchanged)."),
   equipChanges: z
     .array(
       z.object({
@@ -183,7 +205,7 @@ export const LLMStatePatchSchema = z.object({
         slot: EquipmentSlotSchema,
         description: z.string().describe("Short evocative item description."),
         visualDetail: z.string().describe("Painter-ready detail describing how it looks on the protagonist."),
-        bonusStat: InnerVoiceStatSchema.nullable().describe("Stat boosted by +1 if any, or null."),
+        bonusStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID boosted by +1 if any, or null."),
         bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
       })
     )
@@ -192,13 +214,14 @@ export const LLMStatePatchSchema = z.object({
 });
 
 export const LLMInnerVoiceSchema = z.object({
-  stat: InnerVoiceStatSchema.describe("Which inner faculty chimes in: insight, psyche, resolve, or clout."),
+  stat: LLMInnerVoiceStatSchema.describe("Exact voice id from this story's inner voices that chimes in."),
   difficulty: InnerVoiceDifficultySchema.describe("Passive check threshold."),
   outcome: InnerVoiceOutcomeSchema.describe("Whether the passive check succeeded or failed."),
-  text: z.string().describe("One crisp, sharp Disco-Elysium-style inner-voice observation."),
+  text: z.string().describe("One crisp, sharp Disco-Elysium-style inner-voice observation in that voice's unique cadence."),
 });
 
 export const OpeningBeatSchema = z.object({
+  voices: z.array(LLMStoryVoiceSchema).describe("3 to 6 distinct Disco-Elysium-style inner voices invented specifically for this story's genre, themes, and protagonist psychology."),
   protagonist: LLMProtagonistStubSchema.describe("The playable protagonist with physical appearance and starting attire/held items."),
   characters: z.array(LLMCharacterStubSchema).describe("2 distinct starting characters."),
   location: LLMLocationStubSchema.describe("Starting location."),
@@ -224,6 +247,7 @@ export const NextBeatSchema = z.object({
   memorySummary: z.string().describe("One-sentence summary for chronicle memory."),
   newCharacters: z.array(LLMCharacterStubSchema).describe("Brand-new characters introduced this turn (usually empty)."),
   newLocations: z.array(LLMLocationStubSchema).describe("Brand-new locations introduced this turn (usually empty)."),
+  newVoices: z.array(LLMStoryVoiceSchema).describe("Optional newly awakened inner voice if a dramatic psychological shift occurs (almost always empty array; at most 1)."),
 });
 
 export const CreateStorySchema = z.object({
@@ -232,6 +256,7 @@ export const CreateStorySchema = z.object({
   premise: z.string().min(10).max(1200),
   artStyle: z.string().min(1).max(360),
   modelConfig: ModelConfigSchema,
+  customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
 });
 
 export const PrefetchSchema = z.object({
@@ -274,6 +299,7 @@ export const UpdateCharacterSchema = z.object({
       rightHand: z.string().nullable().optional(),
     })
     .optional(),
+  voices: z.array(StoryVoiceSchema).min(1).max(10).optional(),
 });
 
 export const PatchStorySchema = z.object({

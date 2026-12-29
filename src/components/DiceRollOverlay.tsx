@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
-import type { CheckRollResult } from "@/lib/game/types";
+import { getVoiceMeta } from "@/lib/game/voices";
+import type { CheckRollResult, StoryVoice } from "@/lib/game/types";
 
 interface DiceRollOverlayProps {
   result: CheckRollResult;
+  voices?: StoryVoice[];
   onComplete: () => void;
 }
 
@@ -97,7 +98,11 @@ function DieFace({
   );
 }
 
-export function DiceRollOverlay({ result, onComplete }: DiceRollOverlayProps) {
+export function DiceRollOverlay({
+  result,
+  voices,
+  onComplete,
+}: DiceRollOverlayProps) {
   const [displayDice, setDisplayDice] = useState<[number, number]>([
     result.die1,
     result.die2,
@@ -150,7 +155,7 @@ export function DiceRollOverlay({ result, onComplete }: DiceRollOverlayProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result]);
 
-  const attr = ATTRIBUTE_META[result.stat];
+  const attr = getVoiceMeta(voices, result.stat);
   const isRed = result.kind === "red";
   const outcomeLabel =
     result.critical === "success"
@@ -171,7 +176,7 @@ export function DiceRollOverlay({ result, onComplete }: DiceRollOverlayProps) {
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#2e2923] pb-2">
         <div className="font-display text-sm font-semibold uppercase tracking-[0.14em]">
-          <span className={attr.text}>{attr.label}</span>
+          <span style={{ color: attr.hex }}>{attr.label}</span>
           <span className="mx-1.5 text-[#8c8579]">&mdash;</span>
           <span className={isRed ? "text-[#e87970]" : "text-[#e6dcc8]"}>
             {isRed ? "Red Check" : "White Check"}
@@ -222,7 +227,7 @@ export function DiceRollOverlay({ result, onComplete }: DiceRollOverlayProps) {
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#2e2923] pt-2 font-mono text-[0.68rem] uppercase tracking-[0.08em] text-[#9c9486]">
         <div className="flex flex-wrap gap-x-3 gap-y-1">
           <span>
-            +{result.statValue} {attr.label.slice(0, 3)}
+            +{result.statValue} {attr.shortLabel}
           </span>
           {result.modifiers.map((m, idx) => (
             <span

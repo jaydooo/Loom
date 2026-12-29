@@ -19,6 +19,7 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  StoryVoice,
   UserProfileRecord,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
@@ -156,7 +157,8 @@ export class LocalFileStoryStore implements StoryStore {
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    _userId?: string
+    _userId?: string,
+    newVoices?: StoryVoice[]
   ): Promise<StoryNode | null> {
     return withStoryLock(storyId, async () => {
       const story = await readStoryRaw(storyId);
@@ -190,6 +192,16 @@ export class LocalFileStoryStore implements StoryStore {
         for (const [locId, profile] of Object.entries(newLocations)) {
           if (!story.locations[locId]) {
             story.locations[locId] = profile;
+          }
+        }
+      }
+
+      if (newVoices && newVoices.length > 0 && Array.isArray(story.voices)) {
+        const seenIds = new Set(story.voices.map((v) => v.id));
+        for (const nv of newVoices) {
+          if (!seenIds.has(nv.id) && story.voices.length < 10) {
+            story.voices.push(nv);
+            seenIds.add(nv.id);
           }
         }
       }
@@ -286,11 +298,13 @@ export class LocalFileStoryStore implements StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
+      voices?: StoryVoice[];
     },
     _userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
+    voices?: StoryVoice[];
     updatedAt: string;
   } | null> {
     return withStoryLock(storyId, async () => {
@@ -314,8 +328,12 @@ export class LocalFileStoryStore implements StoryStore {
         };
       }
 
+      if (patch.voices) {
+        story.voices = patch.voices;
+      }
+
       let updatedSnapshot: GameState | undefined;
-      if (patch.equipped || patch.itemCatalog || patch.addInventory) {
+      if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
         const targetId = patch.nodeId ?? story.currentNodeId;
         const node = story.nodes[targetId];
         if (node) {
@@ -328,8 +346,19 @@ export class LocalFileStoryStore implements StoryStore {
               if (val && val.trim()) invSet.add(val.trim());
             }
           }
+          const nextStats: Record<string, number> = {
+            ...(node.stateSnapshot.stats ?? {}),
+          };
+          if (patch.voices) {
+            for (const v of patch.voices) {
+              if (typeof nextStats[v.id] !== "number") {
+                nextStats[v.id] = v.startingLevel;
+              }
+            }
+          }
           node.stateSnapshot = {
             ...node.stateSnapshot,
+            stats: nextStats,
             inventory: Array.from(invSet),
             ...(patch.equipped ? { equipped: patch.equipped } : {}),
             ...(patch.itemCatalog
@@ -350,6 +379,7 @@ export class LocalFileStoryStore implements StoryStore {
       return {
         protagonist: story.protagonist,
         stateSnapshot: updatedSnapshot,
+        voices: story.voices,
         updatedAt: story.updatedAt,
       };
     });

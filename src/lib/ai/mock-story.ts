@@ -7,6 +7,12 @@ import {
 } from "../game/protagonist";
 import { applyStatePatch, createInitialGameState } from "../game/state-engine";
 import type { OpeningPromptInput } from "../game/state-engine";
+import {
+  buildDemoVoicesForPreset,
+  getVoiceMeta,
+  inferVoiceForTone,
+  resolveStoryVoices,
+} from "../game/voices";
 import type {
   CharacterProfile,
   CheckRollResult,
@@ -19,6 +25,7 @@ import type {
   StatePatch,
   Story,
   StoryNode,
+  StoryVoice,
 } from "../game/types";
 
 function hash(str: string): number {
@@ -51,6 +58,7 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface MockOpeningResult {
+  voices: StoryVoice[];
   protagonist: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
@@ -149,8 +157,22 @@ export function buildMockOpening(
           moodColor: "#d9a952",
         };
 
+  const voices = buildDemoVoicesForPreset(input.title, input.customVoices);
+  const v0 = voices[0]?.id ?? "insight";
+  const v1 = voices[1]?.id ?? v0;
+  const v2 = voices[2]?.id ?? v0;
+
   const protagonist = buildDefaultProtagonist(input.title, input.genre);
   const presetLoadout = buildDefaultLoadoutForPreset(input.title);
+  const remappedItemDetails = Object.values(presetLoadout.itemCatalog).map((item) => {
+    if (!item.statBonuses) return item;
+    const remapped: Record<string, number> = {};
+    for (const [k, delta] of Object.entries(item.statBonuses)) {
+      const targetVoice = inferVoiceForTone(k, voices);
+      remapped[targetVoice] = (remapped[targetVoice] ?? 0) + (delta ?? 0);
+    }
+    return { ...item, statBonuses: remapped };
+  });
   const starterItems = Array.from(
     new Set([
       ...Object.keys(presetLoadout.itemCatalog),
@@ -166,27 +188,29 @@ export function buildMockOpening(
     addInventory: starterItems,
     setFlags: { prologue_opened: true, lead_active: true },
     equipChanges: presetLoadout.equipped,
-    itemDetails: Object.values(presetLoadout.itemCatalog),
+    itemDetails: remappedItemDetails,
     conditionNote: presetLoadout.conditionNote,
   };
 
   const stateSnapshot = applyStatePatch(
-    createInitialGameState(),
+    createInitialGameState(voices),
     openingPatch,
     `Arrived at ${startLocation.name} as the opening broadcast cut through the fog.`,
-    1
+    1,
+    undefined,
+    voices
   );
 
   const innerVoices: InnerVoiceLine[] = isCinder
     ? [
         {
-          stat: "insight",
+          stat: v0,
           difficulty: "Medium",
           outcome: "Success",
           text: "The wax under the seal hasn't fully crusted. Someone holding your crest stood two arm-lengths behind the Chancellor half a minute ago.",
         },
         {
-          stat: "psyche",
+          stat: v1,
           difficulty: "Easy",
           outcome: "Success",
           text: "Every gilded eye in this gallery wants you to flinch first. Don't give them the pleasure.",
@@ -195,13 +219,13 @@ export function buildMockOpening(
     : isOrbital
       ? [
           {
-            stat: "insight",
+            stat: v0,
             difficulty: "Medium",
             outcome: "Success",
             text: "The frost trails outward from the seal, not down the glass. Something warm pressed its palm right there seconds before the shutters opened.",
           },
           {
-            stat: "resolve",
+            stat: v2,
             difficulty: "Trivial",
             outcome: "Success",
             text: "Forty hours past Jupiter is the wrong latitude for panic. Count the valves. Keep your jaw level.",
@@ -209,13 +233,13 @@ export function buildMockOpening(
         ]
       : [
           {
-            stat: "insight",
+            stat: v0,
             difficulty: "Medium",
             outcome: "Success",
             text: "Her thumb hasn't moved off the bottom margin. She isn't guarding the whole tide ledger—just one entry written in fresher, wetter ink.",
           },
           {
-            stat: "psyche",
+            stat: v1,
             difficulty: "Easy",
             outcome: "Success",
             text: "The voice inside the brass receiver wasn't reading off paper. It sounded tired, as though it had already buried someone on that list.",
@@ -269,7 +293,7 @@ export function buildMockOpening(
           : isOrbital
             ? "Follow the power spike down into the reactor service duct."
             : "Hold the receiver against the brass dividers and isolate the tower's frequency.",
-        tone: "insight",
+        tone: v0,
         risk: enableSkillChecks ? "low" : undefined,
       },
       {
@@ -279,12 +303,12 @@ export function buildMockOpening(
           : isOrbital
             ? `Demand ${charB.name}'s raw cold-sleep telemetry without the filter.`
             : `Look at Maren's thumb on the margin. \"Move your hand off tonight's entry.\"`,
-        tone: "psyche",
+        tone: v1,
         risk: enableSkillChecks ? "medium" : undefined,
         check: enableSkillChecks
           ? {
               kind: "white",
-              stat: "psyche",
+              stat: v1,
               difficulty: DIFFICULTY_TARGET.Medium,
               difficultyLabel: "Medium",
             }
@@ -297,12 +321,12 @@ export function buildMockOpening(
           : isOrbital
             ? "Cross the unlit glass corridor before the bulkheads cycle shut."
             : "Take Kestrel's skiff across the black swell to the lighthouse rocks right now.",
-        tone: "resolve",
+        tone: v2,
         risk: enableSkillChecks ? "high" : undefined,
         check: enableSkillChecks
           ? {
               kind: "red",
-              stat: "resolve",
+              stat: v2,
               difficulty: DIFFICULTY_TARGET.Challenging,
               difficultyLabel: "Challenging",
             }
@@ -317,6 +341,7 @@ export function buildMockOpening(
   };
 
   return {
+    voices,
     protagonist,
     characters: {
       [charA.id]: charA,
@@ -333,6 +358,7 @@ interface MockBranchResult {
   node: StoryNode;
   newCharacters: Record<string, CharacterProfile>;
   newLocations: Record<string, LocationProfile>;
+  newVoices?: StoryVoice[];
 }
 
 const MOODS: SceneMood[] = [
@@ -459,6 +485,13 @@ export async function buildMockContinuation(
 
   const expressionB: Expression = EXPRESSIONS[(seed + 2) % EXPRESSIONS.length];
 
+  const voices = resolveStoryVoices(story);
+  const v0 = voices[0]?.id ?? "insight";
+  const v1 = voices[1]?.id ?? v0;
+  const v2 = voices[2]?.id ?? v0;
+  const v3 = voices[3]?.id ?? v1;
+  const choiceVoiceId = inferVoiceForTone(choice.tone, voices);
+
   const itemsPool = [
     "Salt-Glass Prism",
     "Stamped Frequency Card",
@@ -469,12 +502,34 @@ export async function buildMockContinuation(
   const foundItem = itemsPool[seed % itemsPool.length];
   const grantsItem = isCriticalSuccess || (!isFailedCheck && seed % 2 === 0);
 
+  const baseDetail = grantsItem ? DEFAULT_ITEM_CATALOG[foundItem] : undefined;
+  const remappedDetail = baseDetail
+    ? {
+        ...baseDetail,
+        ...(baseDetail.statBonuses
+          ? {
+              statBonuses: Object.fromEntries(
+                Object.entries(baseDetail.statBonuses).map(([k, val]) => [
+                  inferVoiceForTone(k, voices),
+                  val ?? 0,
+                ])
+              ),
+            }
+          : {}),
+      }
+    : undefined;
+
+  const statDeltas: Record<string, number> = {};
+  if (!isFailedCheck) {
+    statDeltas[choiceVoiceId] = 1;
+  }
+  if (isCriticalSuccess || (!isFailedCheck && choice.risk === "high")) {
+    statDeltas[v2] = (statDeltas[v2] ?? 0) + 1;
+  }
+
   const statePatch: StatePatch = {
     addInventory: grantsItem ? [foundItem] : [],
-    itemDetails:
-      grantsItem && DEFAULT_ITEM_CATALOG[foundItem]
-        ? [DEFAULT_ITEM_CATALOG[foundItem]]
-        : undefined,
+    itemDetails: remappedDetail ? [remappedDetail] : undefined,
     conditionNote: isCriticalFailure
       ? "Shaken, bruised knuckles, salt wind stinging."
       : isCriticalSuccess
@@ -497,21 +552,16 @@ export async function buildMockContinuation(
                 ? -2
                 : isFailedCheck
                   ? -1
-                  : choice.tone === "psyche" || choice.tone === "social"
+                  : choiceVoiceId === v1
                     ? 1
                     : 0,
             note: isFailedCheck
-              ? `Pushed back after your failed ${checkResult?.stat ?? "attempt"}`
+              ? `Pushed back after your failed ${getVoiceMeta(voices, checkResult?.stat ?? choiceVoiceId).name}`
               : `Remembered your move on turn ${nextTurn}`,
           },
         ]
       : [],
-    statDeltas: {
-      insight: !isFailedCheck && choice.tone === "insight" ? 1 : 0,
-      psyche: !isFailedCheck && choice.tone === "psyche" ? 1 : 0,
-      clout: !isFailedCheck && choice.tone === "clout" ? 1 : 0,
-      resolve: isCriticalSuccess || (!isFailedCheck && choice.risk === "high") ? 1 : 0,
-    },
+    statDeltas,
   };
 
   const sceneTitle = isCriticalFailure
@@ -574,7 +624,7 @@ export async function buildMockContinuation(
   const innerVoices: InnerVoiceLine[] = isFailedCheck
     ? [
         {
-          stat: checkResult?.stat ?? "resolve",
+          stat: checkResult?.stat ?? v2,
           difficulty: checkResult?.difficultyLabel ?? "Medium",
           outcome: "Failure",
           text: isCriticalFailure
@@ -582,7 +632,7 @@ export async function buildMockContinuation(
             : "Missed the beat by a breath. Failure isn't an ending—it's just a louder way of learning what the room is hiding.",
         },
         {
-          stat: "insight",
+          stat: v0,
           difficulty: "Easy",
           outcome: "Success",
           text: "Look at how fast they covered the slip. You can retry a door once you know what key it wants.",
@@ -591,28 +641,28 @@ export async function buildMockContinuation(
     : isCriticalSuccess
       ? [
           {
-            stat: checkResult?.stat ?? "insight",
+            stat: checkResult?.stat ?? v0,
             difficulty: checkResult?.difficultyLabel ?? "Challenging",
             outcome: "Success",
             text: "Six and six. Pure signal through a gale of static. Every hidden seam in this place just lit up at once.",
           },
           {
-            stat: "psyche",
+            stat: v1,
             difficulty: "Easy",
             outcome: "Success",
             text: "Their breath caught before the answer left their teeth. You own the tempo of this room now.",
           },
         ]
-      : choice.tone === "psyche" || choice.tone === "social"
+      : choiceVoiceId === v1
         ? [
             {
-              stat: "psyche",
+              stat: v1,
               difficulty: "Medium",
               outcome: "Success",
               text: "Nobody lies this cleanly without rehearsing it in the dark. The tremor only came after you looked at the date.",
             },
             {
-              stat: "clout",
+              stat: v3,
               difficulty: "Easy",
               outcome: "Success",
               text: "Keep your voice quiet. Quiet people own the room once everyone else starts explaining themselves.",
@@ -620,13 +670,13 @@ export async function buildMockContinuation(
           ]
         : [
             {
-              stat: "insight",
+              stat: v0,
               difficulty: "Easy",
               outcome: "Success",
               text: "Three brass scratches around the dial screw. Someone tuned this frequency in a hurry—and left a fleck of red wax behind.",
             },
             {
-              stat: "psyche",
+              stat: v1,
               difficulty: "Trivial",
               outcome: "Success",
               text: "The glass feels slightly too warm for a dead tower. Something is still dreaming inside the wiring.",
@@ -638,18 +688,18 @@ export async function buildMockContinuation(
     {
       id: `c-${nextTurn}-decode`,
       label: "Trace the red wax mark down to the floor conduit.",
-      tone: "insight",
+      tone: v0,
       risk: enableSkillChecks ? "low" : undefined,
     },
     {
       id: `c-${nextTurn}-trust`,
       label: `Hold ${charA ? `${charA.name}'s` : "their"} gaze. \"Who else knew this bell still worked?\"`,
-      tone: "psyche",
+      tone: v1,
       risk: enableSkillChecks ? "medium" : undefined,
       check: enableSkillChecks
         ? {
             kind: "white",
-            stat: "psyche",
+            stat: v1,
             difficulty: DIFFICULTY_TARGET.Medium,
             difficultyLabel: "Medium",
           }
@@ -658,12 +708,12 @@ export async function buildMockContinuation(
     {
       id: `c-${nextTurn}-force`,
       label: "Pull the breaker bar straight down and plunge the room into black.",
-      tone: "resolve",
+      tone: v2,
       risk: enableSkillChecks ? "high" : undefined,
       check: enableSkillChecks
         ? {
             kind: "red",
-            stat: "resolve",
+            stat: v2,
             difficulty: DIFFICULTY_TARGET.Hard,
             difficultyLabel: "Hard",
           }
@@ -672,12 +722,12 @@ export async function buildMockContinuation(
     {
       id: `c-${nextTurn}-bluff`,
       label: "Key the mic once and send the wrong harbor code back out.",
-      tone: "clout",
+      tone: v3,
       risk: enableSkillChecks ? "medium" : undefined,
       check: enableSkillChecks
         ? {
             kind: "white",
-            stat: "clout",
+            stat: v3,
             difficulty: DIFFICULTY_TARGET.Easy,
             difficultyLabel: "Easy",
           }
@@ -687,7 +737,7 @@ export async function buildMockContinuation(
 
   const choices = candidateChoices.slice(0, choiceCount);
   const memorySummary = isFailedCheck
-    ? `Failed ${checkResult?.stat ?? "check"} at ${locationObj?.name ?? locationId}; tension sharpened.`
+    ? `Failed ${getVoiceMeta(voices, checkResult?.stat ?? choiceVoiceId).name} at ${locationObj?.name ?? locationId}; tension sharpened.`
     : `Moved to ${locationObj?.name ?? locationId}; ${grantsItem ? `took ${foundItem}` : "pressed the silence"}.`;
 
   const checkOutcome = checkResult
@@ -698,7 +748,8 @@ export async function buildMockContinuation(
     statePatch,
     memorySummary,
     nextTurn,
-    checkOutcome
+    checkOutcome,
+    voices
   );
 
   const node: StoryNode = {

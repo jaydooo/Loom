@@ -17,6 +17,7 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  StoryVoice,
   UserProfileRecord,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
@@ -33,6 +34,7 @@ interface StoryRow {
   current_node_id: string;
   root_node_id: string;
   model_config: ModelConfig;
+  voices?: StoryVoice[] | null;
   protagonist?: ProtagonistProfile | null;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
@@ -221,6 +223,7 @@ export class SupabaseStoryStore implements StoryStore {
       currentNodeId: row.current_node_id,
       rootNodeId: row.root_node_id,
       modelConfig: row.model_config,
+      voices: Array.isArray(row.voices) ? row.voices : undefined,
       protagonist: row.protagonist ?? undefined,
       characters: row.characters ?? {},
       locations: row.locations ?? {},
@@ -240,6 +243,7 @@ export class SupabaseStoryStore implements StoryStore {
       current_node_id: story.currentNodeId,
       root_node_id: story.rootNodeId,
       model_config: story.modelConfig,
+      voices: story.voices ?? null,
       protagonist: story.protagonist ?? null,
       characters: story.characters,
       locations: story.locations,
@@ -272,7 +276,8 @@ export class SupabaseStoryStore implements StoryStore {
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    userId?: string
+    userId?: string,
+    newVoices?: StoryVoice[]
   ): Promise<StoryNode | null> {
     if (!(await this.verifyStoryOwner(storyId, userId))) {
       return null;
@@ -319,11 +324,12 @@ export class SupabaseStoryStore implements StoryStore {
 
     if (
       (newCharacters && Object.keys(newCharacters).length > 0) ||
-      (newLocations && Object.keys(newLocations).length > 0)
+      (newLocations && Object.keys(newLocations).length > 0) ||
+      (newVoices && newVoices.length > 0)
     ) {
       const { data: storyRow } = await this.client
         .from("stories")
-        .select("characters, locations")
+        .select("characters, locations, voices")
         .eq("id", storyId)
         .maybeSingle();
 
@@ -331,6 +337,7 @@ export class SupabaseStoryStore implements StoryStore {
         const typed = storyRow as {
           characters: Record<string, CharacterProfile>;
           locations: Record<string, LocationProfile>;
+          voices?: StoryVoice[] | null;
         };
         const mergedCharacters = {
           ...(newCharacters ?? {}),
@@ -340,11 +347,22 @@ export class SupabaseStoryStore implements StoryStore {
           ...(newLocations ?? {}),
           ...(typed.locations ?? {}),
         };
+        let mergedVoices = Array.isArray(typed.voices) ? [...typed.voices] : null;
+        if (newVoices && newVoices.length > 0 && mergedVoices) {
+          const seenIds = new Set(mergedVoices.map((v) => v.id));
+          for (const nv of newVoices) {
+            if (!seenIds.has(nv.id) && mergedVoices.length < 10) {
+              mergedVoices.push(nv);
+              seenIds.add(nv.id);
+            }
+          }
+        }
         await this.client
           .from("stories")
           .update({
             characters: mergedCharacters,
             locations: mergedLocations,
+            ...(mergedVoices ? { voices: mergedVoices } : {}),
             updated_at: new Date().toISOString(),
           })
           .eq("id", storyId);
@@ -493,16 +511,18 @@ export class SupabaseStoryStore implements StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
+      voices?: StoryVoice[];
     },
     userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
+    voices?: StoryVoice[];
     updatedAt: string;
   } | null> {
     let storyQuery = this.client
       .from("stories")
-      .select("title, genre, current_node_id, protagonist")
+      .select("title, genre, current_node_id, protagonist, voices")
       .eq("id", storyId);
     if (userId) storyQuery = storyQuery.eq("user_id", userId);
     const { data: storyRow } = await storyQuery.maybeSingle();
@@ -513,10 +533,13 @@ export class SupabaseStoryStore implements StoryStore {
       genre: string;
       current_node_id: string;
       protagonist?: ProtagonistProfile | null;
+      voices?: StoryVoice[] | null;
     };
 
     const updatedAt = new Date().toISOString();
     let nextProtagonist: ProtagonistProfile | undefined;
+    const storyUpdate: Record<string, unknown> = { updated_at: updatedAt };
+
     if (patch.protagonist) {
       const base =
         typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
@@ -533,19 +556,17 @@ export class SupabaseStoryStore implements StoryStore {
           ...(patch.protagonist.portraitsBySignature ?? {}),
         },
       };
-      await this.client
-        .from("stories")
-        .update({ protagonist: nextProtagonist, updated_at: updatedAt })
-        .eq("id", storyId);
-    } else {
-      await this.client
-        .from("stories")
-        .update({ updated_at: updatedAt })
-        .eq("id", storyId);
+      storyUpdate.protagonist = nextProtagonist;
     }
 
+    if (patch.voices) {
+      storyUpdate.voices = patch.voices;
+    }
+
+    await this.client.from("stories").update(storyUpdate).eq("id", storyId);
+
     let updatedSnapshot: GameState | undefined;
-    if (patch.equipped || patch.itemCatalog || patch.addInventory) {
+    if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
       const targetId = patch.nodeId ?? typed.current_node_id;
       const { data: nodeRow } = await this.client
         .from("story_nodes")
@@ -564,8 +585,17 @@ export class SupabaseStoryStore implements StoryStore {
             if (val && val.trim()) invSet.add(val.trim());
           }
         }
+        const nextStats: Record<string, number> = { ...(snapshot.stats ?? {}) };
+        if (patch.voices) {
+          for (const v of patch.voices) {
+            if (typeof nextStats[v.id] !== "number") {
+              nextStats[v.id] = v.startingLevel;
+            }
+          }
+        }
         updatedSnapshot = {
           ...snapshot,
+          stats: nextStats,
           inventory: Array.from(invSet),
           ...(patch.equipped ? { equipped: patch.equipped } : {}),
           ...(patch.itemCatalog
@@ -588,6 +618,7 @@ export class SupabaseStoryStore implements StoryStore {
     return {
       protagonist: nextProtagonist ?? typed.protagonist ?? undefined,
       stateSnapshot: updatedSnapshot,
+      voices: patch.voices ?? typed.voices ?? undefined,
       updatedAt,
     };
   }

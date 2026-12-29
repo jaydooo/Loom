@@ -43,7 +43,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { title, genre, premise, artStyle, modelConfig } = parsed.data;
+  const { title, genre, premise, artStyle, modelConfig, customVoices } = parsed.data;
   const store = getStoryStore();
   const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
   const headerImageKey = request.headers.get("x-loom-image-key")?.trim() || undefined;
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
 
   try {
     const opening = await generateOpening(
-      { title, genre, premise, artStyle },
+      { title, genre, premise, artStyle, customVoices },
       modelConfig,
       textKeyOverride,
       request.signal
@@ -173,6 +173,7 @@ export async function POST(request: Request) {
       currentNodeId: opening.rootNode.id,
       rootNodeId: opening.rootNode.id,
       modelConfig,
+      voices: opening.voices,
       protagonist: opening.protagonist,
       characters: opening.characters,
       locations: opening.locations,

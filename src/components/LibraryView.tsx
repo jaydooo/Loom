@@ -13,7 +13,9 @@ import {
   getTextProviderMeta,
 } from "@/lib/game/model-catalog";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import { VOICE_PALETTE } from "@/lib/game/voices";
 import type {
+  CustomVoiceInput,
   ImageProviderId,
   ModelConfig,
   ServerStatus,
@@ -138,6 +140,7 @@ export function LibraryView() {
   const [genre, setGenre] = useState("");
   const [premise, setPremise] = useState("");
   const [artStyle, setArtStyle] = useState(DEFAULT_ART_STYLE);
+  const [customVoices, setCustomVoices] = useState<CustomVoiceInput[]>([]);
   const [defaultModelConfig, setDefaultModelConfig] = useState<ModelConfig>(
     DEFAULT_MODEL_CONFIG
   );
@@ -288,6 +291,7 @@ export function LibraryView() {
 
   const applySeed = (seedId: string) => {
     setSelectedSeed(seedId);
+    setCustomVoices([]);
     if (seedId === "blank") {
       setTitle("");
       setGenre("");
@@ -380,6 +384,18 @@ export function LibraryView() {
           premise: premise.trim(),
           artStyle: artStyle.trim() || DEFAULT_ART_STYLE,
           modelConfig: defaultModelConfig,
+          ...(customVoices.some((v) => v.name.trim().length > 0)
+            ? {
+                customVoices: customVoices
+                  .filter((v) => v.name.trim().length > 0)
+                  .map((v) => ({
+                    name: v.name.trim(),
+                    ...(v.persona?.trim() ? { persona: v.persona.trim() } : {}),
+                    ...(v.color ? { color: v.color } : {}),
+                    ...(v.startingLevel ? { startingLevel: v.startingLevel } : {}),
+                  })),
+              }
+            : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -1157,6 +1173,122 @@ export function LibraryView() {
                   onChange={(e) => setArtStyle(e.target.value)}
                   className="loom-ink-input w-full resize-none py-1.5 font-serif text-sm italic leading-relaxed text-[#d4ccbc]"
                 />
+              </div>
+
+              <div className="space-y-3 border-t border-[#2b251f] pt-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-[0.66rem] uppercase tracking-[0.18em] text-[#9c9486]">
+                      Inner Voices
+                    </div>
+                    <p className="mt-0.5 font-serif text-xs italic text-[#8a8174]">
+                      {customVoices.length === 0
+                        ? "Auto-invented from your premise (3–6 bespoke voices)."
+                        : `${customVoices.length} custom ${customVoices.length === 1 ? "voice" : "voices"} defined for this story.`}
+                    </p>
+                  </div>
+                  {customVoices.length < 10 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomVoices((prev) => [
+                          ...prev,
+                          {
+                            name: "",
+                            persona: "",
+                            color: VOICE_PALETTE[prev.length % VOICE_PALETTE.length],
+                            startingLevel: 5,
+                          },
+                        ])
+                      }
+                      className="min-h-[36px] font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#d9a952] transition-colors hover:text-[#f7dba0]"
+                    >
+                      + Add Custom Voice
+                    </button>
+                  ) : null}
+                </div>
+
+                {customVoices.length > 0 ? (
+                  <div className="divide-y divide-[#241f1a]">
+                    {customVoices.map((voice, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:gap-3"
+                      >
+                        <button
+                          type="button"
+                          title="Cycle voice color"
+                          aria-label={`Cycle color for voice ${idx + 1}`}
+                          onClick={() =>
+                            setCustomVoices((prev) =>
+                              prev.map((item, i) => {
+                                if (i !== idx) return item;
+                                const currIdx = VOICE_PALETTE.indexOf(
+                                  (item.color ?? VOICE_PALETTE[0]) as (typeof VOICE_PALETTE)[number]
+                                );
+                                return {
+                                  ...item,
+                                  color:
+                                    VOICE_PALETTE[
+                                      (currIdx + 1) % VOICE_PALETTE.length
+                                    ],
+                                };
+                              })
+                            )
+                          }
+                          className="h-4 w-4 shrink-0 rotate-45 border border-[#0d0c0b]/70 transition-transform hover:scale-110"
+                          style={{
+                            backgroundColor:
+                              voice.color ??
+                              VOICE_PALETTE[idx % VOICE_PALETTE.length],
+                          }}
+                        />
+                        <input
+                          type="text"
+                          maxLength={40}
+                          placeholder="Voice name (e.g. Half-Light)"
+                          value={voice.name}
+                          onChange={(e) =>
+                            setCustomVoices((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, name: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="loom-ink-input w-full py-1 font-display text-sm uppercase tracking-[0.06em] sm:w-48"
+                        />
+                        <input
+                          type="text"
+                          maxLength={220}
+                          placeholder="What it notices / persona (optional)"
+                          value={voice.persona ?? ""}
+                          onChange={(e) =>
+                            setCustomVoices((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, persona: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-xs italic"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove voice ${idx + 1}`}
+                          onClick={() =>
+                            setCustomVoices((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="self-end px-2 py-1 font-mono text-sm text-[#8a8174] transition-colors hover:text-[#e06a61] sm:self-center"
+                        >
+                          &times;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </div>
 

@@ -3,10 +3,11 @@ import type {
   EquippableItemMeta,
   EquippedLoadout,
   GameState,
-  InnerVoiceStat,
   ProtagonistProfile,
   Story,
+  StoryVoice,
 } from "./types";
+import { CLASSIC_DEFAULT_VOICES } from "./voices";
 
 export interface EquipmentSlotMeta {
   slot: EquipmentSlot;
@@ -509,30 +510,31 @@ export function computeLoadoutSignature(
 
 export function getGearStatBonuses(
   equipped: EquippedLoadout,
-  itemCatalog: Record<string, EquippableItemMeta>
-): Record<InnerVoiceStat, number> {
-  const totals: Record<InnerVoiceStat, number> = {
-    insight: 0,
-    psyche: 0,
-    resolve: 0,
-    clout: 0,
-  };
+  itemCatalog: Record<string, EquippableItemMeta>,
+  voices?: StoryVoice[]
+): Record<string, number> {
+  const list = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
+  const totals: Record<string, number> = {};
+  for (const v of list) {
+    totals[v.id] = 0;
+  }
   const seen = new Set<string>();
   for (const itemName of Object.values(equipped)) {
     if (!itemName || seen.has(itemName)) continue;
     seen.add(itemName);
     const meta = itemCatalog[itemName];
     if (!meta?.statBonuses) continue;
-    for (const stat of ["insight", "psyche", "resolve", "clout"] as const) {
-      totals[stat] += meta.statBonuses[stat] ?? 0;
+    for (const [stat, delta] of Object.entries(meta.statBonuses)) {
+      if (typeof delta === "number" && Number.isFinite(delta)) {
+        totals[stat] = (totals[stat] ?? 0) + delta;
+      }
     }
   }
-  return {
-    insight: Math.min(2, totals.insight),
-    psyche: Math.min(2, totals.psyche),
-    resolve: Math.min(2, totals.resolve),
-    clout: Math.min(2, totals.clout),
-  };
+  const capped: Record<string, number> = {};
+  for (const [stat, total] of Object.entries(totals)) {
+    capped[stat] = Math.min(2, total);
+  }
+  return capped;
 }
 
 export function canEquipInSlot(

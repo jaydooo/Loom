@@ -11,13 +11,14 @@ import {
   makeCheckKey,
   normalizeStats,
 } from "@/lib/game/checks";
-import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
+import { getVoiceMeta, resolveStoryVoices } from "@/lib/game/voices";
 import type {
   CheckRollResult,
   Choice,
   InnerVoiceLine,
   Story,
   StoryNode,
+  StoryVoice,
 } from "@/lib/game/types";
 import { DiceRollOverlay } from "./DiceRollOverlay";
 
@@ -91,8 +92,14 @@ function MiniDiceIcon({ className }: { className?: string }) {
   );
 }
 
-function RollReceipt({ result }: { result: CheckRollResult }) {
-  const attr = ATTRIBUTE_META[result.stat];
+function RollReceipt({
+  result,
+  voices,
+}: {
+  result: CheckRollResult;
+  voices?: StoryVoice[];
+}) {
+  const attr = getVoiceMeta(voices, result.stat);
   const label =
     result.critical === "success"
       ? "Critical Success"
@@ -104,7 +111,10 @@ function RollReceipt({ result }: { result: CheckRollResult }) {
 
   return (
     <p className="inline-flex flex-wrap items-center gap-1.5 border-l-2 border-[#3f382f] pl-2 font-mono text-[0.7rem] uppercase tracking-[0.06em]">
-      <span className={`font-display text-xs font-semibold tracking-[0.09em] ${attr.text}`}>
+      <span
+        style={{ color: attr.hex }}
+        className="font-display text-xs font-semibold tracking-[0.09em]"
+      >
         {attr.label}
       </span>
       <span className="text-[#9c9486]">
@@ -199,12 +209,13 @@ export function DialogueTranscript({
       .map((n) => n.fromChoiceId)
   );
 
+  const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
   const continueBg =
     enableSkillChecks && nextBeat?.kind === "voice"
-      ? ATTRIBUTE_META[nextBeat.voice.stat].btnBg
+      ? getVoiceMeta(storyVoices, nextBeat.voice.stat).btnBg
       : "#8e3226";
 
-  const currentStats = normalizeStats(currentNode.stateSnapshot.stats);
+  const currentStats = normalizeStats(currentNode.stateSnapshot.stats, storyVoices);
 
   return (
     <div className="flex min-h-full flex-col justify-end space-y-5 px-4 pt-4 pb-5 sm:px-7 sm:py-6">
@@ -229,7 +240,7 @@ export function DialogueTranscript({
                 ) : null}
 
                 {enableSkillChecks && node.checkResult ? (
-                  <RollReceipt result={node.checkResult} />
+                  <RollReceipt result={node.checkResult} voices={storyVoices} />
                 ) : null}
 
                 <div className="font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#8c8579]">
@@ -280,7 +291,7 @@ export function DialogueTranscript({
         ) : null}
 
         {enableSkillChecks && currentNode.checkResult ? (
-          <RollReceipt result={currentNode.checkResult} />
+          <RollReceipt result={currentNode.checkResult} voices={storyVoices} />
         ) : null}
 
         <header className="pt-0.5">
@@ -332,14 +343,16 @@ export function DialogueTranscript({
               );
             }
 
-            const attr = ATTRIBUTE_META[beat.voice.stat];
+            const attr = getVoiceMeta(storyVoices, beat.voice.stat);
             return (
               <p
                 key={`${currentNode.id}-v-${idx}`}
                 className="loom-beat-enter loom-prose font-serif text-[0.95rem] leading-[1.7] text-[#eae3d5]"
               >
                 <span
-                  className={`font-display text-[0.86rem] font-semibold uppercase tracking-[0.08em] ${attr.text}`}
+                  style={{ color: attr.hex }}
+                  title={attr.persona || undefined}
+                  className="font-display text-[0.86rem] font-semibold uppercase tracking-[0.08em]"
                 >
                   {attr.label}
                 </span>
@@ -402,7 +415,7 @@ export function DialogueTranscript({
                 <span>Continue</span>
                 <span className="flex items-center gap-2 font-mono text-[0.7rem] font-medium tracking-[0.12em] opacity-90">
                   {enableSkillChecks && nextBeat.kind === "voice"
-                    ? ATTRIBUTE_META[nextBeat.voice.stat].label
+                    ? getVoiceMeta(storyVoices, nextBeat.voice.stat).label
                     : ""}
                   <span aria-hidden="true">&#9654;</span>
                 </span>
@@ -417,7 +430,11 @@ export function DialogueTranscript({
               </button>
             </div>
           ) : rollingCheck ? (
-            <DiceRollOverlay result={rollingCheck} onComplete={onFinishRoll} />
+            <DiceRollOverlay
+              result={rollingCheck}
+              voices={storyVoices}
+              onComplete={onFinishRoll}
+            />
           ) : (
             <div className="loom-beat-enter space-y-1.5">
               <div className="loom-tape-rule pb-2" aria-hidden="true">
@@ -429,11 +446,18 @@ export function DialogueTranscript({
                 const isPending = pendingChoiceId === choice.id;
                 const isVisited = visitedChoiceParents.has(choice.id);
 
-                const check = enableSkillChecks ? getEffectiveCheck(choice) : null;
+                const check = enableSkillChecks
+                  ? getEffectiveCheck(choice, storyVoices)
+                  : null;
                 const checkKey = makeCheckKey(currentNode.id, choice.id);
                 const locked =
                   check !== null &&
-                  isWhiteCheckLocked(currentNode.stateSnapshot, checkKey, check);
+                  isWhiteCheckLocked(
+                    currentNode.stateSnapshot,
+                    checkKey,
+                    check,
+                    storyVoices
+                  );
                 const spent =
                   check !== null &&
                   isRedCheckSpent(currentNode.stateSnapshot, checkKey, check);
@@ -442,13 +466,16 @@ export function DialogueTranscript({
                   ? computeCheckModifiers(story, currentNode, choice, check)
                   : [];
                 const modSum = modifiers.reduce((s, m) => s + m.delta, 0);
-                const statVal = check ? currentStats[check.stat] : 0;
+                const statVal = check ? (currentStats[check.stat] ?? 5) : 0;
+                const checkMeta = check
+                  ? getVoiceMeta(storyVoices, check.stat)
+                  : null;
                 const odds = check
                   ? calculate2d6Odds(check.difficulty, statVal + modSum)
                   : null;
-                const breakdownTitle = check
+                const breakdownTitle = check && checkMeta
                   ? [
-                      `${ATTRIBUTE_META[check.stat].label} +${statVal}`,
+                      `${checkMeta.label} +${statVal}`,
                       ...modifiers.map(
                         (m) => `${m.label} ${m.delta >= 0 ? `+${m.delta}` : m.delta}`
                       ),
@@ -481,11 +508,11 @@ export function DialogueTranscript({
                         {idx + 1}.
                       </span>
                       <span className="min-w-0 flex-1">
-                        {check ? (
+                        {check && checkMeta ? (
                           locked || spent ? (
                             <span className="mr-2 inline-flex items-center gap-1 border border-dashed border-[#544c44] bg-[#161412]/70 px-1.5 py-0.5 align-baseline font-display text-[0.7rem] font-semibold uppercase tracking-[0.1em] text-[#80786e]">
                               <MiniDiceIcon className="opacity-70" />
-                              {ATTRIBUTE_META[check.stat].label} ·{" "}
+                              {checkMeta.label} ·{" "}
                               {spent ? "Spent" : "Locked"}
                             </span>
                           ) : (
@@ -499,7 +526,7 @@ export function DialogueTranscript({
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5">
                                 <MiniDiceIcon />
                                 <span>
-                                  {ATTRIBUTE_META[check.stat].label} ·{" "}
+                                  {checkMeta.label} ·{" "}
                                   {check.difficultyLabel}
                                 </span>
                               </span>

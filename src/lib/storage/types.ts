@@ -12,6 +12,7 @@ import type {
   Story,
   StoryNode,
   StorySummary,
+  StoryVoice,
   UserProfileRecord,
 } from "../game/types";
 
@@ -33,7 +34,8 @@ export interface StoryStore {
     newCharacters?: Record<string, CharacterProfile>,
     newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    userId?: string
+    userId?: string,
+    newVoices?: StoryVoice[]
   ): Promise<StoryNode | null>;
   updateCursor(
     storyId: string,
@@ -59,11 +61,13 @@ export interface StoryStore {
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
+      voices?: StoryVoice[];
     },
     userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
+    voices?: StoryVoice[];
     updatedAt: string;
   } | null>;
   deleteStory(id: string, userId?: string): Promise<boolean>;

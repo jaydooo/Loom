@@ -14,14 +14,18 @@ import {
   resolveProtagonist,
   type EquipmentSlotMeta,
 } from "@/lib/game/protagonist";
-import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
+import {
+  VOICE_PALETTE,
+  getVoiceMeta,
+  resolveStoryVoices,
+} from "@/lib/game/voices";
 import type {
   EquipmentSlot,
   EquippedLoadout,
-  InnerVoiceStat,
   ProtagonistProfile,
   Story,
   StoryNode,
+  StoryVoice,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
 
@@ -33,19 +37,13 @@ interface CharacterSheetModalProps {
   onUpdateCharacter: (patch: {
     protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
     equipped?: Partial<EquippedLoadout>;
+    voices?: StoryVoice[];
   }) => Promise<void>;
   onRepaintProtagonist: () => Promise<void>;
   repainting: boolean;
 }
 
 type SheetTab = "paperdoll" | "pack";
-
-const FACULTY_HEX: Record<InnerVoiceStat, string> = {
-  insight: "#5cb6d4",
-  psyche: "#a578d6",
-  resolve: "#d05147",
-  clout: "#d9a952",
-};
 
 function SlotIcon({ slot }: { slot: EquipmentSlot }) {
   const cls = "h-3.5 w-3.5 shrink-0 opacity-80";
@@ -88,33 +86,31 @@ function SlotIcon({ slot }: { slot: EquipmentSlot }) {
 }
 
 function SegmentedPips({
-  stat,
+  color,
   base,
   bonus,
   tall = false,
 }: {
-  stat: InnerVoiceStat;
+  color: string;
   base: number;
   bonus: number;
   tall?: boolean;
 }) {
-  const meta = ATTRIBUTE_META[stat];
   const effective = Math.min(10, base + bonus);
   const clampedBase = Math.max(0, Math.min(10, base));
   return (
     <div className="flex items-center gap-[3px]" aria-hidden="true">
       {Array.from({ length: 10 }, (_, i) => {
         const idx = i + 1;
-        const cls =
-          idx <= clampedBase
-            ? meta.bar
-            : idx <= effective
-              ? "bg-[#e8b85a]"
-              : "bg-[#25211d]";
+        const isBase = idx <= clampedBase;
+        const isBonus = !isBase && idx <= effective;
         return (
           <span
             key={idx}
-            className={`${tall ? "h-[7px]" : "h-[6px]"} flex-1 border border-[#0d0c0b]/45 ${cls}`}
+            style={isBase ? { backgroundColor: color } : undefined}
+            className={`${tall ? "h-[7px]" : "h-[6px]"} flex-1 border border-[#0d0c0b]/45 ${
+              isBase ? "" : isBonus ? "bg-[#e8b85a]" : "bg-[#25211d]"
+            }`}
           />
         );
       })}
@@ -123,14 +119,27 @@ function SegmentedPips({
 }
 
 function formatBonusBadges(
-  bonuses?: Partial<Record<InnerVoiceStat, number>>
-): Array<{ stat: InnerVoiceStat; label: string; delta: number }> {
+  bonuses: Partial<Record<string, number>> | undefined,
+  voices: StoryVoice[]
+): Array<{ stat: string; label: string; shortLabel: string; hex: string; delta: number }> {
   if (!bonuses) return [];
-  const out: Array<{ stat: InnerVoiceStat; label: string; delta: number }> = [];
-  for (const stat of ["insight", "psyche", "resolve", "clout"] as const) {
-    const val = bonuses[stat];
-    if (val && val > 0) {
-      out.push({ stat, label: ATTRIBUTE_META[stat].label, delta: val });
+  const out: Array<{
+    stat: string;
+    label: string;
+    shortLabel: string;
+    hex: string;
+    delta: number;
+  }> = [];
+  for (const [stat, val] of Object.entries(bonuses)) {
+    if (typeof val === "number" && val > 0) {
+      const meta = getVoiceMeta(voices, stat);
+      out.push({
+        stat,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        hex: meta.hex,
+        delta: val,
+      });
     }
   }
   return out;
@@ -150,6 +159,7 @@ export function CharacterSheetModal({
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingLook, setEditingLook] = useState(false);
+  const [editingVoices, setEditingVoices] = useState(false);
 
   const paperdollTabId = useId();
   const packTabId = useId();
@@ -172,13 +182,20 @@ export function CharacterSheetModal({
     () => computeLoadoutSignature(protagonist, equipped, conditionNote),
     [protagonist, equipped, conditionNote]
   );
+  const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
+  const [draftVoices, setDraftVoices] = useState<StoryVoice[]>(storyVoices);
+
+  useEffect(() => {
+    setDraftVoices(storyVoices);
+  }, [storyVoices]);
+
   const baseStats = useMemo(
-    () => normalizeStats(currentNode.stateSnapshot.stats),
-    [currentNode.stateSnapshot.stats]
+    () => normalizeStats(currentNode.stateSnapshot.stats, storyVoices),
+    [currentNode.stateSnapshot.stats, storyVoices]
   );
   const gearBonuses = useMemo(
-    () => getGearStatBonuses(equipped, itemCatalog),
-    [equipped, itemCatalog]
+    () => getGearStatBonuses(equipped, itemCatalog, storyVoices),
+    [equipped, itemCatalog, storyVoices]
   );
 
   const [draftName, setDraftName] = useState(protagonist.name);
@@ -309,6 +326,24 @@ export function CharacterSheetModal({
     }
   };
 
+  const handleSaveVoices = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = draftVoices.filter((v) => v.name.trim().length > 0);
+    if (cleaned.length === 0) return;
+    setSaving(true);
+    setActionError(null);
+    try {
+      await onUpdateCharacter({ voices: cleaned });
+      setEditingVoices(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not save inner voices."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleTabKeyDown = (
     e: React.KeyboardEvent<HTMLButtonElement>,
     current: SheetTab
@@ -339,10 +374,10 @@ export function CharacterSheetModal({
       : null;
     const isSelected = selectedSlot === meta.slot;
     const bonuses = enableSkillChecks
-      ? formatBonusBadges(itemMeta?.statBonuses)
+      ? formatBonusBadges(itemMeta?.statBonuses, storyVoices)
       : [];
     const stripeColor = bonuses[0]
-      ? FACULTY_HEX[bonuses[0].stat]
+      ? bonuses[0].hex
       : itemName
         ? "#7b6d5c"
         : "#342e27";
@@ -372,9 +407,10 @@ export function CharacterSheetModal({
             </span>
             {bonuses.length > 0 ? (
               <span
-                className={`font-mono text-[0.68rem] font-semibold ${ATTRIBUTE_META[bonuses[0].stat].text}`}
+                style={{ color: bonuses[0].hex }}
+                className="font-mono text-[0.68rem] font-semibold"
               >
-                +{bonuses[0].delta} {bonuses[0].label.slice(0, 3)}
+                +{bonuses[0].delta} {bonuses[0].shortLabel}
               </span>
             ) : null}
           </div>
@@ -638,49 +674,62 @@ export function CharacterSheetModal({
                   </div>
 
                   <div className="space-y-3 border-t border-[#2c2620] pt-5 lg:pl-11">
-                    <div className="font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679]">
-                      {enableSkillChecks ? "Core Faculties" : "Bearing"}
-                    </div>
-                    {enableSkillChecks ? (
-                      <div className="space-y-3">
-                        {(["insight", "psyche", "resolve", "clout"] as const).map(
-                          (stat) => {
-                            const meta = ATTRIBUTE_META[stat];
-                            const base = baseStats[stat];
-                            const gear = gearBonuses[stat];
-                            return (
-                              <div key={stat} className="space-y-1.5">
-                                <div className="flex items-baseline justify-between">
-                                  <span
-                                    className={`font-display text-xs font-semibold uppercase tracking-[0.14em] ${meta.text}`}
-                                  >
-                                    {meta.label}
-                                  </span>
-                                  <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
-                                    {base}
-                                    {gear > 0 ? (
-                                      <span className="ml-1 text-[#e8b85a]">
-                                        +{gear}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                </div>
-                                <SegmentedPips
-                                  stat={stat}
-                                  base={base}
-                                  bonus={gear}
-                                />
-                              </div>
-                            );
-                          }
-                        )}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="font-mono text-[0.66rem] uppercase tracking-[0.2em] text-[#8f8679]">
+                        Inner Voices ({storyVoices.length})
                       </div>
-                    ) : (
-                      <p className="font-serif text-xs italic leading-relaxed text-[#a99e90]">
-                        Narrative-Only Mode. Your appearance, attire, and held
-                        items shape how the story responds to you.
-                      </p>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftVoices(storyVoices);
+                          setEditingVoices((v) => !v);
+                        }}
+                        className="font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#d9a952] transition-colors hover:text-[#f7dba0]"
+                      >
+                        {editingVoices ? "Close" : "Edit Voices"}
+                      </button>
+                    </div>
+                    <div className="space-y-3">
+                      {storyVoices.map((voice) => {
+                        const meta = getVoiceMeta(storyVoices, voice.id);
+                        const base = baseStats[voice.id] ?? voice.startingLevel;
+                        const gear = gearBonuses[voice.id] ?? 0;
+                        return (
+                          <div key={voice.id} className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span
+                                style={{ color: meta.hex }}
+                                className="font-display text-xs font-semibold uppercase tracking-[0.13em]"
+                              >
+                                {meta.label}
+                              </span>
+                              {enableSkillChecks ? (
+                                <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
+                                  {base}
+                                  {gear > 0 ? (
+                                    <span className="ml-1 text-[#e8b85a]">
+                                      +{gear}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : null}
+                            </div>
+                            {voice.persona ? (
+                              <p className="font-serif text-[0.72rem] italic leading-snug text-[#9c9486]">
+                                {voice.persona}
+                              </p>
+                            ) : null}
+                            {enableSkillChecks ? (
+                              <SegmentedPips
+                                color={meta.hex}
+                                base={base}
+                                bonus={gear}
+                              />
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -760,6 +809,183 @@ export function CharacterSheetModal({
                 </form>
               ) : null}
 
+              {/* Inline bare Edit Voices strip */}
+              {editingVoices ? (
+                <form
+                  onSubmit={(e) => void handleSaveVoices(e)}
+                  className="space-y-4 border-t border-b border-[#3a332b] py-5"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#d9a952]">
+                      Edit Inner Voices ({draftVoices.length}/10)
+                    </div>
+                    {draftVoices.length < 10 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftVoices((prev) => [
+                            ...prev,
+                            {
+                              id: `voice-${Date.now().toString(36)}-${prev.length}`,
+                              name: "",
+                              persona: "",
+                              color: VOICE_PALETTE[prev.length % VOICE_PALETTE.length],
+                              startingLevel: 5,
+                            },
+                          ])
+                        }
+                        className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#d9a952] hover:text-[#f7dba0]"
+                      >
+                        + Add Voice
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="divide-y divide-[#25201b]">
+                    {draftVoices.map((voice, idx) => (
+                      <div
+                        key={voice.id}
+                        className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
+                      >
+                        <button
+                          type="button"
+                          title="Cycle voice color"
+                          aria-label={`Cycle color for ${voice.name || `voice ${idx + 1}`}`}
+                          onClick={() =>
+                            setDraftVoices((prev) =>
+                              prev.map((item, i) => {
+                                if (i !== idx) return item;
+                                const ci = VOICE_PALETTE.indexOf(
+                                  item.color as (typeof VOICE_PALETTE)[number]
+                                );
+                                return {
+                                  ...item,
+                                  color: VOICE_PALETTE[(ci + 1) % VOICE_PALETTE.length],
+                                };
+                              })
+                            )
+                          }
+                          className="h-4 w-4 shrink-0 rotate-45 border border-[#0d0c0b]/70"
+                          style={{ backgroundColor: voice.color }}
+                        />
+                        <input
+                          type="text"
+                          required
+                          maxLength={40}
+                          placeholder="Voice name"
+                          value={voice.name}
+                          onChange={(e) =>
+                            setDraftVoices((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, name: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="loom-ink-input w-full py-1 font-display text-sm uppercase tracking-[0.06em] sm:w-44"
+                        />
+                        <input
+                          type="text"
+                          maxLength={220}
+                          placeholder="Persona / what it notices"
+                          value={voice.persona}
+                          onChange={(e) =>
+                            setDraftVoices((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, persona: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-xs italic"
+                        />
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-label="Decrease starting level"
+                            onClick={() =>
+                              setDraftVoices((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        startingLevel: Math.max(
+                                          1,
+                                          item.startingLevel - 1
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="px-1.5 text-xs text-[#9c9486] hover:text-[#d9a952]"
+                          >
+                            &#9664;
+                          </button>
+                          <span className="min-w-[20px] text-center font-mono text-xs text-[#f2ece0]">
+                            {voice.startingLevel}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Increase starting level"
+                            onClick={() =>
+                              setDraftVoices((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        startingLevel: Math.min(
+                                          8,
+                                          item.startingLevel + 1
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="px-1.5 text-xs text-[#9c9486] hover:text-[#d9a952]"
+                          >
+                            &#9654;
+                          </button>
+                        </div>
+                        {draftVoices.length > 1 ? (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${voice.name || `voice ${idx + 1}`}`}
+                            onClick={() =>
+                              setDraftVoices((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="px-2 py-1 font-mono text-sm text-[#8a8174] hover:text-[#e06a61]"
+                          >
+                            &times;
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex justify-end gap-5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftVoices(storyVoices);
+                        setEditingVoices(false);
+                      }}
+                      className="min-h-[40px] font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#9c9486] hover:text-[#faf4e8]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="loom-cut-corner-sm min-h-[40px] bg-[#8e3226] px-5 font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#faf4e8] hover:bg-[#a63a2c] disabled:opacity-60"
+                    >
+                      {saving ? "Saving..." : "Save Voices"}
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
               {/* Unboxed Bottom Inspected Strip */}
               <section
                 aria-label={`${selectedSlotMeta.label} details`}
@@ -825,19 +1051,21 @@ export function CharacterSheetModal({
                       </p>
                     </div>
                     {enableSkillChecks &&
-                    formatBonusBadges(selectedItemMeta.statBonuses).length >
-                      0 ? (
+                    formatBonusBadges(selectedItemMeta.statBonuses, storyVoices)
+                      .length > 0 ? (
                       <div className="flex shrink-0 flex-wrap gap-2">
-                        {formatBonusBadges(selectedItemMeta.statBonuses).map(
-                          (b) => (
-                            <span
-                              key={b.stat}
-                              className={`loom-stamp inline-block border border-[#4f463a] px-2.5 py-0.5 text-[0.7rem] font-semibold ${ATTRIBUTE_META[b.stat].text}`}
-                            >
-                              +{b.delta} {b.label}
-                            </span>
-                          )
-                        )}
+                        {formatBonusBadges(
+                          selectedItemMeta.statBonuses,
+                          storyVoices
+                        ).map((b) => (
+                          <span
+                            key={b.stat}
+                            style={{ color: b.hex }}
+                            className="loom-stamp inline-block border border-[#4f463a] px-2.5 py-0.5 text-[0.7rem] font-semibold"
+                          >
+                            +{b.delta} {b.label}
+                          </span>
+                        ))}
                       </div>
                     ) : null}
                   </div>
@@ -902,35 +1130,34 @@ export function CharacterSheetModal({
           >
             <div className="space-y-8">
               {enableSkillChecks ? (
-                <section className="grid grid-cols-2 gap-x-8 gap-y-4 border-b border-[#2e2822] pb-6 sm:grid-cols-4">
-                  {(["insight", "psyche", "resolve", "clout"] as const).map(
-                    (stat) => {
-                      const meta = ATTRIBUTE_META[stat];
-                      const base = baseStats[stat];
-                      const gear = gearBonuses[stat];
-                      const total = Math.min(10, base + gear);
-                      return (
-                        <div key={stat} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span
-                              className={`font-display text-xs font-semibold uppercase tracking-[0.14em] ${meta.text}`}
-                            >
-                              {meta.label}
-                            </span>
-                            <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
-                              {total}/10
-                            </span>
-                          </div>
-                          <SegmentedPips
-                            stat={stat}
-                            base={base}
-                            bonus={gear}
-                            tall
-                          />
+                <section className="grid grid-cols-2 gap-x-8 gap-y-4 border-b border-[#2e2822] pb-6 sm:grid-cols-3 lg:grid-cols-4">
+                  {storyVoices.map((voice) => {
+                    const meta = getVoiceMeta(storyVoices, voice.id);
+                    const base = baseStats[voice.id] ?? voice.startingLevel;
+                    const gear = gearBonuses[voice.id] ?? 0;
+                    const total = Math.min(10, base + gear);
+                    return (
+                      <div key={voice.id} className="space-y-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span
+                            style={{ color: meta.hex }}
+                            className="font-display text-xs font-semibold uppercase tracking-[0.13em]"
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="font-mono text-xs tabular-nums text-[#f2ece0]">
+                            {total}/10
+                          </span>
                         </div>
-                      );
-                    }
-                  )}
+                        <SegmentedPips
+                          color={meta.hex}
+                          base={base}
+                          bonus={gear}
+                          tall
+                        />
+                      </div>
+                    );
+                  })}
                 </section>
               ) : null}
 
@@ -949,7 +1176,7 @@ export function CharacterSheetModal({
                         const isHandItem =
                           meta.slot === "leftHand" || meta.slot === "rightHand";
                         const bonuses = enableSkillChecks
-                          ? formatBonusBadges(meta.statBonuses)
+                          ? formatBonusBadges(meta.statBonuses, storyVoices)
                           : [];
 
                         return (
@@ -976,9 +1203,10 @@ export function CharacterSheetModal({
                                 {bonuses.map((b) => (
                                   <span
                                     key={b.stat}
-                                    className={`font-mono text-[0.64rem] font-semibold uppercase ${ATTRIBUTE_META[b.stat].text}`}
+                                    style={{ color: b.hex }}
+                                    className="font-mono text-[0.64rem] font-semibold uppercase"
                                   >
-                                    +{b.delta} {b.label.slice(0, 3)}
+                                    +{b.delta} {b.shortLabel}
                                   </span>
                                 ))}
                               </div>

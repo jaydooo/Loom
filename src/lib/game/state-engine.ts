@@ -4,30 +4,33 @@ import {
   resolveCharacterLoadout,
   resolveProtagonist,
 } from "./protagonist";
+import { CLASSIC_DEFAULT_VOICES, resolveStoryVoices } from "./voices";
 import type {
   CheckRollResult,
   Choice,
+  CustomVoiceInput,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
   StatePatch,
   Story,
   StoryNode,
+  StoryVoice,
 } from "./types";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-export function createInitialGameState(): GameState {
+export function createInitialGameState(voices?: StoryVoice[]): GameState {
+  const roster = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
+  const stats: Record<string, number> = {};
+  for (const voice of roster) {
+    stats[voice.id] = clamp(Math.round(voice.startingLevel ?? 5), 1, 8);
+  }
   return {
     turn: 1,
-    stats: {
-      resolve: 5,
-      insight: 5,
-      psyche: 5,
-      clout: 4,
-    },
+    stats,
     inventory: [],
     flags: {},
     relationships: {},
@@ -42,7 +45,8 @@ export function applyStatePatch(
   patch: StatePatch,
   memorySummary: string,
   nextTurn: number,
-  checkOutcome?: { checkKey: string; result: CheckRollResult }
+  checkOutcome?: { checkKey: string; result: CheckRollResult },
+  voices?: StoryVoice[]
 ): GameState {
   const inventorySet = new Set(prev.inventory);
   const removedItems = new Set<string>();
@@ -117,13 +121,13 @@ export function applyStatePatch(
     };
   }
 
-  const prevStats = normalizeStats(prev.stats);
-  const stats = {
-    resolve: clamp(prevStats.resolve + (patch.statDeltas?.resolve ?? 0), 0, 10),
-    insight: clamp(prevStats.insight + (patch.statDeltas?.insight ?? 0), 0, 10),
-    psyche: clamp(prevStats.psyche + (patch.statDeltas?.psyche ?? 0), 0, 10),
-    clout: clamp(prevStats.clout + (patch.statDeltas?.clout ?? 0), 0, 10),
-  };
+  const prevStats = normalizeStats(prev.stats, voices);
+  const stats: Record<string, number> = { ...prevStats };
+  for (const [statId, delta] of Object.entries(patch.statDeltas ?? {})) {
+    if (typeof delta === "number" && Number.isFinite(delta)) {
+      stats[statId] = clamp((stats[statId] ?? 5) + Math.round(delta), 0, 10);
+    }
+  }
 
   const failedWhiteChecks = { ...(prev.failedWhiteChecks ?? {}) };
   const spentRedChecks = { ...(prev.spentRedChecks ?? {}) };
@@ -192,9 +196,9 @@ Format and pacing rules:
 - Write crisp, tactile, interactive beats — NEVER passive walls of text.
 - Narration should be 2–4 evocative sentences (roughly 55–95 words) grounded in physical detail and immediate tension.
 - Dialogue should contain 1–3 incisive lines spoken by specific character IDs with fitting expressions: neutral, warm, tense, shocked, amused, guarded.
-- Include 1–2 brief passive innerVoices (stat: insight | psyche | resolve | clout; difficulty: Trivial | Easy | Medium | Hard | Legendary; outcome: Success | Failure) — sharp, evocative interior interjections noticing lies, atmosphere, grit, or leverage.
+- Include 1–2 brief passive innerVoices (using ONLY exact voice IDs from this story's bespoke Inner Voices list; difficulty: Trivial | Easy | Medium | Challenging | Hard | Legendary; outcome: Success | Failure). Each voice should speak in its own distinct cadence, obsession, and emotional register tailored to this world — never default to generic RPG stats.
 - Always present 2 to 4 genuinely distinct choices (never filler!). Each choice should represent a meaningful shift in approach, risk, tone, alliance, or resource use.
-- Track continuity faithfully using stats (resolve, insight, clout), inventory items, story flags, and character relationship scores.
+- Track continuity faithfully using this story's voice stats (via statDeltas array entries), inventory items, story flags, and character relationship scores.
 - Only introduce a new character or location when the narrative truly warrants it; otherwise reuse existing characterId and locationId values so visual transitions remain instant and consistent.
 - Never repeat the exact wording of the previous scene. Advance the stakes every turn.`;
 
@@ -203,12 +207,26 @@ export interface OpeningPromptInput {
   genre: string;
   premise: string;
   artStyle: string;
+  customVoices?: CustomVoiceInput[];
 }
 
 export function buildOpeningPrompt(
   input: OpeningPromptInput,
   enableSkillChecks = true
 ): string {
+  const customVoiceInstructions =
+    input.customVoices && input.customVoices.length > 0
+      ? [
+          `- Use these EXACT player-defined inner voices in the voices array (keeping their names and filling in vivid personas or muted hex colors only where missing):`,
+          ...input.customVoices.map(
+            (v) =>
+              `  * ${v.name}${v.persona ? ` — ${v.persona}` : ""}${v.color ? ` (color: ${v.color})` : ""}${v.startingLevel ? ` (level: ${v.startingLevel})` : ""}`
+          ),
+        ]
+      : [
+          `- Invent 3 to 6 bespoke, genre-fitting Disco-Elysium-style inner voices in the voices array (vary the count naturally based on the story's psychology — e.g. 3 for a tight thriller, 5–6 for a sprawling RPG). Give each a crisp kebab-case id, evocative 1–3 word name, 1-sentence persona describing what it obsesses over, distinct muted impasto hex color, and startingLevel (3–6). Do NOT use generic Insight/Psyche/Resolve/Clout names.`,
+        ];
+
   return [
     `Create the opening scene for a new interactive CYOA / semi-visual novel.`,
     `Title: ${input.title}`,
@@ -216,15 +234,16 @@ export function buildOpeningPrompt(
     `Art Style: ${input.artStyle}`,
     `Premise: ${input.premise}`,
     enableSkillChecks
-      ? `MODE: SKILL CHECKS ENABLED (2d6 + attribute). Assign checkKind="white" or "red" (with checkStat & checkDifficulty) to 1–2 daring/persuasive opening choices and checkKind="none" to steady investigative ones.`
+      ? `MODE: SKILL CHECKS ENABLED (2d6 + voice level). Assign checkKind="white" or "red" (with checkStat set to one of this story's voice IDs & checkDifficulty) to 1–2 daring/persuasive opening choices and checkKind="none" to steady investigative ones.`
       : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on every choice. Do not reference dice rolls or skill checks.`,
     ``,
     `Return:`,
-    `- A protagonist object describing who the player is (name, archetype, vivid physical appearance, concise visualPrompt for full-body oil painting, starting conditionNote, and 3–5 startingEquipped worn clothing pieces and held items across head/outerwear/outfit/accessory/leftHand/rightHand).`,
+    ...customVoiceInstructions,
+    `- A protagonist object describing who the player is (name, archetype, vivid physical appearance, concise visualPrompt for full-body oil painting, starting conditionNote, and 3–5 startingEquipped worn clothing pieces and held items across head/outerwear/outfit/accessory/leftHand/rightHand, using this story's voice IDs for any bonusStat).`,
     `- 2 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
     `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 oil-painted backdrop.`,
-    `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices) and 3 distinct opening choices.`,
-    `- Starting statePatch (1–2 signature starting inventory items and 1–2 initial flags if helpful).`,
+    `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices speaking as this story's exact voice IDs) and 3 distinct opening choices.`,
+    `- Starting statePatch (1–2 signature starting inventory items and 1–2 initial flags if helpful; statDeltas as [] unless warranted).`,
   ].join("\n");
 }
 
@@ -250,6 +269,12 @@ export function buildContinuationPrefix(
   );
 
   const protagonist = resolveProtagonist(story);
+  const voices = resolveStoryVoices(story);
+  const stats = normalizeStats(parentNode.stateSnapshot.stats, voices);
+  const voiceLines = voices.map(
+    (v) =>
+      `- ${v.id} ("${v.name}", level ${stats[v.id] ?? v.startingLevel}): ${v.persona}`
+  );
   const loadout = resolveCharacterLoadout(story, parentNode.stateSnapshot);
   const wornSummary = (["head", "outerwear", "outfit", "accessory"] as const)
     .map((slot) => `${slot}: ${loadout.equipped[slot] || "none"}`)
@@ -270,6 +295,9 @@ export function buildContinuationPrefix(
     `- Wearing: ${wornSummary}`,
     `- Holding: ${heldSummary}`,
     `- Condition: ${loadout.conditionNote}`,
+    ``,
+    `INNER VOICES (use ONLY these voice IDs for innerVoices[].stat, checkStat, tone, bonusStat, and statDeltas):`,
+    ...voiceLines,
     ``,
     `KNOWN CAST (reuse these IDs whenever they appear):`,
     ...castLines,
@@ -336,7 +364,7 @@ export function buildContinuationPrompt(
     modeLine,
     `Write the immediate next beat resulting from this choice (Turn ${parentNode.depth + 2}).`,
     `Include 2 to 4 new choices (vary count naturally based on the tension — tight moments can have 2, open hubs 3–4).`,
-    `Provide empty arrays/omitted optional fields if nothing new is added. Only add newCharacters or newLocations if the scene actually introduces a brand-new person or place.`,
+    `Provide empty arrays/null optional fields if nothing new is added. Only add newCharacters or newLocations if the scene actually introduces a brand-new person or place. Leave newVoices as [] unless a profound psychological turning point genuinely awakens 1 new inner voice (only when fewer than 10 voices exist).`,
   ]
     .filter(Boolean)
     .join("\n");

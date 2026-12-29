@@ -15,7 +15,7 @@ import {
   resolveProtagonist,
 } from "@/lib/game/protagonist";
 import { getLineageNodes } from "@/lib/game/state-engine";
-import { ATTRIBUTE_META } from "@/lib/game/theme-styles";
+import { getVoiceMeta, resolveStoryVoices } from "@/lib/game/voices";
 import type {
   CharacterProfile,
   EquippedLoadout,
@@ -27,6 +27,7 @@ import type {
   ServerStatus,
   Story,
   StoryNode,
+  StoryVoice,
 } from "@/lib/game/types";
 import { CharacterSheetModal } from "./CharacterSheetModal";
 import {
@@ -64,6 +65,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     nextNode: StoryNode;
     newCharacters?: Record<string, CharacterProfile>;
     newLocations?: Record<string, LocationProfile>;
+    newVoices?: StoryVoice[];
   } | null>(null);
 
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -135,12 +137,14 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     [story, currentNode]
   );
 
+  const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
+
   const gearBonuses = useMemo(
     () =>
       loadout
-        ? getGearStatBonuses(loadout.equipped, loadout.itemCatalog)
-        : { insight: 0, psyche: 0, resolve: 0, clout: 0 },
-    [loadout]
+        ? getGearStatBonuses(loadout.equipped, loadout.itemCatalog, storyVoices)
+        : {},
+    [loadout, storyVoices]
   );
 
   const beats = useMemo(
@@ -312,7 +316,8 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     (
       nextNode: StoryNode,
       newCharacters?: Record<string, CharacterProfile>,
-      newLocations?: Record<string, LocationProfile>
+      newLocations?: Record<string, LocationProfile>,
+      newVoices?: StoryVoice[]
     ) => {
       applyTransition(() => {
         setActiveDialogueIndex(0);
@@ -322,10 +327,23 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           const visited = prev.visitedNodeIds.includes(nextNode.id)
             ? prev.visitedNodeIds
             : [...prev.visitedNodeIds, nextNode.id];
+          let mergedVoices = prev.voices;
+          if (newVoices && newVoices.length > 0 && Array.isArray(prev.voices)) {
+            const seenIds = new Set(prev.voices.map((v) => v.id));
+            const nextList = [...prev.voices];
+            for (const nv of newVoices) {
+              if (!seenIds.has(nv.id) && nextList.length < 10) {
+                nextList.push(nv);
+                seenIds.add(nv.id);
+              }
+            }
+            mergedVoices = nextList;
+          }
           return {
             ...prev,
             currentNodeId: nextNode.id,
             visitedNodeIds: visited,
+            voices: mergedVoices,
             characters: newCharacters
               ? { ...newCharacters, ...prev.characters }
               : prev.characters,
@@ -349,14 +367,20 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     (
       nextNode: StoryNode,
       newCharacters?: Record<string, CharacterProfile>,
-      newLocations?: Record<string, LocationProfile>
+      newLocations?: Record<string, LocationProfile>,
+      newVoices?: StoryVoice[]
     ) => {
       const checksOn = latestConfigRef.current?.enableSkillChecks ?? true;
       if (checksOn && nextNode.checkResult) {
-        setPendingRollTransition({ nextNode, newCharacters, newLocations });
+        setPendingRollTransition({
+          nextNode,
+          newCharacters,
+          newLocations,
+          newVoices,
+        });
         return;
       }
-      commitAdvance(nextNode, newCharacters, newLocations);
+      commitAdvance(nextNode, newCharacters, newLocations, newVoices);
     },
     [commitAdvance]
   );
@@ -365,7 +389,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     const pending = pendingRollTransition;
     setPendingRollTransition(null);
     if (!pending) return;
-    commitAdvance(pending.nextNode, pending.newCharacters, pending.newLocations);
+    commitAdvance(
+      pending.nextNode,
+      pending.newCharacters,
+      pending.newLocations,
+      pending.newVoices
+    );
   }, [pendingRollTransition, commitAdvance]);
 
   const handleSaveModelConfig = useCallback(
@@ -404,6 +433,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     async (patch: {
       protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
       equipped?: Partial<EquippedLoadout>;
+      voices?: StoryVoice[];
     }) => {
       if (!story || !currentNode) return;
       setSyncState("syncing");
@@ -423,6 +453,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       const data = (await res.json()) as {
         protagonist: ProtagonistProfile;
         stateSnapshot: GameState;
+        voices?: StoryVoice[];
         updatedAt: string;
       };
       setStory((prev) => {
@@ -431,6 +462,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         return {
           ...prev,
           protagonist: data.protagonist,
+          ...(data.voices ? { voices: data.voices } : {}),
           updatedAt: data.updatedAt,
           nodes: target
             ? {
@@ -635,13 +667,13 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     : "Self";
 
   const turnLabel = String(currentNode.stateSnapshot.turn).padStart(2, "0");
-  const stats = normalizeStats(currentNode.stateSnapshot.stats);
-  const statBars = [
-    { key: "insight" as const, value: stats.insight, bonus: gearBonuses.insight },
-    { key: "psyche" as const, value: stats.psyche, bonus: gearBonuses.psyche },
-    { key: "resolve" as const, value: stats.resolve, bonus: gearBonuses.resolve },
-    { key: "clout" as const, value: stats.clout, bonus: gearBonuses.clout },
-  ];
+  const stats = normalizeStats(currentNode.stateSnapshot.stats, storyVoices);
+  const statBars = storyVoices.map((voice) => ({
+    voice,
+    meta: getVoiceMeta(storyVoices, voice.id),
+    value: stats[voice.id] ?? voice.startingLevel ?? 5,
+    bonus: gearBonuses[voice.id] ?? 0,
+  }));
 
   const syncDotClass =
     syncState === "syncing"
@@ -761,19 +793,25 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               <button
                 type="button"
                 onClick={() => setStateOpen(true)}
-                aria-label="Inspect core faculties on character sheet"
-                className="loom-canvas-paper grid grid-cols-2 gap-x-3.5 gap-y-1.5 border border-[#342e27] border-l-[3px] border-l-[#c95d43] px-3 py-2 text-left shadow-[0_14px_30px_rgba(0,0,0,0.72)] transition-colors hover:border-[#5e5447] lg:flex lg:items-center lg:gap-3"
+                aria-label="Inspect inner voices on character sheet"
+                className="loom-canvas-paper grid max-w-[380px] grid-cols-2 gap-x-3.5 gap-y-2 border border-[#342e27] border-l-[3px] border-l-[#c95d43] px-3 py-2 text-left shadow-[0_14px_30px_rgba(0,0,0,0.72)] transition-colors hover:border-[#5e5447] sm:grid-cols-3 lg:flex lg:max-w-[520px] lg:flex-wrap lg:items-center lg:gap-x-3 lg:gap-y-2"
               >
                 {statBars.map((s) => {
-                  const meta = ATTRIBUTE_META[s.key];
                   const effective = Math.min(10, s.value + s.bonus);
                   const litPips = Math.max(0, Math.min(5, Math.ceil(effective / 2)));
                   const basePips = Math.max(0, Math.min(5, Math.ceil(s.value / 2)));
                   return (
-                    <div key={s.key} className="min-w-[54px] space-y-1">
+                    <div
+                      key={s.voice.id}
+                      title={s.voice.persona}
+                      className="min-w-[58px] space-y-1"
+                    >
                       <div className="flex items-baseline justify-between gap-1 font-display">
-                        <span className={`text-[0.68rem] font-semibold uppercase tracking-[0.12em] ${meta.text}`}>
-                          {meta.label.slice(0, 3)}
+                        <span
+                          style={{ color: s.meta.hex }}
+                          className="text-[0.68rem] font-semibold uppercase tracking-[0.1em]"
+                        >
+                          {s.meta.shortLabel}
                         </span>
                         <span className="text-[0.8rem] font-bold tabular-nums leading-none text-[#f2ece0]">
                           {effective}
@@ -783,9 +821,14 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
                         {[1, 2, 3, 4, 5].map((pip) => (
                           <span
                             key={pip}
+                            style={
+                              pip <= basePips
+                                ? { backgroundColor: s.meta.hex }
+                                : undefined
+                            }
                             className={`h-[4px] flex-1 ${
                               pip <= basePips
-                                ? meta.bar
+                                ? ""
                                 : pip <= litPips
                                   ? "bg-[#e8b85a]"
                                   : "bg-[#26221e]"

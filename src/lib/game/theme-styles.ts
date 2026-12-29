@@ -1,7 +1,8 @@
-import type { InnerVoiceStat } from "./types";
+import type { InnerVoiceStat, StoryVoice } from "./types";
+import { CLASSIC_DEFAULT_VOICES, inferVoiceForTone } from "./voices";
 
 export const ATTRIBUTE_META: Record<
-  InnerVoiceStat,
+  string,
   { label: string; text: string; bar: string; btnBg: string; btnHover: string; hex: string }
 > = {
   insight: {
@@ -38,14 +39,12 @@ export const ATTRIBUTE_META: Record<
   },
 };
 
-export function inferCheckStat(tone: string): InnerVoiceStat {
-  const lower = tone.toLowerCase();
-  if (lower.includes("insight") || lower.includes("analytical")) return "insight";
-  if (lower.includes("psyche") || lower.includes("social") || lower.includes("empathy")) {
-    return "psyche";
-  }
-  if (lower.includes("clout") || lower.includes("deceptive") || lower.includes("motor")) {
-    return "clout";
-  }
-  return "resolve";
+export function inferCheckStat(
+  tone: string,
+  voices?: StoryVoice[]
+): InnerVoiceStat {
+  return inferVoiceForTone(
+    tone,
+    voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES
+  );
 }

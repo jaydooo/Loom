@@ -19,7 +19,13 @@ import {
   createInitialGameState,
   type OpeningPromptInput,
 } from "../game/state-engine";
-import { inferCheckStat } from "../game/theme-styles";
+import {
+  CLASSIC_DEFAULT_VOICES,
+  inferVoiceForTone,
+  normalizeStoryVoices,
+  resolveStoryVoices,
+  slugifyVoiceId,
+} from "../game/voices";
 import type {
   CharacterProfile,
   CheckDifficultyLabel,
@@ -36,6 +42,7 @@ import type {
   StatePatch,
   Story,
   StoryNode,
+  StoryVoice,
 } from "../game/types";
 import { buildMockContinuation, buildMockOpening } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
@@ -174,18 +181,27 @@ function normalizeChoices(
     checkStat: InnerVoiceStat | null;
     checkDifficulty: CheckDifficultyLabel | null;
   }>,
-  enableSkillChecks: boolean
+  enableSkillChecks: boolean,
+  voices: StoryVoice[]
 ): Choice[] {
+  const defaultVoiceId = voices[0]?.id ?? "insight";
+  const secondVoiceId = voices[1]?.id ?? defaultVoiceId;
   const mapped: Choice[] = rawChoices
     .filter((c) => c.label.trim().length > 0)
     .slice(0, 4)
     .map((c, idx) => {
+      const resolvedTone = c.tone.trim()
+        ? inferVoiceForTone(c.tone, voices)
+        : defaultVoiceId;
       let check: ChoiceCheck | undefined;
       if (enableSkillChecks && c.checkKind !== "none") {
-        const diffLabel: CheckDifficultyLabel = c.checkDifficulty ?? (c.checkKind === "red" ? "Challenging" : "Medium");
+        const diffLabel: CheckDifficultyLabel =
+          c.checkDifficulty ?? (c.checkKind === "red" ? "Challenging" : "Medium");
         check = {
           kind: c.checkKind,
-          stat: c.checkStat ?? inferCheckStat(c.tone),
+          stat: c.checkStat
+            ? inferVoiceForTone(c.checkStat, voices)
+            : resolvedTone,
           difficulty: DIFFICULTY_TARGET[diffLabel],
           difficultyLabel: diffLabel,
         };
@@ -193,7 +209,7 @@ function normalizeChoices(
       return {
         id: c.id.trim() || `choice-${idx + 1}`,
         label: c.label.trim(),
-        tone: c.tone.trim() || "insight",
+        tone: resolvedTone,
         hint: c.hint?.trim() || undefined,
         risk: enableSkillChecks ? (c.risk ?? undefined) : undefined,
         check,
@@ -206,20 +222,23 @@ function normalizeChoices(
     {
       id: "press-forward",
       label: "Press forward and confront what waits ahead",
-      tone: "resolve",
+      tone: secondVoiceId,
       risk: enableSkillChecks ? "medium" : undefined,
     },
     {
       id: "observe-carefully",
       label: "Step back and study the surroundings carefully",
-      tone: "insight",
+      tone: defaultVoiceId,
       risk: enableSkillChecks ? "low" : undefined,
     },
   ];
   return fallbackChoices.slice(0, 2);
 }
 
-function toStatePatch(input: LLMStatePatchInput): StatePatch {
+function toStatePatch(
+  input: LLMStatePatchInput,
+  voices: StoryVoice[]
+): StatePatch {
   const setFlags: Record<string, PrimitiveFlagValue> = {};
   for (const entry of input.setFlags ?? []) {
     if (entry.key.trim()) {
@@ -238,9 +257,39 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
       description: d.description.trim(),
       visualDetail: d.visualDetail.trim(),
       ...(d.bonusStat && d.bonusDelta > 0
-        ? { statBonuses: { [d.bonusStat]: clampInt(d.bonusDelta, 0, 1) } }
+        ? {
+            statBonuses: {
+              [inferVoiceForTone(d.bonusStat, voices)]: clampInt(
+                d.bonusDelta,
+                0,
+                1
+              ),
+            },
+          }
         : {}),
     }));
+
+  const statDeltas: Record<string, number> = {};
+  if (Array.isArray(input.statDeltas)) {
+    for (const entry of input.statDeltas) {
+      if (!entry.stat?.trim()) continue;
+      const resolvedId = inferVoiceForTone(entry.stat, voices);
+      statDeltas[resolvedId] = clampInt(
+        (statDeltas[resolvedId] ?? 0) + (entry.delta ?? 0),
+        -3,
+        3
+      );
+    }
+  } else if (input.statDeltas && typeof input.statDeltas === "object") {
+    for (const [k, val] of Object.entries(
+      input.statDeltas as Record<string, number>
+    )) {
+      if (typeof val === "number" && val !== 0) {
+        const resolvedId = inferVoiceForTone(k, voices);
+        statDeltas[resolvedId] = clampInt(val, -3, 3);
+      }
+    }
+  }
 
   return {
     addInventory: (input.addInventory ?? []).filter(Boolean),
@@ -251,12 +300,7 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
       delta: clampInt(entry.delta, -3, 3),
       note: entry.note?.trim() || undefined,
     })),
-    statDeltas: {
-      resolve: clampInt(input.statDeltas?.resolve ?? 0, -3, 3),
-      insight: clampInt(input.statDeltas?.insight ?? 0, -3, 3),
-      psyche: clampInt(input.statDeltas?.psyche ?? 0, -3, 3),
-      clout: clampInt(input.statDeltas?.clout ?? 0, -3, 3),
-    },
+    statDeltas,
     ...(Object.keys(equipChanges).length > 0 ? { equipChanges } : {}),
     ...(itemDetails.length > 0 ? { itemDetails } : {}),
     ...(input.conditionNote?.trim()
@@ -266,6 +310,7 @@ function toStatePatch(input: LLMStatePatchInput): StatePatch {
 }
 
 export interface GeneratedOpeningResult {
+  voices: StoryVoice[];
   protagonist: ProtagonistProfile;
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
@@ -333,7 +378,31 @@ export async function generateOpening(
       baseProtagonist.visualPrompt,
   };
 
-  const statePatch = toStatePatch(data.statePatch);
+  const llmVoices = normalizeStoryVoices(data.voices ?? [], input.title);
+  const voices: StoryVoice[] =
+    input.customVoices && input.customVoices.length > 0
+      ? normalizeStoryVoices(
+          input.customVoices.map((cv, idx) => {
+            const matched = llmVoices.find(
+              (lv) =>
+                lv.name.toLowerCase() === cv.name.trim().toLowerCase() ||
+                lv.id === slugifyVoiceId(cv.name)
+            );
+            return {
+              id: slugifyVoiceId(cv.name),
+              name: cv.name,
+              persona: cv.persona?.trim() || matched?.persona,
+              color: cv.color?.trim() || matched?.color,
+              startingLevel: cv.startingLevel ?? matched?.startingLevel ?? 5,
+            };
+          }),
+          input.title
+        )
+      : llmVoices.length >= 2
+        ? llmVoices
+        : CLASSIC_DEFAULT_VOICES;
+
+  const statePatch = toStatePatch(data.statePatch, voices);
   const startEquipChanges: Partial<EquippedLoadout> = {
     ...(statePatch.equipChanges ?? {}),
   };
@@ -352,7 +421,15 @@ export async function generateOpening(
       description: eq.description.trim(),
       visualDetail: eq.visualDetail.trim(),
       ...(eq.bonusStat && eq.bonusDelta > 0
-        ? { statBonuses: { [eq.bonusStat]: clampInt(eq.bonusDelta, 0, 1) } }
+        ? {
+            statBonuses: {
+              [inferVoiceForTone(eq.bonusStat, voices)]: clampInt(
+                eq.bonusDelta,
+                0,
+                1
+              ),
+            },
+          }
         : {}),
     });
   }
@@ -366,10 +443,12 @@ export async function generateOpening(
   };
 
   const stateSnapshot = applyStatePatch(
-    createInitialGameState(),
+    createInitialGameState(voices),
     mergedOpeningPatch,
     data.memorySummary,
-    1
+    1,
+    undefined,
+    voices
   );
   protagonist.bodyPortraitSignature = computeLoadoutSignature(
     protagonist,
@@ -386,7 +465,11 @@ export async function generateOpening(
   const innerVoices = (data.innerVoices ?? [])
     .filter((v) => v.text.trim().length > 0)
     .slice(0, 2)
-    .map((v) => ({ ...v, text: v.text.trim() }));
+    .map((v) => ({
+      ...v,
+      stat: inferVoiceForTone(v.stat, voices),
+      text: v.text.trim(),
+    }));
 
   const rootNode: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
@@ -400,7 +483,7 @@ export async function generateOpening(
     narration: data.narration,
     dialogue,
     innerVoices,
-    choices: normalizeChoices(data.choices, enableSkillChecks),
+    choices: normalizeChoices(data.choices, enableSkillChecks, voices),
     statePatch: mergedOpeningPatch,
     stateSnapshot,
     memorySummary: data.memorySummary,
@@ -408,13 +491,14 @@ export async function generateOpening(
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
   };
 
-  return { protagonist, characters, locations, rootNode };
+  return { voices, protagonist, characters, locations, rootNode };
 }
 
 export interface GeneratedBeatResult {
   node: StoryNode;
   newCharacters: Record<string, CharacterProfile>;
   newLocations: Record<string, LocationProfile>;
+  newVoices?: StoryVoice[];
 }
 
 export async function generateBeat(
@@ -500,7 +584,18 @@ export async function generateBeat(
     speakerId: knownCharacters[line.speakerId] ? line.speakerId : fallbackCharId,
   }));
 
-  const statePatch = toStatePatch(data.statePatch);
+  const existingVoices = resolveStoryVoices(story);
+  const existingVoiceIds = new Set(existingVoices.map((v) => v.id));
+  const rawNewVoices =
+    existingVoices.length < 10
+      ? normalizeStoryVoices(data.newVoices ?? [], story.title).filter(
+          (v) => !existingVoiceIds.has(v.id)
+        )
+      : [];
+  const newVoices = rawNewVoices.slice(0, Math.min(1, 10 - existingVoices.length));
+  const allVoices = [...existingVoices, ...newVoices];
+
+  const statePatch = toStatePatch(data.statePatch, allVoices);
   const nextDepth = parentNode.depth + 1;
   const checkOutcome = checkResult
     ? { checkKey: makeCheckKey(parentNode.id, choice.id), result: checkResult }
@@ -510,13 +605,18 @@ export async function generateBeat(
     statePatch,
     data.memorySummary,
     nextDepth + 1,
-    checkOutcome
+    checkOutcome,
+    allVoices
   );
 
   const innerVoices = (data.innerVoices ?? [])
     .filter((v) => v.text.trim().length > 0)
     .slice(0, 2)
-    .map((v) => ({ ...v, text: v.text.trim() }));
+    .map((v) => ({
+      ...v,
+      stat: inferVoiceForTone(v.stat, allVoices),
+      text: v.text.trim(),
+    }));
 
   const node: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
@@ -530,7 +630,7 @@ export async function generateBeat(
     narration: data.narration,
     dialogue,
     innerVoices,
-    choices: normalizeChoices(data.choices, enableSkillChecks),
+    choices: normalizeChoices(data.choices, enableSkillChecks, allVoices),
     checkResult,
     statePatch,
     stateSnapshot,
@@ -539,5 +639,10 @@ export async function generateBeat(
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
   };
 
-  return { node, newCharacters, newLocations };
+  return {
+    node,
+    newCharacters,
+    newLocations,
+    ...(newVoices.length > 0 ? { newVoices } : {}),
+  };
 }

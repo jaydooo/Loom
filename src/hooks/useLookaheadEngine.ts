@@ -8,6 +8,7 @@ import type {
   ModelConfig,
   Story,
   StoryNode,
+  StoryVoice,
 } from "@/lib/game/types";
 
 export type BranchStatus = "idle" | "generating" | "ready" | "error";
@@ -17,6 +18,7 @@ export interface BranchState {
   node?: StoryNode;
   newCharacters?: Record<string, CharacterProfile>;
   newLocations?: Record<string, LocationProfile>;
+  newVoices?: StoryVoice[];
   error?: string;
   durationMs?: number;
   cached?: boolean;
@@ -26,6 +28,7 @@ interface PrefetchPayload {
   node: StoryNode;
   newCharacters?: Record<string, CharacterProfile>;
   newLocations?: Record<string, LocationProfile>;
+  newVoices?: StoryVoice[];
   cached?: boolean;
   error?: string;
 }
@@ -37,7 +40,8 @@ interface UseLookaheadEngineOptions {
   onAdvance: (
     nextNode: StoryNode,
     newCharacters?: Record<string, CharacterProfile>,
-    newLocations?: Record<string, LocationProfile>
+    newLocations?: Record<string, LocationProfile>,
+    newVoices?: StoryVoice[]
   ) => void;
 }
 
@@ -147,6 +151,7 @@ export function useLookaheadEngine({
               node: data.node,
               newCharacters: data.newCharacters,
               newLocations: data.newLocations,
+              newVoices: data.newVoices,
               durationMs,
               cached: data.cached,
             },
@@ -246,7 +251,8 @@ export function useLookaheadEngine({
         onAdvance(
           currentState.node,
           currentState.newCharacters,
-          currentState.newLocations
+          currentState.newLocations,
+          currentState.newVoices
         );
         return;
       }
@@ -266,7 +272,12 @@ export function useLookaheadEngine({
       const result = await inFlight;
       if (result && result.node && activeNodeIdRef.current === currentNode.id) {
         setPendingChoiceId(null);
-        onAdvance(result.node, result.newCharacters, result.newLocations);
+        onAdvance(
+          result.node,
+          result.newCharacters,
+          result.newLocations,
+          result.newVoices
+        );
       }
     },
     [story, currentNode, abortAllExcept, onAdvance, startPrefetch]
