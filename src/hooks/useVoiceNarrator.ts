@@ -107,6 +107,7 @@ export function useVoiceNarrator({
       const beatText = beat.kind === "voice" ? beat.voice.text : beat.text;
 
       const cacheId = [
+        "v2",
         targetNodeId,
         beatKey,
         config.voiceProvider,
@@ -128,12 +129,6 @@ export function useVoiceNarrator({
           : beat.kind === "voice"
             ? beat.voice.stat
             : undefined;
-      const styleHint =
-        beat.kind === "dialogue"
-          ? `Speak as ${characters[beat.speakerId]?.name ?? beat.speakerId}, ${characters[beat.speakerId]?.role ?? "character"}.`
-          : beat.kind === "voice"
-            ? `Speak as an inner psychological voice (${beat.voice.stat}).`
-            : "Speak as a weathered, atmospheric literary noir narrator.";
 
       const task = (async () => {
         try {
@@ -149,7 +144,6 @@ export function useVoiceNarrator({
               text: beatText,
               speakerType: beat.kind,
               speakerId,
-              styleHint,
               modelConfig: config,
             }),
           });

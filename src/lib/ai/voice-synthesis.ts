@@ -79,6 +79,7 @@ export function buildAudioCacheKey(input: {
   text: string;
 }): string {
   const payload = JSON.stringify([
+    "v2",
     input.nodeId,
     input.beatKey,
     input.provider,
@@ -207,7 +208,7 @@ export async function synthesizeSpeech(params: {
   customBaseUrl?: string;
   styleHint?: string;
 }): Promise<{ bytes: Buffer; contentType: string; ext: string }> {
-  const { provider, text, styleHint } = params;
+  const { provider, text } = params;
   const meta = getVoiceProviderMeta(provider);
   const model = params.model.trim() || meta.models[0]?.id || "";
   const voiceId = params.voiceId.trim();
@@ -264,7 +265,6 @@ export async function synthesizeSpeech(params: {
   if (provider === "google") {
     const key = getGoogleApiKey(params.apiKey);
     const effectiveModel = model || "gemini-3.8-flash-tts";
-    const promptText = styleHint?.trim() ? `${styleHint.trim()}\n\n${text}` : text;
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(effectiveModel)}:generateContent`,
       {
@@ -274,7 +274,7 @@ export async function synthesizeSpeech(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
+          contents: [{ parts: [{ text }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
