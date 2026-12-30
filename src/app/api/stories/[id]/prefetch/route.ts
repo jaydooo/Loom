@@ -3,6 +3,7 @@ import { getAuthContext } from "@/lib/auth";
 import { resolvePrefetchCheckRoll } from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
 import {
+  computeDraftRevisionKey,
   resolveActiveWorld,
   resolvePrefetchDecision,
 } from "@/lib/game/world-lineage";
@@ -47,7 +48,7 @@ export async function POST(
     );
   }
 
-  const { parentNodeId, choiceId, force = false } = parsed.data;
+  const { parentNodeId, choiceId, force = false, expectedParentRevision } = parsed.data;
   const store = getStoryStore();
   const story = await store.getStory(id, auth.user.id);
   if (!story) {
@@ -66,13 +67,30 @@ export async function POST(
 
   const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
+  const liveParentRevision = computeDraftRevisionKey(
+    story,
+    parentNode,
+    modelConfig
+  );
+
+  if (expectedParentRevision && expectedParentRevision !== liveParentRevision) {
+    return NextResponse.json(
+      {
+        error: "Your gear or stats changed while preparing this option. Refreshing choices.",
+        code: "stale_draft_revision",
+        parentStateRevision: liveParentRevision,
+      },
+      { status: 409 }
+    );
+  }
 
   const decision = resolvePrefetchDecision(
     story,
     parentNodeId,
     choiceId,
     enableSkillChecks,
-    force
+    force,
+    liveParentRevision
   );
   if (decision.kind === "not_found") {
     return NextResponse.json({ error: decision.error }, { status: 404 });
@@ -89,6 +107,7 @@ export async function POST(
       parentNodeId,
       choiceId,
       cached: true,
+      parentStateRevision: decision.node.parentStateRevision ?? liveParentRevision,
       checkResult: decision.node.checkResult,
     });
   }
@@ -153,8 +172,8 @@ export async function POST(
       }
     }
 
-    const draftNode =
-      nextCharacters && Object.keys(nextCharacters).length > 0
+    const draftNode = {
+      ...(nextCharacters && Object.keys(nextCharacters).length > 0
         ? {
             ...generated.node,
             discoveries: {
@@ -162,14 +181,30 @@ export async function POST(
               characters: nextCharacters,
             },
           }
-        : generated.node;
+        : generated.node),
+      parentStateRevision: liveParentRevision,
+    };
 
     const storedNode = await store.saveDraftNode(
       story.id,
       draftNode,
-      { replaceExisting: decision.replaceExisting },
+      {
+        replaceExisting: decision.replaceExisting,
+        expectedParentRevision: liveParentRevision,
+      },
       auth.user.id
     );
+
+    if (!storedNode) {
+      return NextResponse.json(
+        {
+          error: "Your gear or stats changed while preparing this option. Refreshing choices.",
+          code: "stale_draft_revision",
+          parentStateRevision: liveParentRevision,
+        },
+        { status: 409 }
+      );
+    }
 
     if (modelConfig.textProvider !== "mock" && generated.usage) {
       try {
@@ -202,12 +237,13 @@ export async function POST(
       }
     }
 
-    const saved = storedNode ?? draftNode;
+    const saved = storedNode;
     return NextResponse.json({
       nodeId: saved.id,
       parentNodeId,
       choiceId,
       cached: false,
+      parentStateRevision: saved.parentStateRevision ?? liveParentRevision,
       checkResult: saved.checkResult,
     });
   } catch (err) {

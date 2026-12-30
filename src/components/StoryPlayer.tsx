@@ -102,7 +102,6 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
   const artRequestedRef = useRef<Set<string>>(new Set());
   const latestConfigRef = useRef<ModelConfig | null>(null);
-  const equipmentDirtyRef = useRef(false);
   const commitSeqRef = useRef(0);
   const regenerateBranchesRef = useRef<
     ((configOverride?: ModelConfig) => void) | null
@@ -448,10 +447,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       nodeId,
       mode,
       expectedParentNodeId,
+      expectedParentRevision,
     }: {
       nodeId: string;
       mode: CommitMode;
       expectedParentNodeId?: string;
+      expectedParentRevision?: string;
     }) => {
       const seq = ++commitSeqRef.current;
       setPendingRollTransition(null);
@@ -465,6 +466,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             nodeId,
             mode,
             ...(expectedParentNodeId ? { expectedParentNodeId } : {}),
+            ...(expectedParentRevision ? { expectedParentRevision } : {}),
           }),
         });
 
@@ -554,10 +556,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         normalized.textModel !== story.modelConfig.textModel ||
         normalized.enableSkillChecks !== story.modelConfig.enableSkillChecks;
 
-      setStory((prev) =>
-        prev ? { ...prev, modelConfig: normalized } : prev
-      );
-      latestConfigRef.current = normalized;
+      if (!shouldRegenerate) {
+        setStory((prev) =>
+          prev ? { ...prev, modelConfig: normalized } : prev
+        );
+        latestConfigRef.current = normalized;
+      }
       setSyncState("syncing");
       try {
         const res = await fetch(`/api/stories/${story.id}`, {
@@ -566,10 +570,13 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           body: JSON.stringify({ modelConfig: normalized }),
         });
         if (!res.ok) throw new Error("Failed to sync config");
-        setSyncState("synced");
         if (shouldRegenerate) {
-          regenerateBranchesRef.current?.(normalized);
+          setStory((prev) =>
+            prev ? { ...prev, modelConfig: normalized } : prev
+          );
+          latestConfigRef.current = normalized;
         }
+        setSyncState("synced");
       } catch {
         setSyncState("error");
       }
@@ -630,9 +637,6 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             : prev.nodes,
         };
       });
-      if (patch.equipped) {
-        equipmentDirtyRef.current = true;
-      }
       setSyncState("synced");
     },
     [story, currentNode]
@@ -743,15 +747,6 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
 
   const handleCloseCharacterSheet = useCallback(() => {
     setStateOpen(false);
-    if (
-      equipmentDirtyRef.current &&
-      (latestConfigRef.current?.enableSkillChecks ?? true)
-    ) {
-      equipmentDirtyRef.current = false;
-      regenerateBranchesRef.current?.();
-    } else {
-      equipmentDirtyRef.current = false;
-    }
   }, []);
 
   const {
@@ -765,6 +760,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     story,
     currentNode,
     modelConfig: story?.modelConfig ?? null,
+    pauseAutoPrefetch: stateOpen || settingsOpen,
     onCommitChoice: handleCommitTransition,
   });
 

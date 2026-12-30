@@ -10,6 +10,7 @@ import {
   pickDemoVoicePortrait,
   resolveStoryVoices,
 } from "@/lib/game/voices";
+import { isNodeCommitted } from "@/lib/game/world-lineage";
 import type {
   CheckRollResult,
   Choice,
@@ -250,15 +251,16 @@ export function DialogueTranscript({
   }, [currentNode.id, effectiveReveal, rollingCheck]);
 
   const pastNodes = lineageNodes.slice(0, -1);
-  const visitedChoiceParents = new Set(
-    Object.values(story.nodes)
-      .filter(
-        (n) =>
-          n.parentNodeId === currentNode.id &&
-          story.visitedNodeIds.includes(n.id)
-      )
-      .map((n) => n.fromChoiceId)
-  );
+  const committedChildByChoiceId = new Map<string, StoryNode>();
+  for (const node of Object.values(story.nodes)) {
+    if (
+      node.parentNodeId === currentNode.id &&
+      node.fromChoiceId &&
+      isNodeCommitted(story, node)
+    ) {
+      committedChildByChoiceId.set(node.fromChoiceId, node);
+    }
+  }
 
   const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
   const continueBg =
@@ -555,7 +557,8 @@ export function DialogueTranscript({
               {currentNode.choices.map((choice: Choice, idx: number) => {
                 const branch = branchMap[choice.id] ?? { status: "idle" as const };
                 const isPending = pendingChoiceId === choice.id;
-                const isVisited = visitedChoiceParents.has(choice.id);
+                const savedChild = committedChildByChoiceId.get(choice.id);
+                const isVisited = Boolean(savedChild);
 
                 const {
                   check,
@@ -573,19 +576,26 @@ export function DialogueTranscript({
                 const checkMeta = check
                   ? getVoiceMeta(storyVoices, check.stat)
                   : null;
-                const breakdownTitle = check && checkMeta
-                  ? [
-                      `${checkMeta.label} +${statVal}`,
-                      ...modifiers.map(
-                        (m) => `${m.label} ${m.delta >= 0 ? `+${m.delta}` : m.delta}`
-                      ),
-                      `vs ${check.difficulty} (${odds}%)`,
-                    ].join(" · ")
-                  : undefined;
+                const savedRoll = savedChild?.checkResult;
+                const breakdownTitle = savedChild
+                  ? savedRoll && enableSkillChecks
+                    ? `Revisiting saved outcome (${savedRoll.passed ? "Passed" : "Failed"} · ${savedRoll.oddsPercent}% when attempted)`
+                    : "Revisiting saved scene"
+                  : check && checkMeta
+                    ? [
+                        `${checkMeta.label} +${statVal}`,
+                        ...modifiers.map(
+                          (m) =>
+                            `${m.label} ${m.delta >= 0 ? `+${m.delta}` : m.delta}`
+                        ),
+                        `vs ${check.difficulty} (${odds}%)`,
+                      ].join(" · ")
+                    : undefined;
 
                 const isRedCheck = check?.kind === "red";
                 const disabled =
-                  locked || spent || (pendingChoiceId !== null && !isPending);
+                  (!isVisited && (locked || spent)) ||
+                  (pendingChoiceId !== null && !isPending);
 
                 return (
                   <div key={choice.id}>
@@ -595,7 +605,7 @@ export function DialogueTranscript({
                       title={breakdownTitle}
                       onClick={() => onSelectChoice(choice.id)}
                       className={`loom-brush-hover group flex min-h-[42px] w-full items-start gap-2 py-2 pr-2 pl-2.5 text-left font-serif text-[0.92rem] leading-[1.48] focus-visible:outline-none disabled:cursor-not-allowed ${
-                        locked || spent
+                        !isVisited && (locked || spent)
                           ? "text-[#6d655b] opacity-75"
                           : isPending
                             ? "bg-[#241815] text-[#f5f0e5]"
@@ -608,7 +618,13 @@ export function DialogueTranscript({
                         {idx + 1}.
                       </span>
                       <span className="min-w-0 flex-1">
-                        {check && checkMeta ? (
+                        {isVisited ? (
+                          <span className="mr-2 inline-flex items-center gap-1 border border-[#544c44] bg-[#161412]/80 px-1.5 py-0.5 align-baseline font-display text-[0.7rem] font-semibold uppercase tracking-[0.1em] text-[#b8ae9c]">
+                            {enableSkillChecks && savedRoll
+                              ? `Saved · ${savedRoll.passed ? "Passed" : "Failed"}`
+                              : "Visited"}
+                          </span>
+                        ) : check && checkMeta ? (
                           locked || spent ? (
                             <span className="mr-2 inline-flex items-center gap-1 border border-dashed border-[#544c44] bg-[#161412]/70 px-1.5 py-0.5 align-baseline font-display text-[0.7rem] font-semibold uppercase tracking-[0.1em] text-[#80786e]">
                               <MiniDiceIcon className="opacity-70" />
@@ -643,7 +659,7 @@ export function DialogueTranscript({
                           )
                         ) : null}
                         <span>{choice.label}</span>
-                        {locked ? (
+                        {!isVisited && locked ? (
                           <span className="ml-1.5 font-mono text-[0.66rem] uppercase tracking-[0.08em] text-[#80786d]">
                             (new clue or +stat unlocks)
                           </span>
@@ -655,7 +671,7 @@ export function DialogueTranscript({
                         ) : null}
                       </span>
 
-                      {showLookaheadPips && !locked && !spent ? (
+                      {showLookaheadPips && (isVisited || (!locked && !spent)) ? (
                         <span
                           title={
                             branch.status === "ready"

@@ -760,12 +760,14 @@ export const PrefetchSchema = z.object({
   choiceId: z.string().min(1).max(100),
   modelConfig: ModelConfigSchema.optional(),
   force: z.boolean().optional(),
+  expectedParentRevision: z.string().min(1).max(120).optional(),
 });
 
 export const CommitSchema = z.object({
   nodeId: z.string().min(1).max(100),
   mode: z.enum(["advance", "rewind"]).optional(),
   expectedParentNodeId: z.string().min(1).max(100).optional(),
+  expectedParentRevision: z.string().min(1).max(120).optional(),
 });
 
 export const GenerateAssetSchema = z.object({

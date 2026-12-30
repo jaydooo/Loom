@@ -1,10 +1,19 @@
-import { isCachedBranchStaleForChecksMode } from "./checks";
+import {
+  isCachedBranchStaleForChecksMode,
+  normalizeStats,
+} from "./checks";
+import {
+  EQUIPMENT_SLOTS,
+  resolveCharacterLoadout,
+  resolveProtagonist,
+} from "./protagonist";
 import { resolveStoryVoices } from "./voices";
 import type {
   ActiveWorldView,
   CharacterProfile,
   Expression,
   LocationProfile,
+  ModelConfig,
   Story,
   StoryNode,
   StoryVoice,
@@ -305,6 +314,114 @@ export function findIntroducingNodeIdForEntity(
   return null;
 }
 
+function hashFnv1a32(input: string, seed = 2166136261): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * Computes a deterministic gameplay-state fingerprint for `parentNode`.
+ * Includes gear, inventory, item bonuses/visual details, stats, flags, relationships,
+ * failed/spent checks, protagonist identity, active voices, and writer/rules config.
+ * Explicitly EXCLUDES audio/voice/image/UI settings and NPC voice casting so
+ * non-gameplay tweaks never invalidate drafts or buy a new roll.
+ */
+export function computeDraftRevisionKey(
+  story: Story,
+  parentNode: StoryNode,
+  modelConfigOverride?: ModelConfig
+): string {
+  const effectiveConfig = modelConfigOverride ?? story.modelConfig;
+  const activeWorld = resolveActiveWorld(story, parentNode.id);
+  const voices = activeWorld.voices;
+  const snapshot = parentNode.stateSnapshot;
+  const stats = normalizeStats(snapshot.stats, voices);
+  const loadout = resolveCharacterLoadout(story, snapshot);
+  const protagonist = resolveProtagonist(story);
+
+  const sortedStats = Object.keys(stats)
+    .sort()
+    .map((k) => [k, stats[k]]);
+  const canonicalEquipped = EQUIPMENT_SLOTS.map(({ slot }) => [
+    slot,
+    loadout.equipped[slot]?.trim() || null,
+  ]);
+  const sortedInventory = [...loadout.allOwnedItems]
+    .map((i) => i.trim())
+    .filter(Boolean)
+    .sort();
+  const sortedItemEffects = sortedInventory.map((name) => {
+    const meta = loadout.itemCatalog[name];
+    const bonuses = meta?.statBonuses
+      ? Object.keys(meta.statBonuses)
+          .sort()
+          .map((stat) => [stat, meta.statBonuses?.[stat] ?? 0])
+      : [];
+    return [name, meta?.slot ?? "", meta?.visualDetail ?? "", bonuses];
+  });
+  const sortedFlags = Object.keys(snapshot.flags ?? {})
+    .sort()
+    .map((k) => [k, snapshot.flags[k]]);
+  const sortedRelationships = Object.keys(snapshot.relationships ?? {})
+    .sort()
+    .map((k) => [
+      k,
+      snapshot.relationships[k]?.score ?? 0,
+      snapshot.relationships[k]?.note ?? "",
+    ]);
+  const sortedFailedWhite = Object.keys(snapshot.failedWhiteChecks ?? {})
+    .sort()
+    .map((k) => {
+      const rec = snapshot.failedWhiteChecks?.[k];
+      return [
+        k,
+        rec?.failedAtTurn ?? 0,
+        rec?.statAtFail ?? 0,
+        rec?.inventoryCountAtFail ?? 0,
+      ];
+    });
+  const sortedSpentRed = Object.keys(snapshot.spentRedChecks ?? {})
+    .filter((k) => Boolean(snapshot.spentRedChecks?.[k]))
+    .sort();
+  const voiceSummary = voices.map((v) => [
+    v.id,
+    v.name,
+    v.persona,
+    v.startingLevel,
+  ]);
+
+  const canonical = JSON.stringify({
+    parentNodeId: parentNode.id,
+    turn: snapshot.turn,
+    stats: sortedStats,
+    equipped: canonicalEquipped,
+    inventory: sortedInventory,
+    itemEffects: sortedItemEffects,
+    conditionNote: loadout.conditionNote,
+    flags: sortedFlags,
+    relationships: sortedRelationships,
+    failedWhiteChecks: sortedFailedWhite,
+    spentRedChecks: sortedSpentRed,
+    protagonist: [
+      protagonist.name,
+      protagonist.archetype,
+      protagonist.appearance,
+    ],
+    voices: voiceSummary,
+    textProvider: effectiveConfig.textProvider,
+    textModel: effectiveConfig.textModel,
+    enableSkillChecks: effectiveConfig.enableSkillChecks ?? true,
+  });
+
+  const h1 = hashFnv1a32(canonical, 2166136261);
+  const h2 = hashFnv1a32(`rev2|${canonical}`, 314159265);
+  return `rev-${h1}-${h2}`;
+}
+
 export type PrefetchDecision =
   | { kind: "not_found"; error: string }
   | { kind: "uncommitted_parent" }
@@ -320,7 +437,8 @@ export function resolvePrefetchDecision(
   parentNodeId: string,
   choiceId: string,
   enableSkillChecks: boolean,
-  force: boolean
+  force: boolean,
+  currentRevision?: string
 ): PrefetchDecision {
   const parentNode = story.nodes[parentNodeId];
   if (!parentNode) {
@@ -349,7 +467,10 @@ export function resolvePrefetchDecision(
       story.visitedNodeIds,
       enableSkillChecks
     );
-    if (!force && !staleForChecks) {
+    const staleForRevision = Boolean(
+      currentRevision && existing.parentStateRevision !== currentRevision
+    );
+    if (!force && !staleForChecks && !staleForRevision) {
       return { kind: "reuse", node: existing };
     }
     return { kind: "generate", replaceExisting: true };

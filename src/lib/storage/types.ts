@@ -36,7 +36,7 @@ export interface StoryStore {
   saveDraftNode(
     storyId: string,
     node: StoryNode,
-    options?: { replaceExisting?: boolean },
+    options?: { replaceExisting?: boolean; expectedParentRevision?: string },
     userId?: string
   ): Promise<StoryNode | null>;
   commitNode(
@@ -45,6 +45,7 @@ export interface StoryStore {
       nodeId: string;
       mode: CommitMode;
       expectedParentNodeId?: string;
+      expectedParentRevision?: string;
     },
     userId?: string
   ): Promise<CommitNodeResult>;

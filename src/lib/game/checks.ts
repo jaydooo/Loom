@@ -148,6 +148,41 @@ export function isCachedBranchStaleForChecksMode(
   );
 }
 
+function fnv1a32(input: string, seed = 2166136261): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Derives deterministic, attempt-locked raw 2d6 values for a specific choice attempt.
+ * Prevents roll-scumming when players toggle gear or regenerate drafts for the same
+ * parent choice, while still letting equipment/stat changes move `totalBonus` & odds.
+ */
+export function deriveAttemptDice(
+  storyId: string,
+  storyCreatedAt: string,
+  parentNodeId: string,
+  choiceId: string,
+  attemptTag: string | number = "attempt-1"
+): [number, number] {
+  const material = `${storyId}|${storyCreatedAt}|${parentNodeId}|${choiceId}|${attemptTag}`;
+  const h1 = fnv1a32(material, 2166136261);
+  const h2 = fnv1a32(`loom-dice-2|${material}`, 314159265);
+  // Final avalanche mix (Murmur3 fmix32 style) for uniform distribution across all 36 pairs.
+  let mixed = (h1 ^ Math.imul(h2, 0x9e3779b1)) >>> 0;
+  mixed ^= mixed >>> 16;
+  mixed = Math.imul(mixed, 0x85ebca6b) >>> 0;
+  mixed ^= mixed >>> 13;
+  mixed = Math.imul(mixed, 0xc2b2ae35) >>> 0;
+  mixed ^= mixed >>> 16;
+  const idx = (mixed >>> 0) % 36;
+  return [Math.floor(idx / 6) + 1, (idx % 6) + 1];
+}
+
 export function resolvePrefetchCheckRoll(
   story: Story,
   parentNode: StoryNode,
@@ -161,7 +196,21 @@ export function resolvePrefetchCheckRoll(
   const modifiers = computeCheckModifiers(story, parentNode, choice, check);
   const statValue =
     normalizeStats(parentNode.stateSnapshot.stats, voices)[check.stat] ?? 5;
-  return roll2d6Check(check, statValue, modifiers, diceOverride);
+  const checkKey = makeCheckKey(parentNode.id, choice.id);
+  const failedRecord = parentNode.stateSnapshot.failedWhiteChecks?.[checkKey];
+  const attemptTag = failedRecord
+    ? `retry-${failedRecord.failedAtTurn}`
+    : "attempt-1";
+  const effectiveDice =
+    diceOverride ??
+    deriveAttemptDice(
+      story.id,
+      story.createdAt,
+      parentNode.id,
+      choice.id,
+      attemptTag
+    );
+  return roll2d6Check(check, statValue, modifiers, effectiveDice);
 }
 
 const ARCHETYPE_ITEM_KEYWORDS: Record<string, string[]> = {

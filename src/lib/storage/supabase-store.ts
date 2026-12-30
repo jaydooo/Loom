@@ -9,6 +9,7 @@ import { buildDefaultProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
 import {
   applyVoicesPatchToStory,
+  computeDraftRevisionKey,
   findIntroducingNodeIdForEntity,
   getCachedLocationArtUrl,
   isNodeCommitted,
@@ -82,6 +83,7 @@ interface NodeRow {
   generated_by: string;
   is_draft?: boolean | null;
   committed_at?: string | null;
+  parent_state_revision?: string | null;
   discoveries?: BranchDiscoveries | null;
   created_at: string;
 }
@@ -107,6 +109,9 @@ function rowToNode(row: NodeRow): StoryNode {
     generatedBy: row.generated_by,
     ...(typeof row.is_draft === "boolean" ? { isDraft: row.is_draft } : {}),
     ...(row.committed_at !== undefined ? { committedAt: row.committed_at } : {}),
+    ...(row.parent_state_revision
+      ? { parentStateRevision: row.parent_state_revision }
+      : {}),
     ...(row.discoveries ? { discoveries: row.discoveries } : {}),
     createdAt: row.created_at,
   };
@@ -134,6 +139,7 @@ function nodeToRow(storyId: string, node: StoryNode): NodeRow {
     generated_by: node.generatedBy,
     is_draft: typeof node.isDraft === "boolean" ? node.isDraft : null,
     committed_at: node.committedAt ?? null,
+    parent_state_revision: node.parentStateRevision ?? null,
     discoveries: node.discoveries ?? null,
     created_at: node.createdAt,
   };
@@ -357,11 +363,35 @@ export class SupabaseStoryStore implements StoryStore {
   async saveDraftNode(
     storyId: string,
     node: StoryNode,
-    options?: { replaceExisting?: boolean },
+    options?: { replaceExisting?: boolean; expectedParentRevision?: string },
     userId?: string
   ): Promise<StoryNode | null> {
     if (!(await this.verifyStoryOwner(storyId, userId))) {
       return null;
+    }
+
+    if (
+      node.parentNodeId &&
+      (options?.expectedParentRevision || node.parentStateRevision)
+    ) {
+      const fullStory = await this.getStory(storyId, userId);
+      if (!fullStory) return null;
+      const parentNode = fullStory.nodes[node.parentNodeId];
+      if (parentNode) {
+        const liveParentRevision = computeDraftRevisionKey(
+          fullStory,
+          parentNode,
+          fullStory.modelConfig
+        );
+        if (
+          (options?.expectedParentRevision &&
+            options.expectedParentRevision !== liveParentRevision) ||
+          (node.parentStateRevision &&
+            node.parentStateRevision !== liveParentRevision)
+        ) {
+          return null;
+        }
+      }
     }
 
     let nodeToSave: StoryNode = {
@@ -484,15 +514,40 @@ export class SupabaseStoryStore implements StoryStore {
       nodeId: string;
       mode: CommitMode;
       expectedParentNodeId?: string;
+      expectedParentRevision?: string;
     },
     userId?: string
   ): Promise<CommitNodeResult> {
+    let liveParentRevision: string | null = null;
+    if (params.mode === "advance") {
+      const preStory = await this.getStory(storyId, userId);
+      const targetNode = preStory?.nodes[params.nodeId];
+      if (
+        preStory &&
+        targetNode &&
+        !isNodeCommitted(preStory, targetNode) &&
+        targetNode.parentNodeId &&
+        targetNode.parentStateRevision
+      ) {
+        const parentNode = preStory.nodes[targetNode.parentNodeId];
+        if (parentNode) {
+          liveParentRevision = computeDraftRevisionKey(
+            preStory,
+            parentNode,
+            preStory.modelConfig
+          );
+        }
+      }
+    }
+
     const { data, error } = await this.client.rpc("loom_commit_node", {
       p_story_id: storyId,
       p_user_id: userId ?? null,
       p_node_id: params.nodeId,
       p_mode: params.mode,
       p_expected_parent_id: params.expectedParentNodeId ?? null,
+      p_expected_parent_revision: params.expectedParentRevision ?? null,
+      p_live_parent_revision: liveParentRevision,
     });
     if (error) {
       throw new Error(`Supabase commitNode failed: ${error.message}`);
@@ -502,7 +557,11 @@ export class SupabaseStoryStore implements StoryStore {
       | { status: "not_found" }
       | {
           status: "conflict";
-          reason: "cursor_mismatch" | "parent_mismatch" | "uncommitted_rewind_target";
+          reason:
+            | "cursor_mismatch"
+            | "parent_mismatch"
+            | "uncommitted_rewind_target"
+            | "stale_draft_revision";
           currentNodeId: string;
           visitedNodeIds: string[];
           updatedAt: string;

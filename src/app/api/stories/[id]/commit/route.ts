@@ -37,6 +37,7 @@ export async function POST(
       nodeId: parsed.data.nodeId,
       mode: parsed.data.mode ?? "advance",
       expectedParentNodeId: parsed.data.expectedParentNodeId,
+      expectedParentRevision: parsed.data.expectedParentRevision,
     },
     auth.user.id
   );
@@ -54,7 +55,9 @@ export async function POST(
         ? "This story moved forward in another tab or window. Reloading latest scene."
         : result.reason === "uncommitted_rewind_target"
           ? "Cannot rewind to an uncommitted draft."
-          : "This choice no longer matches the current scene.";
+          : result.reason === "stale_draft_revision"
+            ? "Your gear or stats changed before this choice locked in. Updating this scene."
+            : "This choice no longer matches the current scene.";
     return NextResponse.json(
       {
         error: message,

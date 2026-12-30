@@ -260,14 +260,24 @@ alter table public.story_nodes
 alter table public.story_nodes
   add column if not exists discoveries jsonb;
 
+-- Sprint 2B: Bind speculative drafts to the parent node's gameplay-state revision.
+-- Legacy rows remain NULL and stay fully readable and rewindable.
+alter table public.story_nodes
+  add column if not exists parent_state_revision text;
+
+drop function if exists public.loom_commit_node(text, uuid, text, text, text);
+
 -- Transactional node commit RPC: validates ownership, parent transition, cursor concurrency,
--- idempotency, and draft promotion inside one FOR UPDATE row lock.
+-- draft revision freshness (uncommitted advances only), idempotency, and draft promotion
+-- inside one FOR UPDATE row lock.
 create or replace function public.loom_commit_node(
   p_story_id text,
   p_user_id uuid,
   p_node_id text,
   p_mode text default 'advance',
-  p_expected_parent_id text default null
+  p_expected_parent_id text default null,
+  p_expected_parent_revision text default null,
+  p_live_parent_revision text default null
 )
 returns jsonb
 language plpgsql
@@ -372,6 +382,28 @@ begin
       'visitedNodeIds', v_visited,
       'updatedAt', v_story.updated_at
     );
+  end if;
+
+  if not v_already_committed then
+    if p_expected_parent_revision is not null and v_node.parent_state_revision is distinct from p_expected_parent_revision then
+      return jsonb_build_object(
+        'status', 'conflict',
+        'reason', 'stale_draft_revision',
+        'currentNodeId', v_story.current_node_id,
+        'visitedNodeIds', v_visited,
+        'updatedAt', v_story.updated_at
+      );
+    end if;
+
+    if p_live_parent_revision is not null and v_node.parent_state_revision is not null and v_node.parent_state_revision is distinct from p_live_parent_revision then
+      return jsonb_build_object(
+        'status', 'conflict',
+        'reason', 'stale_draft_revision',
+        'currentNodeId', v_story.current_node_id,
+        'visitedNodeIds', v_visited,
+        'updatedAt', v_story.updated_at
+      );
+    end if;
   end if;
 
   update public.story_nodes

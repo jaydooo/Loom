@@ -329,6 +329,12 @@ function createSimulatedSupabaseClient(options?: {
           const expectedParent = args.p_expected_parent_id
             ? String(args.p_expected_parent_id)
             : null;
+          const expectedParentRev = args.p_expected_parent_revision
+            ? String(args.p_expected_parent_revision)
+            : null;
+          const liveParentRev = args.p_live_parent_revision
+            ? String(args.p_live_parent_revision)
+            : null;
 
           const story = stories.get(storyId);
           if (!story || (userId && story.user_id !== userId)) {
@@ -424,6 +430,36 @@ function createSimulatedSupabaseClient(options?: {
               },
               error: null,
             };
+          }
+
+          if (!alreadyCommitted) {
+            const nodeRev = node.parent_state_revision
+              ? String(node.parent_state_revision)
+              : null;
+            if (expectedParentRev && nodeRev !== expectedParentRev) {
+              return {
+                data: {
+                  status: "conflict",
+                  reason: "stale_draft_revision",
+                  currentNodeId: story.current_node_id,
+                  visitedNodeIds: visited,
+                  updatedAt: story.updated_at,
+                },
+                error: null,
+              };
+            }
+            if (liveParentRev && nodeRev && nodeRev !== liveParentRev) {
+              return {
+                data: {
+                  status: "conflict",
+                  reason: "stale_draft_revision",
+                  currentNodeId: story.current_node_id,
+                  visitedNodeIds: visited,
+                  updatedAt: story.updated_at,
+                },
+                error: null,
+              };
+            }
           }
 
           node.is_draft = false;

@@ -1,18 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 2 (tasks 2A, 2B) authorized by Juan under Loom-Autonomous.md
-- State • IN PROGRESS
-- Boundary • No work on Sprint 3 without explicit approval from Juan
-- Updated • 2026-12-31 00:49 +02:00 · Antigravity (Helium execution)
-- Working copy • local branch `sprint-2a-branch-isolation`, base revision `8116ad6` (checkpointing 2A next)
-- Last verified • Sprint 2A complete & QA'd (32/32 offline tests, `tsc --noEmit`, `next build --webpack`, desktop 1470×802 & mobile 390×844 / 320×568 browser checks, 0 console/HTTP errors)
-- In progress • Checkpointing Sprint 2A, then starting Task 2B (revision-bound draft keys, deterministic attempt dice, visited history preservation, Saved vs live check badges)
+- Approved sprint • Sprint 2 (tasks 2A, 2B) — COMPLETE
+- State • AWAITING JUAN
+- Boundary • Do NOT begin Sprint 3 until Juan explicitly authorizes it
+- Updated • 2026-12-31 00:58 +02:00 · Antigravity (Helium execution)
+- Working copy • local branch `sprint-2a-branch-isolation`, commits `1a3a27e` (2A) + Sprint 2B commit (next step)
+- Last verified • Integrated Sprint 2 (2A + 2B): 43/43 offline tests pass, `tsc --noEmit` 0 errors, `next build --webpack` clean, live desktop (1470×802) & mobile (390×844 / 320×568) browser verification passed with 0 console errors and 0 HTTP ≥ 400
+- In progress • None (Sprint 2 complete and checkpointed locally)
 - Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched
-- Review • All 10 Sprint 2A QA defects resolved and verified; live Postgres/Supabase DB execution and two-tab live browser 409 resync remain untested locally
-- Checks • `npm test` (32/32 pass, 842ms), `npm run lint` (0 errors), `npm run build` (clean); SupabaseStoryStore verified via Postgres-faithful in-memory simulator (not live DB)
-- Next action • Commit Sprint 2A checkpoint, then write failing Task 2B regression tests in `tests/sprint-2b-gear-revisions.test.ts`
-- Limits • No live cloud DB, no paid/live provider scripts, no pushes or deployments
+- Review • 10 Sprint 2A QA defects + 3 Sprint 2B adversarial findings resolved and verified (Postgres `jsonb` key order in `failedWhiteChecks`, cross-visit unequip/re-equip client cache eviction, Settings `PATCH`-before-prefetch sequencing + silent `409` reload)
+- Checks • `npm test` (43/43 pass, 1180ms), `npm run lint` (0 errors), `npm run build` (clean); real `LocalFileStoryStore` + real route handlers (`prefetch`, `commit`, `narrate`, `character`); `SupabaseStoryStore` simulated only (NOT live Postgres DB)
+- Next action • Wait for Juan
+- Limits • Live PostgreSQL/Supabase execution of updated `supabase/schema.sql` RPCs (`loom_commit_node` 7-arg signature + `loom_upsert_art_cache`), live two-tab browser `409` UI resync, and real paid LLM/image/voice calls remain untested locally
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -125,11 +125,57 @@ Durable engineering record for future development sessions. Conversational updat
 3. **Default scroll position on very long mobile turns:** Because the dialogue feed auto-scrolls to the bottom of the active turn, a 945-character turn lands partway down the text on `390×844` / `320×568` (cleanly readable, heading clears portrait when scrolled to top).
 4. **Deferred to Sprint 2B:** Revision-keyed draft invalidation when equipping/unequipping gear and clicking a choice immediately.
 
+### Sprint 2B — Protect History During Gear Edits and Rerolls *(checkpointed on `sprint-2a-branch-isolation`)*
+
+#### Design Decision: Revision-Keyed Draft Stamp vs. Multi-Draft Rows per Choice
+- **Chosen design:** Stamp each speculative draft node with `parentStateRevision` (a deterministic dual-FNV-1a fingerprint computed by `computeDraftRevisionKey` over gameplay state only) while keeping the existing single draft row per `(parentNodeId, fromChoiceId)` unique index (`story_nodes_branch_unique`).
+- **Rejected alternative:** Storing multiple parallel uncommitted draft rows per `(parentNodeId, fromChoiceId, revision)`. Rejected because it breaks the existing DB unique constraint, complicates rewind/cache cleanup, and grows storage across exploratory gear toggling with no gameplay benefit once dice are attempt-locked.
+- **What enters `computeDraftRevisionKey`:** `parentNode.id`, `turn`, sorted normalized `stats`, canonical 6-slot `equipped`, sorted `inventory`, owned items' `slot`/`visualDetail`/sorted `statBonuses`, `conditionNote`, sorted `flags`, sorted `relationships`, tuple-serialized `failedWhiteChecks` (`[key, failedAtTurn, statAtFail, inventoryCountAtFail]`), sorted `spentRedChecks`, protagonist identity (`name`/`archetype`/`appearance`), active `voices` (`id`/`name`/`persona`/`startingLevel`), and writer/rules config (`textProvider`/`textModel`/`enableSkillChecks`).
+- **Explicitly excluded:** Voice/audio settings (`enableVoiceNarration`, `voiceProvider`, `voiceModel`, `voiceScope`, `voiceAutoPlay`, `narratorVoiceId`, `innerVoicesUseNarrator`), image/UI settings (`imageProvider`, `presentationMode`, `dialogueLayout`, `visualTheme`, `stepReveal`, `showLookaheadPips`, `mockLatencyMs`), and NPC `voiceAssignments`/`voiceProfile`.
+
+#### Intentional Unequip / Re-Equip & Deterministic Replay Rule
+- Toggling gear **off and back on inside a single Character Sheet visit** pauses speculative prefetch (`pauseAutoPrefetch={stateOpen || settingsOpen}`), preserves the existing revision cache and server draft untouched, and incurs zero regeneration or API spend.
+- Changing gear and closing the Character Sheet overwrites the server's draft row for the new revision and **evicts the replaced revision from the client cache** so later toggling back cleanly regenerates for the reverted loadout instead of hitting a stale `409`.
+- **Attempt-locked dice (`deriveAttemptDice`):** Raw `[die1, die2]` values are deterministically derived from `(story.id, story.createdAt, parentNode.id, choice.id, attemptTag)` using a Murmur3-avalanched dual-FNV-1a mix spanning all 36 pairs uniformly. Toggling gear or regenerating drafts **cannot reroll raw dice** (zero roll-scumming), while equipping `+1` gear genuinely shifts `totalBonus`, `oddsPercent` (e.g., `+4` -> `+5` vs `12` moves `42%` -> `58%`), and borderline pass/fail outcomes.
+- **Revisit vs. new timeline:** Revisiting an already-committed child skips revision checks completely, replays its exact saved `stateSnapshot`, `checkResult`, prose, and descendants untouched, and renders a muted **`Saved · Passed`**, **`Saved · Failed`**, or **`Visited`** badge in `DialogueTranscript` instead of a misleading live `%` badge.
+
+#### Files Added / Modified in Sprint 2B
+- **Added:** `tests/sprint-2b-gear-revisions.test.ts`
+- **Modified (14):** `src/lib/game/types.ts`, `src/lib/game/schema.ts`, `src/lib/game/checks.ts`, `src/lib/game/world-lineage.ts`, `src/lib/storage/types.ts`, `src/lib/storage/file-store.ts`, `src/lib/storage/supabase-store.ts`, `supabase/schema.sql`, `src/app/api/stories/[id]/prefetch/route.ts`, `src/app/api/stories/[id]/commit/route.ts`, `src/hooks/useLookaheadEngine.ts`, `src/components/StoryPlayer.tsx`, `src/components/DialogueTranscript.tsx`, `tests/sprint-2a-branch-isolation.test.ts` (+ `docs/loom-progress.md`).
+- **SQL migration note (`supabase/schema.sql`):** Added `parent_state_revision text` on `story_nodes` and dropped old 5-arg `loom_commit_node` overload before creating the 7-arg `loom_commit_node` (optional trailing default-null `p_expected_parent_revision`, `p_live_parent_revision`). Legacy rows with `parent_state_revision = NULL` remain readable, rewindable, and cleanly upgrade on draft replacement.
+
+#### Sprint 2B Adversarial Review Findings (All Fixed & Verified)
+1. **Postgres `jsonb` key-ordering mismatch in `failedWhiteChecks`:** Reproduced `rev-1t9qtaa-8yyws7 !== rev-1i7raki-1qj16mf` when object keys were reordered. Fixed by tuple-serializing `[key, failedAtTurn, statAtFail, inventoryCountAtFail]` in `computeDraftRevisionKey` + added `QA-2B` regression test.
+2. **Cross-visit unequip/re-equip stale client cache (`409` hazard):** Changing gear and closing Sheet overwrote the single server draft row, leaving the old revision stale in `revisionCacheRef`. Fixed by evicting prior revisions for `(parentId, choiceId)` whenever `startPrefetch` runs for a new revision.
+3. **Settings `PATCH`-before-prefetch race & `stale_draft_revision` reload:** `handleSaveModelConfig` now waits for server `PATCH` before updating React state for writer/rules changes; `pauseAutoPrefetch` covers `settingsOpen`; `409 stale_draft_revision` relies on `await loadStory({ silent: true })` instead of synchronously reading stale pre-reload state.
+
+#### Sprint 2 Acceptance Criteria Matrix
+| Criterion | Status | Evidence |
+|---|---|---|
+| 2A · 3-branch isolation (B -> A -> C), rewind isolates A & C, 10-voice slot cap preserved | **PASS** | Automated tests (both stores) + live browser checks |
+| 2A · Independent `promptHash`-guarded art cache & legacy pre-2A compatibility | **PASS** | Automated tests (both stores + `schema.sql` check) |
+| 2A · Stress: idempotent commit, `409` two-tab conflict, rewind guard, late draft, halfway failure | **PASS** (local + simulated) | Automated tests on real `LocalFileStoryStore` + simulated `SupabaseStoryStore` |
+| 2B · `+4` -> `+5` vs `12` (`42%` -> `58%`), late old draft rejected, stale commit blocked | **PASS** | Automated tests (both stores + real `prefetch`/`commit` routes) + live browser |
+| 2B · Ancestor gear edit preserves visited child, roll, inventory, prose & descendants | **PASS** | Automated tests (both stores) + live browser revisit after stowing coat |
+| 2B · Audio/voice/UI settings never invalidate drafts or buy a new roll | **PASS** | Automated test verifying identical revision key & `reuse` decision |
+| 2B · Attempt-locked dice (no unequip/re-equip roll-scum) + all 36 pairs covered | **PASS** | `deriveAttemptDice` automated test (600 samples -> 36/36 pairs) |
+| 2B · Clear UI separation between revisiting saved outcome & new timeline | **PASS** | Live browser desktop + `390×844` + `320×568` (`Saved · Failed` / `Visited` badges) |
+| Live PostgreSQL / Supabase DB RPC execution | **UNTESTED** | Simulated in-memory only; apply `supabase/schema.sql` to disposable DB before cloud use |
+| Two simultaneous live browser tabs `409` banner flow | **UNTESTED** | Covered at contract/store level only |
+
+#### Sprint 2B Verification Record
+- `npm test && npm run lint && npm run build`: **43/43 tests pass** (`1180.66ms`), `tsc --noEmit` 0 errors, `next build --webpack` clean.
+- Live integrated browser QA (`http://127.0.0.1:3197/play/qa-sprint2-integrated`, disposable temp dir, mock provider, 0 console errors, 0 HTTP ≥ 400):
+  - `1470×802`: `42%` -> wear `Salt-Stiffened Oilskin` -> `58%` -> immediate click resolved `IRON NERVE[Challenging: Failure · 3+1+5=9]` with coat worn (`Warden Solis (-1)` only, no `Dr. Sable` / `Dockside Clinic` / `Old Coastal Road`).
+  - Reload persisted exact roll receipt & coat.
+  - Chronicle rewind -> Choice 1 switched to `SAVED · FAILED` -> stowed coat -> revisited Choice 1 -> original `3+1+5=9` roll & worn coat preserved untouched.
+  - Rewound again -> chose unvisited Choice 3 while coat stowed -> `Submerged Causeway / Margin Notes` with `No outer coat` and only `Maren Vance (+1)`.
+  - `390×844` & `320×568`: zero horizontal overflow (`350px` / `280px` panel match); screenshot saved at `browser_evidence/43fabd90-70b7-4434-8106-686266c03b51/final_step_30.png`.
+
 ---
 
-## Next Planned Task
+## Next Planned Task (NOT YET AUTHORIZED)
 
-**Sprint 2B · Protect history during gear edits and rerolls** (do not start until Sprint 2A checkpoint decision is approved):
-- Bind draft generation/lookup/commit to a state/gear revision key so changing gear and immediately picking an option delivers matching prose, gear, and odds.
-- Preserve visited descendant history when editing gear on an ancestor node.
-- Ensure non-gameplay settings (e.g., audio volume) never invalidate drafts or trigger new rolls.
+**Sprint 3 · Make RPG rules explainable (tasks 3A, 3B)** — Wait for Juan's explicit approval before starting:
+- **3A · One coat, one item:** Precedence for explicit starting gear/empty slots, stable item identity, avoid duplicate coats from generated descriptions while keeping legitimate loot and identical display names.
+- **3B · Make bonuses and retries explainable:** Persistent obstacle IDs, timeline-scoped failed/spent checks, relevant clue/skill unlock conditions (no socks reopening ledger checks), explicit target NPC trust, explicit item effects, common rules path, all 36 dice pairs verified.

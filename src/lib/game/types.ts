@@ -349,7 +349,8 @@ export type CommitMode = "advance" | "rewind";
 export type CommitConflictReason =
   | "cursor_mismatch"
   | "parent_mismatch"
-  | "uncommitted_rewind_target";
+  | "uncommitted_rewind_target"
+  | "stale_draft_revision";
 
 export type CommitNodeResult =
   | {
@@ -394,6 +395,8 @@ export interface StoryNode {
   /** `true` while speculative; `false` once committed. Absent on legacy pre-2A nodes. */
   isDraft?: boolean;
   committedAt?: string | null;
+  /** Revision fingerprint of the parent node's gameplay state when this draft was generated. */
+  parentStateRevision?: string;
   /** Characters, locations, and voices introduced on this branch node only. */
   discoveries?: BranchDiscoveries;
 }

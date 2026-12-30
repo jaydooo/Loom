@@ -10,6 +10,7 @@ import { resolveProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
 import {
   applyVoicesPatchToStory,
+  computeDraftRevisionKey,
   findIntroducingNodeIdForEntity,
   isNodeCommitted,
   resolveActiveWorld,
@@ -204,12 +205,34 @@ export class LocalFileStoryStore implements StoryStore {
   async saveDraftNode(
     storyId: string,
     node: StoryNode,
-    options?: { replaceExisting?: boolean },
+    options?: { replaceExisting?: boolean; expectedParentRevision?: string },
     _userId?: string
   ): Promise<StoryNode | null> {
     return this.withStoryLock(storyId, async () => {
       const story = await this.readStoryRaw(storyId);
       if (!story) return null;
+
+      if (
+        node.parentNodeId &&
+        (options?.expectedParentRevision || node.parentStateRevision)
+      ) {
+        const parentNode = story.nodes[node.parentNodeId];
+        if (parentNode) {
+          const liveParentRevision = computeDraftRevisionKey(
+            story,
+            parentNode,
+            story.modelConfig
+          );
+          if (
+            (options?.expectedParentRevision &&
+              options.expectedParentRevision !== liveParentRevision) ||
+            (node.parentStateRevision &&
+              node.parentStateRevision !== liveParentRevision)
+          ) {
+            return null;
+          }
+        }
+      }
 
       let nodeToSave: StoryNode = {
         ...node,
@@ -247,6 +270,7 @@ export class LocalFileStoryStore implements StoryStore {
       nodeId: string;
       mode: CommitMode;
       expectedParentNodeId?: string;
+      expectedParentRevision?: string;
     },
     _userId?: string
   ): Promise<CommitNodeResult> {
@@ -335,6 +359,42 @@ export class LocalFileStoryStore implements StoryStore {
           visitedNodeIds: story.visitedNodeIds,
           updatedAt: story.updatedAt,
         };
+      }
+
+      // Revision validation applies ONLY to uncommitted drafts (starting a new timeline).
+      // Revisiting an already-committed node preserves its original roll, gear, and descendants.
+      if (!alreadyCommitted) {
+        if (
+          params.expectedParentRevision !== undefined &&
+          node.parentStateRevision !== params.expectedParentRevision
+        ) {
+          return {
+            status: "conflict",
+            reason: "stale_draft_revision",
+            currentNodeId: story.currentNodeId,
+            visitedNodeIds: story.visitedNodeIds,
+            updatedAt: story.updatedAt,
+          };
+        }
+        if (node.parentNodeId && node.parentStateRevision) {
+          const parentNode = story.nodes[node.parentNodeId];
+          if (parentNode) {
+            const liveParentRevision = computeDraftRevisionKey(
+              story,
+              parentNode,
+              story.modelConfig
+            );
+            if (node.parentStateRevision !== liveParentRevision) {
+              return {
+                status: "conflict",
+                reason: "stale_draft_revision",
+                currentNodeId: story.currentNodeId,
+                visitedNodeIds: story.visitedNodeIds,
+                updatedAt: story.updatedAt,
+              };
+            }
+          }
+        }
       }
 
       const now = new Date().toISOString();

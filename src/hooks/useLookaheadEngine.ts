@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
-import { isCachedBranchStaleForChecksMode } from "@/lib/game/checks";
-import { isNodeCommitted } from "@/lib/game/world-lineage";
+import {
+  computeDraftRevisionKey,
+  isNodeCommitted,
+} from "@/lib/game/world-lineage";
 import type {
   CheckRollResult,
   CommitMode,
@@ -17,6 +19,7 @@ export type BranchStatus = "idle" | "generating" | "ready" | "error";
 export interface BranchState {
   status: BranchStatus;
   nodeId?: string;
+  parentStateRevision?: string;
   checkResult?: CheckRollResult;
   error?: string;
   durationMs?: number;
@@ -27,8 +30,10 @@ interface PrefetchPayload {
   nodeId?: string;
   parentNodeId?: string;
   choiceId?: string;
+  parentStateRevision?: string;
   checkResult?: CheckRollResult;
   cached?: boolean;
+  code?: string;
   error?: string;
 }
 
@@ -36,60 +41,75 @@ interface UseLookaheadEngineOptions {
   story: Story | null;
   currentNode: StoryNode | null;
   modelConfig: ModelConfig | null;
+  pauseAutoPrefetch?: boolean;
   onCommitChoice: (params: {
     nodeId: string;
     mode: CommitMode;
     expectedParentNodeId: string;
+    expectedParentRevision?: string;
   }) => Promise<void>;
 }
 
 function findCommittedChild(
   story: Story,
   parentNodeId: string,
-  choiceId: string,
-  enableSkillChecks: boolean
+  choiceId: string
 ): StoryNode | undefined {
-  const existing = Object.values(story.nodes).find(
+  return Object.values(story.nodes).find(
     (node) =>
       node.parentNodeId === parentNodeId &&
       node.fromChoiceId === choiceId &&
       isNodeCommitted(story, node)
   );
-  if (!existing) return undefined;
-  if (
-    isCachedBranchStaleForChecksMode(
-      existing,
-      story.visitedNodeIds,
-      enableSkillChecks
-    )
-  ) {
-    return undefined;
-  }
-  return existing;
+}
+
+function makeRevisionCacheKey(
+  nodeId: string,
+  choiceId: string,
+  revision: string
+): string {
+  return `${nodeId}::${choiceId}::${revision}`;
 }
 
 export function useLookaheadEngine({
   story,
   currentNode,
   modelConfig,
+  pauseAutoPrefetch = false,
   onCommitChoice,
 }: UseLookaheadEngineOptions) {
   const [branchMap, setBranchMap] = useState<Record<string, BranchState>>({});
   const [pendingChoiceId, setPendingChoiceId] = useState<string | null>(null);
   const [abortedCount, setAbortedCount] = useState<number>(0);
 
-  const controllersRef = useRef<Map<string, AbortController>>(new Map());
-  const promisesRef = useRef<Map<string, Promise<PrefetchPayload | null>>>(
-    new Map()
+  const activeRevision = useMemo(
+    () =>
+      story && currentNode && modelConfig
+        ? computeDraftRevisionKey(story, currentNode, modelConfig)
+        : null,
+    [story, currentNode, modelConfig]
   );
+
+  const controllersRef = useRef<Map<string, AbortController>>(new Map());
+  const promisesRef = useRef<
+    Map<string, { revision: string; promise: Promise<PrefetchPayload | null> }>
+  >(new Map());
+  const revisionCacheRef = useRef<Map<string, BranchState>>(new Map());
   const pendingChoiceRef = useRef<string | null>(null);
   const committingRef = useRef(false);
   const activeNodeIdRef = useRef<string | null>(null);
+  const activeRevisionRef = useRef<string | null>(null);
   const branchMapRef = useRef<Record<string, BranchState>>({});
+  const storyIdRef = useRef<string | null>(null);
 
   branchMapRef.current = branchMap;
   pendingChoiceRef.current = pendingChoiceId;
   activeNodeIdRef.current = currentNode?.id ?? null;
+  activeRevisionRef.current = activeRevision;
+  if (story?.id !== storyIdRef.current) {
+    storyIdRef.current = story?.id ?? null;
+    revisionCacheRef.current.clear();
+  }
 
   const abortAllExcept = useCallback((keepChoiceId?: string) => {
     let cancelled = 0;
@@ -111,22 +131,62 @@ export function useLookaheadEngine({
     (
       choiceId: string,
       forceFreshNodeId?: string,
-      options?: { force?: boolean; configOverride?: ModelConfig }
+      options?: {
+        force?: boolean;
+        configOverride?: ModelConfig;
+        revisionOverride?: string;
+      }
     ) => {
       const effectiveConfig = options?.configOverride ?? modelConfig;
       if (!story || !currentNode || !effectiveConfig) return;
       const parentId = forceFreshNodeId ?? currentNode.id;
+      const capturedRevision =
+        options?.revisionOverride ??
+        (options?.configOverride
+          ? computeDraftRevisionKey(story, currentNode, effectiveConfig)
+          : activeRevisionRef.current);
+      if (!capturedRevision) return;
 
-      // Avoid double-launching an active request for the same choice (unless forced).
-      if (controllersRef.current.has(choiceId) && !options?.force) return;
+      // Avoid double-launching an active request for the same choice + revision (unless forced).
+      const existingFlight = promisesRef.current.get(choiceId);
+      if (
+        controllersRef.current.has(choiceId) &&
+        existingFlight?.revision === capturedRevision &&
+        !options?.force
+      ) {
+        return existingFlight.promise;
+      }
+
+      if (controllersRef.current.has(choiceId)) {
+        const old = controllersRef.current.get(choiceId);
+        if (old && !old.signal.aborted) old.abort();
+        controllersRef.current.delete(choiceId);
+        promisesRef.current.delete(choiceId);
+      }
 
       const controller = new AbortController();
       controllersRef.current.set(choiceId, controller);
       const startedAt = performance.now();
 
+      // The server keeps one draft row per (parentId, choiceId). Once we send a
+      // request for a different revision, drop any evicted revision from local cache
+      // so toggling gear back later cleanly re-fetches instead of hitting 409.
+      const branchCachePrefix = `${parentId}::${choiceId}::`;
+      for (const cachedKey of Array.from(revisionCacheRef.current.keys())) {
+        if (
+          cachedKey.startsWith(branchCachePrefix) &&
+          cachedKey !== makeRevisionCacheKey(parentId, choiceId, capturedRevision)
+        ) {
+          revisionCacheRef.current.delete(cachedKey);
+        }
+      }
+
       setBranchMap((prev) => ({
         ...prev,
-        [choiceId]: { status: "generating" },
+        [choiceId]: {
+          status: "generating",
+          parentStateRevision: capturedRevision,
+        },
       }));
 
       const promise = (async (): Promise<PrefetchPayload | null> => {
@@ -141,6 +201,7 @@ export function useLookaheadEngine({
               parentNodeId: parentId,
               choiceId,
               modelConfig: effectiveConfig,
+              expectedParentRevision: capturedRevision,
               ...(options?.force ? { force: true } : {}),
             }),
             signal: controller.signal,
@@ -148,24 +209,40 @@ export function useLookaheadEngine({
 
           const data = (await response.json()) as PrefetchPayload;
           if (!response.ok || !data.nodeId) {
+            if (response.status === 409 && data.code === "stale_draft_revision") {
+              return null;
+            }
             throw new Error(data.error || `Request failed (${response.status})`);
           }
 
           const durationMs = Math.round(performance.now() - startedAt);
+          const resolvedRev = data.parentStateRevision ?? capturedRevision;
 
-          if (controller.signal.aborted || activeNodeIdRef.current !== parentId) {
+          if (
+            controller.signal.aborted ||
+            activeNodeIdRef.current !== parentId ||
+            activeRevisionRef.current !== capturedRevision ||
+            resolvedRev !== capturedRevision
+          ) {
             return null;
           }
 
+          const readyState: BranchState = {
+            status: "ready",
+            nodeId: data.nodeId,
+            parentStateRevision: resolvedRev,
+            checkResult: data.checkResult,
+            durationMs,
+            cached: data.cached,
+          };
+          revisionCacheRef.current.set(
+            makeRevisionCacheKey(parentId, choiceId, resolvedRev),
+            readyState
+          );
+
           setBranchMap((prev) => ({
             ...prev,
-            [choiceId]: {
-              status: "ready",
-              nodeId: data.nodeId,
-              checkResult: data.checkResult,
-              durationMs,
-              cached: data.cached,
-            },
+            [choiceId]: readyState,
           }));
 
           return data;
@@ -177,7 +254,10 @@ export function useLookaheadEngine({
             return null;
           }
 
-          if (activeNodeIdRef.current !== parentId) {
+          if (
+            activeNodeIdRef.current !== parentId ||
+            activeRevisionRef.current !== capturedRevision
+          ) {
             return null;
           }
 
@@ -187,6 +267,7 @@ export function useLookaheadEngine({
             ...prev,
             [choiceId]: {
               status: "error",
+              parentStateRevision: capturedRevision,
               error: message,
             },
           }));
@@ -202,19 +283,19 @@ export function useLookaheadEngine({
         }
       })();
 
-      promisesRef.current.set(choiceId, promise);
+      promisesRef.current.set(choiceId, { revision: capturedRevision, promise });
       return promise;
     },
     [story, currentNode, modelConfig]
   );
 
-  // Kick off parallel Depth-1 lookahead whenever the active node changes.
+  // Kick off parallel Depth-1 lookahead whenever the active node or gameplay-state revision changes.
   useEffect(() => {
     abortAllExcept();
     setPendingChoiceId(null);
     committingRef.current = false;
 
-    if (!story || !currentNode || !modelConfig) {
+    if (!story || !currentNode || !modelConfig || !activeRevision) {
       setBranchMap({});
       return;
     }
@@ -222,14 +303,8 @@ export function useLookaheadEngine({
     const initial: Record<string, BranchState> = {};
     const toFetch: string[] = [];
 
-    const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
     for (const choice of currentNode.choices) {
-      const existing = findCommittedChild(
-        story,
-        currentNode.id,
-        choice.id,
-        enableSkillChecks
-      );
+      const existing = findCommittedChild(story, currentNode.id, choice.id);
       if (existing) {
         initial[choice.id] = {
           status: "ready",
@@ -238,47 +313,87 @@ export function useLookaheadEngine({
           durationMs: 0,
           cached: true,
         };
-      } else {
-        initial[choice.id] = { status: "idle" };
-        toFetch.push(choice.id);
+        continue;
       }
+
+      const cachedForRev = revisionCacheRef.current.get(
+        makeRevisionCacheKey(currentNode.id, choice.id, activeRevision)
+      );
+      if (cachedForRev?.status === "ready" && cachedForRev.nodeId) {
+        initial[choice.id] = cachedForRev;
+        continue;
+      }
+
+      initial[choice.id] = {
+        status: "idle",
+        parentStateRevision: activeRevision,
+      };
+      toFetch.push(choice.id);
     }
 
     setBranchMap(initial);
 
-    for (const choiceId of toFetch) {
-      void startPrefetch(choiceId, currentNode.id);
+    if (!pauseAutoPrefetch) {
+      for (const choiceId of toFetch) {
+        void startPrefetch(choiceId, currentNode.id, {
+          revisionOverride: activeRevision,
+        });
+      }
     }
 
     return () => {
       abortAllExcept();
     };
-    // Intentionally keyed on currentNode.id so state updates don't restart lookahead loops.
+    // Intentionally keyed on story ID, node ID, gameplay revision, and sheet pause state so
+    // non-gameplay tweaks (audio volume, theme, voice casting) never restart lookahead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [story?.id, currentNode?.id]);
+  }, [story?.id, currentNode?.id, activeRevision, pauseAutoPrefetch]);
 
   const selectChoice = useCallback(
     async (choiceId: string) => {
       if (!story || !currentNode || committingRef.current) return;
 
+      const parentNodeId = currentNode.id;
+
+      // Revisiting an already-committed child replays the saved timeline cleanly with no revision check.
+      const committedInStory = findCommittedChild(story, parentNodeId, choiceId);
+      if (committedInStory) {
+        abortAllExcept(choiceId);
+        committingRef.current = true;
+        setPendingChoiceId(choiceId);
+        try {
+          await onCommitChoice({
+            nodeId: committedInStory.id,
+            mode: "advance",
+            expectedParentNodeId: parentNodeId,
+          });
+        } finally {
+          committingRef.current = false;
+          setPendingChoiceId(null);
+        }
+        return;
+      }
+
+      const capturedRevision = activeRevisionRef.current;
+      if (!capturedRevision) return;
+
       // Cancel all sibling branches immediately to save tokens & latency.
       abortAllExcept(choiceId);
 
-      const parentNodeId = currentNode.id;
       let targetNodeId: string | undefined;
-
       const currentState = branchMapRef.current[choiceId];
-      if (currentState?.status === "ready" && currentState.nodeId) {
+      if (
+        currentState?.status === "ready" &&
+        currentState.nodeId &&
+        currentState.parentStateRevision === capturedRevision
+      ) {
         targetNodeId = currentState.nodeId;
       } else {
-        const committedInStory = findCommittedChild(
-          story,
-          parentNodeId,
-          choiceId,
-          modelConfig?.enableSkillChecks ?? true
+        const cachedForRev = revisionCacheRef.current.get(
+          makeRevisionCacheKey(parentNodeId, choiceId, capturedRevision)
         );
-        if (committedInStory) {
-          targetNodeId = committedInStory.id;
+        if (cachedForRev?.status === "ready" && cachedForRev.nodeId) {
+          targetNodeId = cachedForRev.nodeId;
         }
       }
 
@@ -286,48 +401,65 @@ export function useLookaheadEngine({
       setPendingChoiceId(choiceId);
       try {
         if (!targetNodeId) {
+          const existingFlight = promisesRef.current.get(choiceId);
           const inFlight =
-            promisesRef.current.get(choiceId) ??
-            startPrefetch(choiceId, parentNodeId);
+            existingFlight && existingFlight.revision === capturedRevision
+              ? existingFlight.promise
+              : startPrefetch(choiceId, parentNodeId, {
+                  revisionOverride: capturedRevision,
+                });
           const result = await inFlight;
           if (
             !result?.nodeId ||
-            activeNodeIdRef.current !== parentNodeId
+            activeNodeIdRef.current !== parentNodeId ||
+            activeRevisionRef.current !== capturedRevision ||
+            (result.parentStateRevision &&
+              result.parentStateRevision !== capturedRevision)
           ) {
             return;
           }
           targetNodeId = result.nodeId;
         }
 
-        if (activeNodeIdRef.current !== parentNodeId) return;
+        if (
+          activeNodeIdRef.current !== parentNodeId ||
+          activeRevisionRef.current !== capturedRevision
+        ) {
+          return;
+        }
 
         await onCommitChoice({
           nodeId: targetNodeId,
           mode: "advance",
           expectedParentNodeId: parentNodeId,
+          expectedParentRevision: capturedRevision,
         });
       } finally {
         committingRef.current = false;
         setPendingChoiceId(null);
       }
     },
-    [story, currentNode, modelConfig, abortAllExcept, onCommitChoice, startPrefetch]
+    [story, currentNode, abortAllExcept, onCommitChoice, startPrefetch]
   );
 
   const retryFailed = useCallback(() => {
-    if (!currentNode) return;
+    if (!currentNode || !activeRevisionRef.current) return;
     for (const choice of currentNode.choices) {
       const state = branchMapRef.current[choice.id];
       if (!state || state.status === "error" || state.status === "idle") {
-        void startPrefetch(choice.id, currentNode.id);
+        void startPrefetch(choice.id, currentNode.id, {
+          revisionOverride: activeRevisionRef.current,
+        });
       }
     }
   }, [currentNode, startPrefetch]);
 
   const retryChoice = useCallback(
     (choiceId: string) => {
-      if (!currentNode) return;
-      void startPrefetch(choiceId, currentNode.id);
+      if (!currentNode || !activeRevisionRef.current) return;
+      void startPrefetch(choiceId, currentNode.id, {
+        revisionOverride: activeRevisionRef.current,
+      });
     },
     [currentNode, startPrefetch]
   );
@@ -339,20 +471,16 @@ export function useLookaheadEngine({
       setPendingChoiceId(null);
       committingRef.current = false;
 
-      const effectiveEnableChecks =
-        configOverride?.enableSkillChecks ??
-        modelConfig?.enableSkillChecks ??
-        true;
+      const targetRevision = configOverride
+        ? computeDraftRevisionKey(story, currentNode, configOverride)
+        : activeRevisionRef.current;
+      if (!targetRevision) return;
+
       const nextState: Record<string, BranchState> = {};
       const toFetch: string[] = [];
 
       for (const choice of currentNode.choices) {
-        const existing = findCommittedChild(
-          story,
-          currentNode.id,
-          choice.id,
-          effectiveEnableChecks
-        );
+        const existing = findCommittedChild(story, currentNode.id, choice.id);
         if (existing) {
           nextState[choice.id] = {
             status: "ready",
@@ -362,7 +490,13 @@ export function useLookaheadEngine({
             cached: true,
           };
         } else {
-          nextState[choice.id] = { status: "generating" };
+          revisionCacheRef.current.delete(
+            makeRevisionCacheKey(currentNode.id, choice.id, targetRevision)
+          );
+          nextState[choice.id] = {
+            status: "generating",
+            parentStateRevision: targetRevision,
+          };
           toFetch.push(choice.id);
         }
       }
@@ -372,16 +506,18 @@ export function useLookaheadEngine({
         void startPrefetch(choiceId, currentNode.id, {
           force: true,
           configOverride,
+          revisionOverride: targetRevision,
         });
       }
     },
-    [story, currentNode, modelConfig, abortAllExcept, startPrefetch]
+    [story, currentNode, abortAllExcept, startPrefetch]
   );
 
   return {
     branchMap,
     pendingChoiceId,
     abortedCount,
+    activeRevision,
     selectChoice,
     retryFailed,
     retryChoice,
