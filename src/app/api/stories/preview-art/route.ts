@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
 import { composeAppearanceFromTraits, inferItemMeta } from "@/lib/game/protagonist";
@@ -15,6 +16,7 @@ import type {
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   const auth = await getAuthContext();
@@ -31,8 +33,14 @@ export async function POST(request: Request) {
 
   const parsed = PreviewArtRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid preview art request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid preview art request (${detail}).`
+          : "Invalid preview art request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -236,6 +244,7 @@ export async function POST(request: Request) {
     }
     const message =
       err instanceof Error ? err.message : "Failed to paint preview artwork.";
+    console.error("[api/stories/preview-art] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

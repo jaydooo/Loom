@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { generateSessionZeroTurn } from "@/lib/ai/story-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { SessionZeroChatRequestSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   const auth = await getAuthContext();
@@ -23,8 +25,14 @@ export async function POST(request: Request) {
 
   const parsed = SessionZeroChatRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid Session Zero request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid Session Zero request (${detail}).`
+          : "Invalid Session Zero request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -104,6 +112,7 @@ export async function POST(request: Request) {
       err instanceof Error
         ? err.message
         : "Failed to run Session Zero GM turn.";
+    console.error("[api/stories/session-zero] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

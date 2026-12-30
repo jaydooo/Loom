@@ -194,6 +194,7 @@ export function resolveTextModel(
         name: "openrouter",
         baseURL: "https://openrouter.ai/api/v1",
         apiKey: getOpenRouterApiKey(apiKeyOverride),
+        supportsStructuredOutputs: true,
         headers: {
           "X-Title": "Loom CYOA",
         },

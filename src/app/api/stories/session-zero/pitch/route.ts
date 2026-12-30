@@ -4,12 +4,14 @@ import {
   generateCharacterPitch,
   generateWorldPitch,
 } from "@/lib/ai/story-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { SessionZeroPitchRequestSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   const auth = await getAuthContext();
@@ -26,8 +28,14 @@ export async function POST(request: Request) {
 
   const parsed = SessionZeroPitchRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid Session Zero pitch request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid Session Zero pitch request (${detail}).`
+          : "Invalid Session Zero pitch request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -143,6 +151,7 @@ export async function POST(request: Request) {
       err instanceof Error
         ? err.message
         : "Failed to run Session Zero pitch.";
+    console.error("[api/stories/session-zero/pitch] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

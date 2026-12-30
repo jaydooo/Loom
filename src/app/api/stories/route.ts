@@ -6,6 +6,7 @@ import { computeLoadoutSignature } from "@/lib/game/protagonist";
 import type { Story } from "@/lib/game/types";
 import { generateOpening } from "@/lib/ai/story-generator";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import {
   estimateImageCostUsd,
@@ -14,6 +15,7 @@ import {
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 function isSafeAssetUrl(url?: string): url is string {
   if (!url) return false;
@@ -52,8 +54,14 @@ export async function POST(request: Request) {
 
   const parsed = CreateStorySchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid story request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid story request (${detail}).`
+          : "Invalid story request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -388,6 +396,7 @@ export async function POST(request: Request) {
     }
     const message =
       err instanceof Error ? err.message : "Failed to create story.";
+    console.error("[api/stories] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

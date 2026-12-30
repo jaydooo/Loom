@@ -68,21 +68,21 @@ export const LLMInnerVoiceStatSchema = z
   .describe("Exact voice id from this story's inner voices list.");
 
 export const StoryVoiceSchema = z.object({
-  id: z.string().min(1).max(60),
-  name: z.string().trim().min(1).max(40),
-  persona: z.string().trim().max(220),
+  id: z.string().min(1).max(80),
+  name: z.string().trim().min(1).max(60),
+  persona: z.string().trim().max(500),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   startingLevel: z.number().int().min(1).max(8),
-  visualPrompt: z.string().trim().max(400).optional(),
+  visualPrompt: z.string().trim().max(800).optional(),
   portraitUrl: z.string().max(2000000).optional(),
 });
 
 export const CustomVoiceInputSchema = z.object({
-  name: z.string().trim().min(1).max(40),
-  persona: z.string().trim().max(220).optional(),
+  name: z.string().trim().min(1).max(60),
+  persona: z.string().trim().max(500).optional(),
   color: z.string().max(16).optional(),
   startingLevel: z.number().int().min(1).max(8).optional(),
-  visualPrompt: z.string().trim().max(400).optional(),
+  visualPrompt: z.string().trim().max(800).optional(),
   portraitUrl: z.string().max(2000000).optional(),
 });
 
@@ -326,20 +326,20 @@ export const WorldToneDialsSchema = z.object({
 export const CastModeSchema = z.enum(["gm-auto", "custom"]);
 
 export const EquippedLoadoutInputSchema = z.object({
-  head: z.string().trim().max(80).nullable().optional(),
-  outerwear: z.string().trim().max(80).nullable().optional(),
-  outfit: z.string().trim().max(80).nullable().optional(),
-  accessory: z.string().trim().max(80).nullable().optional(),
-  leftHand: z.string().trim().max(80).nullable().optional(),
-  rightHand: z.string().trim().max(80).nullable().optional(),
+  head: z.string().trim().max(160).nullable().optional(),
+  outerwear: z.string().trim().max(160).nullable().optional(),
+  outfit: z.string().trim().max(160).nullable().optional(),
+  accessory: z.string().trim().max(160).nullable().optional(),
+  leftHand: z.string().trim().max(160).nullable().optional(),
+  rightHand: z.string().trim().max(160).nullable().optional(),
 });
 
 export const StoryCastSeedSchema = z.object({
-  id: z.string().max(60).optional(),
-  name: z.string().trim().min(1).max(80),
-  role: z.string().trim().max(100).optional(),
-  bio: z.string().trim().max(400).optional(),
-  visualPrompt: z.string().trim().max(400).optional(),
+  id: z.string().max(80).optional(),
+  name: z.string().trim().min(1).max(120),
+  role: z.string().trim().max(160).optional(),
+  bio: z.string().trim().max(800).optional(),
+  visualPrompt: z.string().trim().max(1000).optional(),
   accentColor: z.string().max(16).optional(),
   relationship: StartingRelationshipSchema.optional(),
 });
@@ -361,22 +361,22 @@ export const ProtagonistTraitsSchema = z.object({
 });
 
 export const ArtVibeCandidateSchema = z.object({
-  id: z.string().trim().min(1).max(80),
-  name: z.string().trim().min(1).max(100),
-  tagline: z.string().trim().min(1).max(320),
-  artStyle: z.string().trim().min(1).max(400),
+  id: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(140),
+  tagline: z.string().trim().min(1).max(500),
+  artStyle: z.string().trim().min(1).max(1000),
   palette: z.array(z.string().max(16)).max(6),
   imageUrl: z.string().max(2000000).optional(),
   demoArtKey: z.string().max(60).optional(),
 });
 
 export const ArtVibesRequestSchema = z.object({
-  title: z.string().trim().max(100),
-  genre: z.string().trim().max(80),
-  premise: z.string().trim().max(1200),
-  locationName: z.string().trim().max(100).optional(),
-  locationDescription: z.string().trim().max(400).optional(),
-  userNote: z.string().trim().max(600).optional(),
+  title: z.string().trim().max(160),
+  genre: z.string().trim().max(140),
+  premise: z.string().trim().max(2500),
+  locationName: z.string().trim().max(160).optional(),
+  locationDescription: z.string().trim().max(1000).optional(),
+  userNote: z.string().trim().max(1000).optional(),
   likedCandidate: ArtVibeCandidateSchema.optional(),
   count: z.number().int().min(1).max(4).optional(),
   modelConfig: ModelConfigSchema,
@@ -397,50 +397,50 @@ export const LLMArtVibesReplySchema = z.object({
 });
 
 export const StoryProtagonistSeedSchema = z.object({
-  name: z.string().trim().max(80).optional(),
-  archetype: z.string().trim().max(100).optional(),
-  flaw: z.string().trim().max(120).optional(),
-  appearance: z.string().trim().max(450).optional(),
-  visualPrompt: z.string().trim().max(500).optional(),
+  name: z.string().trim().max(120).optional(),
+  archetype: z.string().trim().max(160).optional(),
+  flaw: z.string().trim().max(240).optional(),
+  appearance: z.string().trim().max(1200).optional(),
+  visualPrompt: z.string().trim().max(1200).optional(),
   traits: ProtagonistTraitsSchema.optional(),
-  conditionNote: z.string().trim().max(240).optional(),
-  goalOrSecret: z.string().trim().max(350).optional(),
-  startingGear: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
+  conditionNote: z.string().trim().max(500).optional(),
+  goalOrSecret: z.string().trim().max(800).optional(),
+  startingGear: z.array(z.string().trim().min(1).max(160)).max(8).optional(),
   startingEquipped: EquippedLoadoutInputSchema.optional(),
 });
 
 export const StoryBlueprintSchema = z.object({
-  openingHook: z.string().trim().min(1).max(800),
-  directorNotes: z.string().trim().max(1000).optional(),
+  openingHook: z.string().trim().min(1).max(1600),
+  directorNotes: z.string().trim().max(2000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
   castMode: CastModeSchema.optional(),
   location: z.object({
-    id: z.string().trim().min(1).max(60),
-    name: z.string().trim().min(1).max(100),
-    description: z.string().trim().min(1).max(400),
-    visualPrompt: z.string().trim().min(1).max(500),
+    id: z.string().trim().min(1).max(80),
+    name: z.string().trim().min(1).max(160),
+    description: z.string().trim().min(1).max(1000),
+    visualPrompt: z.string().trim().min(1).max(1200),
     moodColor: z.string().max(16),
   }),
   protagonist: z.object({
-    name: z.string().trim().min(1).max(80),
-    archetype: z.string().trim().min(1).max(100),
-    flaw: z.string().trim().max(120).optional(),
-    appearance: z.string().trim().min(1).max(450),
-    visualPrompt: z.string().trim().min(1).max(500),
+    name: z.string().trim().min(1).max(120),
+    archetype: z.string().trim().min(1).max(160),
+    flaw: z.string().trim().max(240).optional(),
+    appearance: z.string().trim().min(1).max(1200),
+    visualPrompt: z.string().trim().min(1).max(1200),
     traits: ProtagonistTraitsSchema.optional(),
-    conditionNote: z.string().trim().max(240),
-    goalOrSecret: z.string().trim().max(350).optional(),
-    startingGear: z.array(z.string().trim().min(1).max(80)).max(8),
+    conditionNote: z.string().trim().max(500),
+    goalOrSecret: z.string().trim().max(800).optional(),
+    startingGear: z.array(z.string().trim().min(1).max(160)).max(8),
     startingEquipped: EquippedLoadoutInputSchema.optional(),
   }),
   cast: z
     .array(
       z.object({
-        id: z.string().trim().min(1).max(60),
-        name: z.string().trim().min(1).max(80),
-        role: z.string().trim().min(1).max(100),
-        bio: z.string().trim().min(1).max(400),
-        visualPrompt: z.string().trim().min(1).max(400),
+        id: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(1).max(120),
+        role: z.string().trim().min(1).max(160),
+        bio: z.string().trim().min(1).max(800),
+        visualPrompt: z.string().trim().min(1).max(1000),
         accentColor: z.string().max(16),
         relationship: StartingRelationshipSchema,
       })
@@ -450,8 +450,8 @@ export const StoryBlueprintSchema = z.object({
   gmQuestions: z
     .array(
       z.object({
-        question: z.string().trim().min(1).max(240),
-        suggestion: z.string().trim().min(1).max(240),
+        question: z.string().trim().min(1).max(400),
+        suggestion: z.string().trim().min(1).max(400),
       })
     )
     .max(4),
@@ -539,30 +539,30 @@ export const SessionZeroMessageSchema = z.object({
 });
 
 export const WorldSeedOptionSchema = z.object({
-  id: z.string().trim().min(1).max(80),
-  title: z.string().trim().min(1).max(100),
-  genre: z.string().trim().min(1).max(80),
-  pitch: z.string().trim().min(1).max(600),
-  openingHook: z.string().trim().min(1).max(800),
-  locationName: z.string().trim().min(1).max(100),
-  locationDescription: z.string().trim().min(1).max(400),
-  locationVisualPrompt: z.string().trim().min(1).max(500),
+  id: z.string().trim().min(1).max(100),
+  title: z.string().trim().min(1).max(160),
+  genre: z.string().trim().min(1).max(140),
+  pitch: z.string().trim().min(1).max(1500),
+  openingHook: z.string().trim().min(1).max(1600),
+  locationName: z.string().trim().min(1).max(160),
+  locationDescription: z.string().trim().min(1).max(1000),
+  locationVisualPrompt: z.string().trim().min(1).max(1200),
   moodColor: z.string().max(16),
-  artStyle: z.string().trim().min(1).max(400),
+  artStyle: z.string().trim().min(1).max(1000),
   toneDials: WorldToneDialsSchema,
-  directorNotes: z.string().trim().max(1000).optional(),
+  directorNotes: z.string().trim().max(2000).optional(),
 });
 
 export const CharacterConceptOptionSchema = z.object({
-  id: z.string().trim().min(1).max(80),
-  name: z.string().trim().min(1).max(80),
-  archetype: z.string().trim().min(1).max(100),
-  flaw: z.string().trim().max(120),
-  appearance: z.string().trim().min(1).max(450),
-  visualPrompt: z.string().trim().min(1).max(500),
+  id: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(120),
+  archetype: z.string().trim().min(1).max(160),
+  flaw: z.string().trim().max(240),
+  appearance: z.string().trim().min(1).max(1200),
+  visualPrompt: z.string().trim().min(1).max(1200),
   traits: ProtagonistTraitsSchema.optional(),
-  conditionNote: z.string().trim().max(240),
-  goalOrSecret: z.string().trim().max(350),
+  conditionNote: z.string().trim().max(500),
+  goalOrSecret: z.string().trim().max(800),
   startingEquipped: EquippedLoadoutInputSchema,
   voices: z.array(StoryVoiceSchema).min(1).max(10),
 });
@@ -643,12 +643,12 @@ export const SessionZeroPitchRequestSchema = z.discriminatedUnion("stage", [
 
 export const SessionZeroChatRequestSchema = z.object({
   messages: z.array(SessionZeroMessageSchema).min(1).max(24),
-  title: z.string().trim().max(100),
-  genre: z.string().trim().max(80),
-  premise: z.string().trim().max(1200),
-  artStyle: z.string().trim().max(400),
-  openingHook: z.string().trim().max(800).optional(),
-  directorNotes: z.string().trim().max(1000).optional(),
+  title: z.string().trim().max(160),
+  genre: z.string().trim().max(140),
+  premise: z.string().trim().max(2500),
+  artStyle: z.string().trim().max(1000),
+  openingHook: z.string().trim().max(1600).optional(),
+  directorNotes: z.string().trim().max(2000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
   castMode: CastModeSchema.optional(),
   protagonistSeed: StoryProtagonistSeedSchema.optional(),
@@ -660,58 +660,58 @@ export const SessionZeroChatRequestSchema = z.object({
 
 export const PreviewArtRequestSchema = z.object({
   kind: z.enum(["protagonist", "location", "voice"]),
-  title: z.string().trim().max(100),
-  genre: z.string().trim().max(80),
-  premise: z.string().trim().max(1200).optional(),
-  artStyle: z.string().trim().min(1).max(400),
+  title: z.string().trim().max(160),
+  genre: z.string().trim().max(140),
+  premise: z.string().trim().max(2500).optional(),
+  artStyle: z.string().trim().min(1).max(1000),
   demoArtHint: z.string().trim().max(60).optional(),
   protagonist: z
     .object({
-      name: z.string().trim().max(80),
-      archetype: z.string().trim().max(100),
-      appearance: z.string().trim().max(450),
-      visualPrompt: z.string().trim().max(500).optional(),
+      name: z.string().trim().max(120),
+      archetype: z.string().trim().max(160),
+      appearance: z.string().trim().max(1200),
+      visualPrompt: z.string().trim().max(1200).optional(),
       traits: ProtagonistTraitsSchema.optional(),
-      conditionNote: z.string().trim().max(240).optional(),
+      conditionNote: z.string().trim().max(500).optional(),
       equipped: EquippedLoadoutInputSchema.optional(),
     })
     .optional(),
   location: z
     .object({
-      id: z.string().trim().max(60),
-      name: z.string().trim().max(100),
-      description: z.string().trim().max(400),
-      visualPrompt: z.string().trim().max(500).optional(),
+      id: z.string().trim().max(80),
+      name: z.string().trim().max(160),
+      description: z.string().trim().max(1000),
+      visualPrompt: z.string().trim().max(1200).optional(),
       moodColor: z.string().max(16).optional(),
       mood: SceneMoodSchema.optional(),
     })
     .optional(),
   voice: z
     .object({
-      id: z.string().trim().min(1).max(60),
-      name: z.string().trim().min(1).max(40),
-      persona: z.string().trim().max(220),
+      id: z.string().trim().min(1).max(80),
+      name: z.string().trim().min(1).max(60),
+      persona: z.string().trim().max(500),
       color: z.string().max(16),
-      visualPrompt: z.string().trim().max(400).optional(),
+      visualPrompt: z.string().trim().max(800).optional(),
     })
     .optional(),
   modelConfig: ModelConfigSchema,
 });
 
 export const BlueprintRequestSchema = z.object({
-  title: z.string().trim().min(1).max(100),
-  genre: z.string().trim().min(1).max(80),
-  premise: z.string().trim().min(10).max(1200),
-  artStyle: z.string().trim().min(1).max(400),
-  openingHook: z.string().trim().max(800).optional(),
-  directorNotes: z.string().trim().max(1000).optional(),
+  title: z.string().trim().min(1).max(160),
+  genre: z.string().trim().min(1).max(140),
+  premise: z.string().trim().min(10).max(2500),
+  artStyle: z.string().trim().min(1).max(1000),
+  openingHook: z.string().trim().max(1600).optional(),
+  directorNotes: z.string().trim().max(2000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
   castMode: CastModeSchema.optional(),
   protagonistSeed: StoryProtagonistSeedSchema.optional(),
   castSeeds: z.array(StoryCastSeedSchema).max(6).optional(),
   customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
   existingBlueprint: StoryBlueprintSchema.optional(),
-  refinementNote: z.string().trim().max(600).optional(),
+  refinementNote: z.string().trim().max(1000).optional(),
   rerollSection: z
     .enum(["all", "protagonist", "cast", "voices", "hook"])
     .optional(),
@@ -719,14 +719,14 @@ export const BlueprintRequestSchema = z.object({
 });
 
 export const CreateStorySchema = z.object({
-  title: z.string().min(1).max(100),
-  genre: z.string().min(1).max(80),
-  premise: z.string().min(10).max(1200),
-  artStyle: z.string().min(1).max(400),
+  title: z.string().min(1).max(160),
+  genre: z.string().min(1).max(140),
+  premise: z.string().min(10).max(2500),
+  artStyle: z.string().min(1).max(1000),
   modelConfig: ModelConfigSchema,
   customVoices: z.array(CustomVoiceInputSchema).max(10).optional(),
-  openingHook: z.string().trim().max(800).optional(),
-  directorNotes: z.string().trim().max(1000).optional(),
+  openingHook: z.string().trim().max(1600).optional(),
+  directorNotes: z.string().trim().max(2000).optional(),
   toneDials: WorldToneDialsSchema.optional(),
   castMode: CastModeSchema.optional(),
   protagonistSeed: StoryProtagonistSeedSchema.optional(),

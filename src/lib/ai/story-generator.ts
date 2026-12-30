@@ -66,8 +66,14 @@ import type {
   StoryBlueprint,
   StoryNode,
   StoryVoice,
+  TextProviderId,
   WorldSeedOption,
 } from "../game/types";
+import {
+  coerceJsonForSchema,
+  extractJsonObject,
+  hasMeaningfulContent,
+} from "./json-repair";
 import {
   buildMockArtVibes,
   buildMockBlueprint,
@@ -79,53 +85,16 @@ import {
 } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
 
-export function extractJsonObject(raw: string): unknown {
-  let text = raw.trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) {
-    text = fenced[1].trim();
-  }
+export { extractJsonObject };
 
-  const start = text.indexOf("{");
-  if (start === -1) {
-    throw new Error("Model response did not contain a JSON object.");
-  }
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let end = -1;
-
-  for (let i = start; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
-    }
-  }
-
-  if (end === -1) {
-    throw new Error("Model response contained an unclosed JSON object.");
-  }
-
-  return JSON.parse(text.slice(start, end + 1)) as unknown;
+function clampText(
+  str: string | undefined | null,
+  max: number,
+  fallback = ""
+): string {
+  const clean = (str ?? "").trim();
+  const value = clean || fallback;
+  return value.length > max ? value.slice(0, max).trimEnd() : value;
 }
 
 function isNonRetryableModelError(err: unknown, abortSignal?: AbortSignal): boolean {
@@ -198,19 +167,111 @@ function extractTextUsage(result: {
   };
 }
 
+const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+
+function extractErrorText(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const candidate = (err as { text?: unknown }).text;
+  return typeof candidate === "string" && candidate.trim().length > 0
+    ? candidate
+    : null;
+}
+
+function extractErrorUsage(err: unknown): TextUsageMetrics | null {
+  if (!err || typeof err !== "object") return null;
+  const usage = (err as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== "object") return null;
+  return extractTextUsage({
+    usage: usage as Parameters<typeof extractTextUsage>[0]["usage"],
+    providerMetadata: (
+      err as { providerMetadata?: Record<string, unknown> }
+    ).providerMetadata,
+  });
+}
+
 async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   model,
+  provider,
   system,
   prompt,
   schema,
   abortSignal,
+  maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS,
 }: {
   model: LanguageModel;
+  provider?: TextProviderId;
   system: string;
   prompt: string;
   schema: T;
   abortSignal?: AbortSignal;
+  maxOutputTokens?: number;
 }): Promise<{ data: z.infer<T>; usage: TextUsageMetrics }> {
+  const tryRecoverFromText = (rawText: string): z.infer<T> => {
+    const parsedJson = extractJsonObject(rawText);
+    const coerced = coerceJsonForSchema(parsedJson, schema);
+    if (!hasMeaningfulContent(coerced)) {
+      throw new Error("Model response returned empty structured content.");
+    }
+    return coerced;
+  };
+
+  const jsonSchema = JSON.stringify(z.toJSONSchema(schema));
+  const schemaSystem = `${system}\n\nIMPORTANT: Return ONLY a single valid JSON object matching the requested JSON Schema. Do not wrap in commentary, thinking tags, or markdown.`;
+  const schemaPrompt = `${prompt}\n\nRespond ONLY with a single raw JSON object conforming strictly to this JSON Schema:\n${jsonSchema}`;
+
+  const useJsonModeFirst = provider === "custom" || provider === "runware";
+
+  if (useJsonModeFirst) {
+    try {
+      const result = await generateText({
+        model,
+        system: schemaSystem,
+        prompt: schemaPrompt,
+        output: Output.json(),
+        maxOutputTokens,
+        abortSignal,
+      });
+      const recovered = tryRecoverFromText(result.text);
+      return {
+        data: recovered,
+        usage: extractTextUsage(result),
+      };
+    } catch (primaryErr) {
+      if (isNonRetryableModelError(primaryErr, abortSignal)) {
+        throw primaryErr;
+      }
+      const errText = extractErrorText(primaryErr);
+      if (errText) {
+        try {
+          const recovered = tryRecoverFromText(errText);
+          return {
+            data: recovered,
+            usage: extractErrorUsage(primaryErr) ?? {
+              inputTokens: 0,
+              outputTokens: 0,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+            },
+          };
+        } catch {
+          // Fall through to plain JSON retry.
+        }
+      }
+
+      const fallbackResult = await generateText({
+        model,
+        system: schemaSystem,
+        prompt: `${schemaPrompt}\n\nEnsure valid minified JSON with double-quoted keys, exact camelCase property names, and no trailing commas or truncation.`,
+        maxOutputTokens,
+        abortSignal,
+      });
+      return {
+        data: tryRecoverFromText(fallbackResult.text),
+        usage: extractTextUsage(fallbackResult),
+      };
+    }
+  }
+
   try {
     const result = await generateText({
       model,
@@ -219,6 +280,7 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       output: Output.object({
         schema,
       }),
+      maxOutputTokens,
       abortSignal,
     });
     return {
@@ -230,17 +292,34 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       throw primaryErr;
     }
 
-    const jsonSchema = JSON.stringify(z.toJSONSchema(schema));
+    const errText = extractErrorText(primaryErr);
+    if (errText) {
+      try {
+        const recovered = tryRecoverFromText(errText);
+        return {
+          data: recovered,
+          usage: extractErrorUsage(primaryErr) ?? {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+          },
+        };
+      } catch {
+        // Fall through to plain JSON retry.
+      }
+    }
+
     const fallbackResult = await generateText({
       model,
-      system: `${system}\n\nIMPORTANT: Return ONLY a single valid JSON object matching the requested JSON Schema. Do not wrap in commentary or markdown.`,
-      prompt: `${prompt}\n\nRespond ONLY with a single raw JSON object conforming strictly to this JSON Schema:\n${jsonSchema}`,
+      system: schemaSystem,
+      prompt: `${schemaPrompt}\n\nEnsure valid JSON with exact camelCase property names and no trailing commas or truncation.`,
+      maxOutputTokens,
       abortSignal,
     });
 
-    const parsedJson = extractJsonObject(fallbackResult.text);
     return {
-      data: schema.parse(parsedJson),
+      data: tryRecoverFromText(fallbackResult.text),
       usage: extractTextUsage(fallbackResult),
     };
   }
@@ -431,6 +510,7 @@ export async function generateStoryBlueprint(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system:
       "You are the Session Zero Story Architect for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Draft vivid, grounded, cohesive characters, hooks, and bespoke inner voices — never generic RPG filler.",
     prompt: buildBlueprintPrompt(input),
@@ -454,67 +534,88 @@ export async function generateStoryBlueprint(
   );
 
   const normalizedDraft: StoryBlueprint = {
-    openingHook:
-      input.openingHook?.trim() ||
-      data.openingHook?.trim() ||
-      input.premise.trim(),
+    openingHook: clampText(
+      input.openingHook || data.openingHook,
+      1550,
+      clampText(input.premise, 1550, "A tense opening moment breaks the silence.")
+    ),
     ...(input.directorNotes?.trim()
-      ? { directorNotes: input.directorNotes.trim() }
+      ? { directorNotes: clampText(input.directorNotes, 1950) }
       : {}),
     location: {
       id: slugifyVoiceId(data.location.id || data.location.name || "start-loc"),
-      name: data.location.name.trim() || "Starting Location",
-      description: data.location.description.trim() || input.premise.slice(0, 180),
-      visualPrompt:
-        data.location.visualPrompt.trim() ||
-        `${data.location.name}. ${data.location.description}`,
+      name: clampText(data.location.name, 150, "Starting Location"),
+      description: clampText(
+        data.location.description,
+        950,
+        clampText(input.premise, 180, "An atmospheric opening room.")
+      ),
+      visualPrompt: clampText(
+        data.location.visualPrompt,
+        1150,
+        `${data.location.name}. ${data.location.description}`
+      ),
       moodColor: normalizeHexColor(data.location.moodColor),
     },
     protagonist: {
-      name:
-        input.protagonistSeed?.name?.trim() ||
-        data.protagonist.name.trim() ||
-        "The Drifter",
-      archetype:
-        input.protagonistSeed?.archetype?.trim() ||
-        data.protagonist.archetype.trim() ||
-        "Investigator",
-      appearance:
-        input.protagonistSeed?.appearance?.trim() ||
-        data.protagonist.appearance.trim() ||
-        "Weathered bearing and sharp, watchful eyes.",
-      visualPrompt:
-        input.protagonistSeed?.visualPrompt?.trim() ||
-        data.protagonist.visualPrompt.trim() ||
-        data.protagonist.appearance.trim() ||
-        "Expressive impasto oil-painted full-body portrait",
-      conditionNote:
-        data.protagonist.conditionNote.trim() || "Steady, alert, and watchful.",
+      name: clampText(
+        input.protagonistSeed?.name || data.protagonist.name,
+        115,
+        "The Drifter"
+      ),
+      archetype: clampText(
+        input.protagonistSeed?.archetype || data.protagonist.archetype,
+        150,
+        "Investigator"
+      ),
+      appearance: clampText(
+        input.protagonistSeed?.appearance || data.protagonist.appearance,
+        1150,
+        "Weathered bearing and sharp, watchful eyes."
+      ),
+      visualPrompt: clampText(
+        input.protagonistSeed?.visualPrompt ||
+          data.protagonist.visualPrompt ||
+          data.protagonist.appearance,
+        1150,
+        "Expressive impasto oil-painted full-body portrait"
+      ),
+      conditionNote: clampText(
+        data.protagonist.conditionNote,
+        480,
+        "Steady, alert, and watchful."
+      ),
       ...(input.protagonistSeed?.goalOrSecret?.trim() ||
       data.protagonist.goalOrSecret?.trim()
         ? {
-            goalOrSecret:
-              input.protagonistSeed?.goalOrSecret?.trim() ||
-              data.protagonist.goalOrSecret?.trim(),
+            goalOrSecret: clampText(
+              input.protagonistSeed?.goalOrSecret || data.protagonist.goalOrSecret,
+              750
+            ),
           }
         : {}),
       startingGear:
         input.protagonistSeed?.startingGear &&
         input.protagonistSeed.startingGear.length > 0
-          ? input.protagonistSeed.startingGear.slice(0, 6)
+          ? input.protagonistSeed.startingGear
+              .map((g) => clampText(g, 150))
+              .filter(Boolean)
+              .slice(0, 6)
           : data.protagonist.startingGear
-              .map((g) => g.trim())
+              .map((g) => clampText(g, 150))
               .filter(Boolean)
               .slice(0, 6),
     },
     cast: data.cast.slice(0, 4).map((c, idx) => ({
       id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
-      name: c.name.trim() || `Contact ${idx + 1}`,
-      role: c.role.trim() || "Witness",
-      bio: c.bio.trim() || "Keeps their real motives close.",
-      visualPrompt:
-        c.visualPrompt.trim() ||
-        `${c.name}, ${c.role}. Impasto oil-painted bust portrait`,
+      name: clampText(c.name, 115, `Contact ${idx + 1}`),
+      role: clampText(c.role, 150, "Witness"),
+      bio: clampText(c.bio, 760, "Keeps their real motives close."),
+      visualPrompt: clampText(
+        c.visualPrompt,
+        950,
+        `${c.name}, ${c.role}. Impasto oil-painted bust portrait`
+      ),
       accentColor: normalizeHexColor(
         c.accentColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
       ),
@@ -523,7 +624,11 @@ export async function generateStoryBlueprint(
     voices: baseVoices.length >= 2 ? baseVoices : CLASSIC_DEFAULT_VOICES,
     gmQuestions: data.gmQuestions
       .filter((q) => q.question.trim() && q.suggestion.trim())
-      .slice(0, 3),
+      .slice(0, 3)
+      .map((q) => ({
+        question: clampText(q.question, 380),
+        suggestion: clampText(q.suggestion, 380),
+      })),
   };
 
   // Preserve untouched sections when player requested a partial re-roll.
@@ -581,6 +686,7 @@ export async function generateArtVibes(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system:
       "You are the Art Director for Loom, a literary CYOA / semi-visual novel. Craft cohesive, concrete, strikingly distinct visual art directions ready for image generation models.",
     prompt: buildArtVibesPrompt(input),
@@ -611,9 +717,9 @@ export async function generateArtVibes(
       }
       return {
         id,
-        name: c.name.trim() || `Visual Direction ${idx + 1}`,
-        tagline: c.tagline.trim() || "Distinct painterly visual direction.",
-        artStyle: c.artStyle.trim().slice(0, 390),
+        name: clampText(c.name, 120, `Visual Direction ${idx + 1}`),
+        tagline: clampText(c.tagline, 400, "Distinct painterly visual direction."),
+        artStyle: clampText(c.artStyle, 900, "Atmospheric painted literary illustration."),
         palette,
         demoArtKey: demoKeys[idx % demoKeys.length],
       };
@@ -664,6 +770,7 @@ export async function generateWorldPitch(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system:
       "You are the imaginative tabletop Game Master opening Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Pitch 5 sharply distinct, atmospheric worlds with zero cliché filler.",
     prompt: buildWorldPitchPrompt(input),
@@ -681,31 +788,47 @@ export async function generateWorldPitch(
       n += 1;
     }
     seenIds.add(uniqueId);
+    const trimmedNotes = clampText(s.directorNotes, 1800);
     return {
       id: uniqueId,
-      title: s.title.trim() || `World ${idx + 1}`,
-      genre: s.genre.trim() || "Literary Fiction",
-      pitch: s.pitch.trim() || s.openingHook.trim() || "A tense story waiting to unfold.",
-      openingHook: s.openingHook.trim() || s.pitch.trim() || "An uneasy silence breaks.",
-      locationName: s.locationName.trim() || "Opening Location",
-      locationDescription:
-        s.locationDescription.trim() || s.pitch.trim().slice(0, 180),
-      locationVisualPrompt:
-        s.locationVisualPrompt.trim() ||
-        `${s.locationName}. Expressive impasto oil painting`,
+      title: clampText(s.title, 140, `World ${idx + 1}`),
+      genre: clampText(s.genre, 120, "Literary Fiction"),
+      pitch: clampText(
+        s.pitch || s.openingHook,
+        1200,
+        "A tense story waiting to unfold."
+      ),
+      openingHook: clampText(
+        s.openingHook || s.pitch,
+        1400,
+        "An uneasy silence breaks."
+      ),
+      locationName: clampText(s.locationName, 140, "Opening Location"),
+      locationDescription: clampText(
+        s.locationDescription,
+        800,
+        clampText(s.pitch, 180, "An atmospheric opening setting.")
+      ),
+      locationVisualPrompt: clampText(
+        s.locationVisualPrompt,
+        1000,
+        `${clampText(s.locationName, 120)}. Expressive impasto oil painting`
+      ),
       moodColor: normalizeHexColor(
         s.moodColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
       ),
-      artStyle:
-        s.artStyle.trim() ||
-        "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits",
+      artStyle: clampText(
+        s.artStyle,
+        900,
+        "Expressive impasto oil-on-canvas painting, heavy palette-knife brushwork, rich atmospheric lighting, painterly character portraits"
+      ),
       toneDials: {
         pacing: s.pacing,
         darkness: s.darkness,
         proseStyle: s.proseStyle,
         openingStyle: s.openingStyle,
       },
-      ...(s.directorNotes.trim() ? { directorNotes: s.directorNotes.trim() } : {}),
+      ...(trimmedNotes ? { directorNotes: trimmedNotes } : {}),
     };
   });
 
@@ -787,6 +910,7 @@ export async function generateCharacterPitch(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system:
       "You are the collaborative tabletop Game Master in Act 2 of Session Zero for Loom, a literary CYOA inspired by Disco Elysium. Pitch 5 flawed, vivid, deeply playable protagonists native to the chosen world.",
     prompt: buildCharacterPitchPrompt(input),
@@ -808,7 +932,7 @@ export async function generateCharacterPitch(
       seenIds.add(uniqueId);
       const equipped: Partial<EquippedLoadout> = {};
       for (const entry of c.startingEquipped ?? []) {
-        equipped[entry.slot] = entry.itemName.trim();
+        equipped[entry.slot] = clampText(entry.itemName, 140);
       }
       const normVoices = normalizeStoryVoices(
         c.voices.length > 0 ? c.voices : CLASSIC_DEFAULT_VOICES,
@@ -817,19 +941,29 @@ export async function generateCharacterPitch(
 
       return {
         id: uniqueId,
-        name: c.name.trim() || `Protagonist ${idx + 1}`,
-        archetype: c.archetype.trim() || "Investigator",
-        flaw: c.flaw.trim() || "Haunted Past",
-        appearance:
-          c.appearance.trim() ||
-          "Weathered bearing and sharp, watchful eyes.",
-        visualPrompt:
-          c.visualPrompt.trim() ||
-          c.appearance.trim() ||
-          "Full-body impasto oil-painted portrait",
-        conditionNote: c.conditionNote.trim() || "Steady, alert, and watchful.",
-        goalOrSecret:
-          c.goalOrSecret.trim() || "Carries something nobody else can know.",
+        name: clampText(c.name, 100, `Protagonist ${idx + 1}`),
+        archetype: clampText(c.archetype, 140, "Investigator"),
+        flaw: clampText(c.flaw, 200, "Haunted Past"),
+        appearance: clampText(
+          c.appearance,
+          1000,
+          "Weathered bearing and sharp, watchful eyes."
+        ),
+        visualPrompt: clampText(
+          c.visualPrompt || c.appearance,
+          1000,
+          "Full-body impasto oil-painted portrait"
+        ),
+        conditionNote: clampText(
+          c.conditionNote,
+          450,
+          "Steady, alert, and watchful."
+        ),
+        goalOrSecret: clampText(
+          c.goalOrSecret,
+          700,
+          "Carries something nobody else can know."
+        ),
         startingEquipped: equipped,
         voices: capVoiceLevelsToBudget(
           normVoices.length >= 2 ? normVoices : CLASSIC_DEFAULT_VOICES,
@@ -899,6 +1033,7 @@ export async function generateSessionZeroTurn(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system:
       "You are the collaborative tabletop Game Master running Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Reply sharply and naturally while updating the structured story folio JSON.",
     prompt: buildSessionZeroPrompt(input),
@@ -912,10 +1047,10 @@ export async function generateSessionZeroTurn(
 
   const equipped: Partial<EquippedLoadout> = {};
   for (const entry of data.protagonist.startingEquipped ?? []) {
-    equipped[entry.slot] = entry.itemName.trim();
+    equipped[entry.slot] = clampText(entry.itemName, 140);
   }
   const startingGear = Object.values(equipped)
-    .map((v) => v?.trim() || "")
+    .map((v) => clampText(v, 140))
     .filter(Boolean)
     .slice(0, 8);
 
@@ -942,12 +1077,14 @@ export async function generateSessionZeroTurn(
       ? []
       : data.cast.slice(0, 6).map((c, idx) => ({
           id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
-          name: c.name.trim() || `Contact ${idx + 1}`,
-          role: c.role.trim() || "Witness",
-          bio: c.bio.trim() || "Keeps their real motives close.",
-          visualPrompt:
-            c.visualPrompt.trim() ||
-            `${c.name}, ${c.role}. Impasto oil-painted bust portrait`,
+          name: clampText(c.name, 115, `Contact ${idx + 1}`),
+          role: clampText(c.role, 150, "Witness"),
+          bio: clampText(c.bio, 760, "Keeps their real motives close."),
+          visualPrompt: clampText(
+            c.visualPrompt,
+            950,
+            `${c.name}, ${c.role}. Impasto oil-painted bust portrait`
+          ),
           accentColor: normalizeHexColor(
             c.accentColor || VOICE_PALETTE[idx % VOICE_PALETTE.length]
           ),
@@ -955,57 +1092,79 @@ export async function generateSessionZeroTurn(
         }));
 
   const blueprint: StoryBlueprint = {
-    openingHook:
-      data.openingHook.trim() ||
-      prev?.openingHook ||
-      input.openingHook?.trim() ||
-      input.premise.trim() ||
-      "A tense opening moment breaks the silence.",
+    openingHook: clampText(
+      data.openingHook || prev?.openingHook || input.openingHook || input.premise,
+      1550,
+      "A tense opening moment breaks the silence."
+    ),
     ...(input.directorNotes?.trim() || prev?.directorNotes
-      ? { directorNotes: input.directorNotes?.trim() || prev?.directorNotes }
+      ? {
+          directorNotes: clampText(
+            input.directorNotes || prev?.directorNotes,
+            1950
+          ),
+        }
       : {}),
     toneDials,
     castMode,
     location: {
       id: slugifyVoiceId(data.location.id || data.location.name || "start-loc"),
-      name: data.location.name.trim() || prev?.location.name || "Starting Location",
-      description:
-        data.location.description.trim() ||
-        prev?.location.description ||
-        "An atmospheric opening room.",
-      visualPrompt:
-        data.location.visualPrompt.trim() ||
-        prev?.location.visualPrompt ||
-        `${data.location.name}. Impasto oil painting`,
+      name: clampText(
+        data.location.name || prev?.location.name,
+        150,
+        "Starting Location"
+      ),
+      description: clampText(
+        data.location.description || prev?.location.description,
+        950,
+        "An atmospheric opening room."
+      ),
+      visualPrompt: clampText(
+        data.location.visualPrompt || prev?.location.visualPrompt,
+        1150,
+        `${data.location.name}. Impasto oil painting`
+      ),
       moodColor: normalizeHexColor(data.location.moodColor),
     },
     protagonist: {
-      name: data.protagonist.name.trim() || prev?.protagonist.name || "The Drifter",
-      archetype:
-        data.protagonist.archetype.trim() ||
-        prev?.protagonist.archetype ||
-        "Investigator",
+      name: clampText(
+        data.protagonist.name || prev?.protagonist.name,
+        115,
+        "The Drifter"
+      ),
+      archetype: clampText(
+        data.protagonist.archetype || prev?.protagonist.archetype,
+        150,
+        "Investigator"
+      ),
       ...(data.protagonist.flaw.trim() || prev?.protagonist.flaw
-        ? { flaw: data.protagonist.flaw.trim() || prev?.protagonist.flaw }
+        ? {
+            flaw: clampText(data.protagonist.flaw || prev?.protagonist.flaw, 220),
+          }
         : {}),
-      appearance:
-        data.protagonist.appearance.trim() ||
-        prev?.protagonist.appearance ||
-        "Weathered bearing and watchful eyes.",
-      visualPrompt:
-        data.protagonist.visualPrompt.trim() ||
-        prev?.protagonist.visualPrompt ||
-        data.protagonist.appearance.trim() ||
-        "Full-body impasto oil-painted portrait",
-      conditionNote:
-        data.protagonist.conditionNote.trim() ||
-        prev?.protagonist.conditionNote ||
-        "Steady and watchful.",
+      appearance: clampText(
+        data.protagonist.appearance || prev?.protagonist.appearance,
+        1150,
+        "Weathered bearing and watchful eyes."
+      ),
+      visualPrompt: clampText(
+        data.protagonist.visualPrompt ||
+          prev?.protagonist.visualPrompt ||
+          data.protagonist.appearance,
+        1150,
+        "Full-body impasto oil-painted portrait"
+      ),
+      conditionNote: clampText(
+        data.protagonist.conditionNote || prev?.protagonist.conditionNote,
+        480,
+        "Steady and watchful."
+      ),
       ...(data.protagonist.goalOrSecret.trim() || prev?.protagonist.goalOrSecret
         ? {
-            goalOrSecret:
-              data.protagonist.goalOrSecret.trim() ||
-              prev?.protagonist.goalOrSecret,
+            goalOrSecret: clampText(
+              data.protagonist.goalOrSecret || prev?.protagonist.goalOrSecret,
+              750
+            ),
           }
         : {}),
       startingGear:
@@ -1025,7 +1184,7 @@ export async function generateSessionZeroTurn(
       .slice(0, 3)
       .map((suggestion) => ({
         question: "Continue shaping",
-        suggestion: suggestion.trim(),
+        suggestion: clampText(suggestion, 380),
       })),
     ...(prev?.previewProtagonistUrl
       ? { previewProtagonistUrl: prev.previewProtagonistUrl }
@@ -1071,6 +1230,7 @@ export async function generateOpening(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildOpeningPrompt(input, enableSkillChecks),
     schema: OpeningBeatSchema,
@@ -1402,6 +1562,7 @@ export async function generateBeat(
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
+    provider: modelConfig.textProvider,
     system: NARRATIVE_SYSTEM_PROMPT,
     prompt: buildContinuationPrompt(
       story,

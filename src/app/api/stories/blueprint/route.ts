@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { generateStoryBlueprint } from "@/lib/ai/story-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { BlueprintRequestSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   const auth = await getAuthContext();
@@ -23,8 +25,14 @@ export async function POST(request: Request) {
 
   const parsed = BlueprintRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid blueprint request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid blueprint request (${detail}).`
+          : "Invalid blueprint request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -94,6 +102,7 @@ export async function POST(request: Request) {
     }
     const message =
       err instanceof Error ? err.message : "Failed to draft story blueprint.";
+    console.error("[api/stories/blueprint] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

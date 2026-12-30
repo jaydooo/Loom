@@ -214,6 +214,43 @@ function pickDifferentQuip(pool: string[], previous: string): string {
   return source[Math.floor(Math.random() * source.length)];
 }
 
+function clampClient(value: string | undefined | null, max: number): string {
+  const clean = (value ?? "").trim();
+  return clean.length > max ? clean.slice(0, max).trimEnd() : clean;
+}
+
+type ClientApiErrorBody = {
+  error?: string;
+  issues?: Array<{ path?: Array<string | number>; message?: string }>;
+};
+
+function formatClientApiError(
+  res: Response,
+  data: ClientApiErrorBody,
+  fallback: string
+): string {
+  if (typeof data.error === "string" && data.error.trim()) {
+    if (
+      Array.isArray(data.issues) &&
+      data.issues.length > 0 &&
+      !data.error.includes("(")
+    ) {
+      const detail = data.issues
+        .slice(0, 2)
+        .map((i) => {
+          const p = Array.isArray(i.path) ? i.path.join(".") : "";
+          return p ? `${p}: ${i.message ?? "invalid"}` : i.message ?? "invalid";
+        })
+        .join("; ");
+      if (detail) return `${data.error} (${detail})`;
+    }
+    return data.error;
+  }
+  return res.status >= 500
+    ? `${fallback} (HTTP ${res.status} — check timeout or provider logs).`
+    : `${fallback} (HTTP ${res.status}).`;
+}
+
 function cycleList(list: string[], current: string | undefined, dir: 1 | -1): string {
   const clean = (current ?? "").trim();
   const idx = list.findIndex((item) => item.toLowerCase() === clean.toLowerCase());
@@ -657,15 +694,16 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         gmReply?: string;
         quickReplies?: string[];
         selectedSeedId?: string | null;
         seeds?: WorldSeedOption[];
-        error?: string;
       };
       if (!res.ok || !data.gmReply || !data.seeds) {
-        throw new Error(data.error || "Could not pitch worlds right now.");
+        throw new Error(
+          formatClientApiError(res, data, "Could not pitch worlds right now.")
+        );
       }
       setWorldSeeds(data.seeds);
       const nextSelected =
@@ -726,12 +764,13 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         url?: string;
-        error?: string;
       };
       if (!res.ok || !data.url) {
-        throw new Error(data.error || "Could not paint visual sample.");
+        throw new Error(
+          formatClientApiError(res, data, "Could not paint visual sample.")
+        );
       }
       setVibeCandidates((prev) =>
         prev.map((c) =>
@@ -780,13 +819,14 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         gmReply?: string;
         candidates?: ArtVibeCandidate[];
-        error?: string;
       };
       if (!res.ok || !data.candidates || data.candidates.length === 0) {
-        throw new Error(data.error || "Could not draft art directions.");
+        throw new Error(
+          formatClientApiError(res, data, "Could not draft art directions.")
+        );
       }
       setVibeGmReply(data.gmReply || "Compare these three directions side-by-side.");
       setVibeCandidates(data.candidates);
@@ -867,15 +907,20 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         gmReply?: string;
         quickReplies?: string[];
         selectedCharacterId?: string | null;
         characters?: CharacterConceptOption[];
-        error?: string;
       };
       if (!res.ok || !data.gmReply || !data.characters) {
-        throw new Error(data.error || "Could not pitch characters right now.");
+        throw new Error(
+          formatClientApiError(
+            res,
+            data,
+            "Could not pitch characters right now."
+          )
+        );
       }
       setCharacterConcepts(data.characters);
       const nextSelected =
@@ -1016,12 +1061,13 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         url?: string;
-        error?: string;
       };
       if (!res.ok || !data.url) {
-        throw new Error(data.error || "Could not paint preview artwork.");
+        throw new Error(
+          formatClientApiError(res, data, "Could not paint preview artwork.")
+        );
       }
       if (kind === "protagonist") {
         setPreviewProtagonistUrl(data.url);
@@ -1059,42 +1105,59 @@ export function NewStoryModal({
 
   const buildCurrentBlueprint = (): StoryBlueprint => {
     const cleanedEq = cleanEquippedPayload(equipped);
-    const gearItems = Object.values(cleanedEq).filter(
+    const clampedEq: Partial<EquippedLoadout> = {};
+    for (const [k, v] of Object.entries(cleanedEq) as Array<
+      [keyof EquippedLoadout, string | null | undefined]
+    >) {
+      if (typeof v === "string" && v.trim()) {
+        clampedEq[k] = clampClient(v, 150);
+      }
+    }
+    const gearItems = Object.values(clampedEq).filter(
       (v): v is string => typeof v === "string" && v.trim().length > 0
     );
-    const fallbackTitle = title.trim() || "Untitled Story";
+    const fallbackTitle = clampClient(title, 150) || "Untitled Story";
     const fallbackPremise =
-      premise.trim() || "An interactive literary story shaped in Session Zero.";
+      clampClient(premise, 2400) ||
+      "An interactive literary story shaped in Session Zero.";
 
     return {
-      openingHook: openingHook.trim() || fallbackPremise,
-      ...(directorNotes.trim() ? { directorNotes: directorNotes.trim() } : {}),
+      openingHook: clampClient(openingHook, 1550) || fallbackPremise.slice(0, 1550),
+      ...(directorNotes.trim()
+        ? { directorNotes: clampClient(directorNotes, 1950) }
+        : {}),
       toneDials,
       castMode,
       location: {
         id: slugifyVoiceId(locationDraft.id || locationDraft.name || "opening-scene"),
-        name: locationDraft.name.trim() || `${fallbackTitle} — Opening`,
-        description: locationDraft.description.trim() || fallbackPremise.slice(0, 180),
+        name:
+          clampClient(locationDraft.name, 150) || `${fallbackTitle} — Opening`,
+        description:
+          clampClient(locationDraft.description, 950) ||
+          fallbackPremise.slice(0, 180),
         visualPrompt:
-          locationDraft.visualPrompt.trim() ||
-          locationDraft.description.trim() ||
+          clampClient(locationDraft.visualPrompt, 1150) ||
+          clampClient(locationDraft.description, 1150) ||
           `${fallbackTitle} opening backdrop`,
         moodColor: /^#[0-9a-fA-F]{6}$/.test(locationDraft.moodColor)
           ? locationDraft.moodColor
           : "#d9a952",
       },
       protagonist: {
-        name: protName.trim() || "The Drifter",
-        archetype: protArchetype.trim() || "Investigator",
-        ...(protFlaw.trim() ? { flaw: protFlaw.trim() } : {}),
-        appearance: composedLook.appearance,
-        visualPrompt: composedLook.visualPrompt,
+        name: clampClient(protName, 115) || "The Drifter",
+        archetype: clampClient(protArchetype, 150) || "Investigator",
+        ...(protFlaw.trim() ? { flaw: clampClient(protFlaw, 220) } : {}),
+        appearance: clampClient(composedLook.appearance, 1150),
+        visualPrompt: clampClient(composedLook.visualPrompt, 1150),
         traits: protTraits,
-        conditionNote: protCondition.trim() || "Steady, alert, and watchful.",
-        ...(protSecret.trim() ? { goalOrSecret: protSecret.trim() } : {}),
+        conditionNote:
+          clampClient(protCondition, 480) || "Steady, alert, and watchful.",
+        ...(protSecret.trim()
+          ? { goalOrSecret: clampClient(protSecret, 750) }
+          : {}),
         startingGear: gearItems,
-        ...(Object.keys(cleanedEq).length > 0
-          ? { startingEquipped: cleanedEq }
+        ...(Object.keys(clampedEq).length > 0
+          ? { startingEquipped: clampedEq }
           : {}),
       },
       cast:
@@ -1103,12 +1166,13 @@ export function NewStoryModal({
               .filter((c) => c.name.trim().length > 0)
               .map((c, idx) => ({
                 id: slugifyVoiceId(c.id || c.name || `npc-${idx + 1}`),
-                name: c.name.trim(),
-                role: c.role.trim() || "Contact",
-                bio: c.bio.trim() || "Keeps their real motives close.",
+                name: clampClient(c.name, 115),
+                role: clampClient(c.role, 150) || "Contact",
+                bio:
+                  clampClient(c.bio, 760) || "Keeps their real motives close.",
                 visualPrompt:
-                  c.visualPrompt.trim() ||
-                  `${c.name}, ${c.role || "character"}. Portrait`,
+                  clampClient(c.visualPrompt, 950) ||
+                  `${clampClient(c.name, 80)}, ${clampClient(c.role, 60) || "character"}. Portrait`,
                 accentColor: /^#[0-9a-fA-F]{6}$/.test(c.accentColor)
                   ? c.accentColor
                   : VOICE_PALETTE[idx % VOICE_PALETTE.length],
@@ -1120,12 +1184,17 @@ export function NewStoryModal({
           ? voices.map((v, idx) => ({
               ...v,
               id: slugifyVoiceId(v.id || v.name || `voice-${idx + 1}`),
-              name: v.name.trim() || `Voice ${idx + 1}`,
-              persona: v.persona.trim() || "Watches closely from inside your head.",
+              name: clampClient(v.name, 58) || `Voice ${idx + 1}`,
+              persona:
+                clampClient(v.persona, 480) ||
+                "Watches closely from inside your head.",
               color: /^#[0-9a-fA-F]{6}$/.test(v.color)
                 ? v.color
                 : VOICE_PALETTE[idx % VOICE_PALETTE.length],
               startingLevel: Math.max(1, Math.min(8, Math.round(v.startingLevel))),
+              ...(v.visualPrompt?.trim()
+                ? { visualPrompt: clampClient(v.visualPrompt, 780) }
+                : {}),
             }))
           : buildStarterVoices(),
       gmQuestions: [],
@@ -1238,7 +1307,7 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         gmReply?: string;
         quickReplies?: string[];
         patchSummary?: string;
@@ -1246,10 +1315,11 @@ export function NewStoryModal({
         genreSuggestion?: string | null;
         premiseSuggestion?: string | null;
         blueprint?: StoryBlueprint;
-        error?: string;
       };
       if (!res.ok || !data.gmReply || !data.blueprint) {
-        throw new Error(data.error || "GM could not answer that turn.");
+        throw new Error(
+          formatClientApiError(res, data, "GM could not answer that turn.")
+        );
       }
       setFolioMessages((prev) => [
         ...prev,
@@ -1301,12 +1371,12 @@ export function NewStoryModal({
           ),
         },
         body: JSON.stringify({
-          title: title.trim(),
-          genre: genre.trim(),
-          premise: premise.trim(),
-          artStyle: artStyle.trim() || DEFAULT_ART_STYLE,
-          openingHook: openingHook.trim() || undefined,
-          directorNotes: directorNotes.trim() || undefined,
+          title: clampClient(title, 155),
+          genre: clampClient(genre, 135),
+          premise: clampClient(premise, 2450),
+          artStyle: clampClient(artStyle, 980) || DEFAULT_ART_STYLE,
+          openingHook: clampClient(openingHook, 1550) || undefined,
+          directorNotes: clampClient(directorNotes, 1950) || undefined,
           toneDials,
           castMode,
           modelConfig,
@@ -1319,23 +1389,24 @@ export function NewStoryModal({
             traits: protTraits,
             startingEquipped: bp.protagonist.startingEquipped,
           },
-          customVoices: voices.map((v) => ({
-            name: v.name.trim(),
-            persona: v.persona.trim() || undefined,
+          customVoices: bp.voices.map((v) => ({
+            name: v.name,
+            persona: v.persona || undefined,
             color: v.color,
             startingLevel: v.startingLevel,
-            ...(v.visualPrompt?.trim() ? { visualPrompt: v.visualPrompt.trim() } : {}),
+            ...(v.visualPrompt ? { visualPrompt: v.visualPrompt } : {}),
             ...(v.portraitUrl ? { portraitUrl: v.portraitUrl } : {}),
           })),
           blueprint: bp,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         story?: { id: string };
-        error?: string;
       };
       if (!res.ok || !data.story) {
-        throw new Error(data.error || "Failed to begin story.");
+        throw new Error(
+          formatClientApiError(res, data, "Failed to begin story.")
+        );
       }
       onClose();
       router.push(`/play/${data.story.id}`);
@@ -1373,12 +1444,13 @@ export function NewStoryModal({
           modelConfig,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
         url?: string;
-        error?: string;
       };
       if (!res.ok || !data.url) {
-        throw new Error(data.error || `Could not paint ${voice.name}.`);
+        throw new Error(
+          formatClientApiError(res, data, `Could not paint ${voice.name}.`)
+        );
       }
       setVoices((prev) =>
         prev.map((v) =>

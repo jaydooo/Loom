@@ -8,11 +8,13 @@ import {
 } from "@/lib/game/protagonist";
 import { resolveStoryVoices } from "@/lib/game/voices";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(
   request: Request,
@@ -33,8 +35,14 @@ export async function POST(
 
   const parsed = GenerateAssetSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid asset request.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid asset request (${detail}).`
+          : "Invalid asset request.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -144,6 +152,7 @@ export async function POST(
       }
       const message =
         err instanceof Error ? err.message : "Failed to generate location art.";
+      console.error("[api/stories/[id]/generate-asset] location failed:", message);
       return NextResponse.json({ error: message }, { status: 500 });
     }
   }
@@ -207,6 +216,7 @@ export async function POST(
         err instanceof Error
           ? err.message
           : "Failed to generate protagonist portrait.";
+      console.error("[api/stories/[id]/generate-asset] protagonist failed:", message);
       return NextResponse.json({ error: message }, { status: 500 });
     }
   }
@@ -260,6 +270,7 @@ export async function POST(
         err instanceof Error
           ? err.message
           : "Failed to generate inner voice portrait.";
+      console.error("[api/stories/[id]/generate-asset] voice failed:", message);
       return NextResponse.json({ error: message }, { status: 500 });
     }
   }
@@ -309,6 +320,7 @@ export async function POST(
     }
     const message =
       err instanceof Error ? err.message : "Failed to generate portrait.";
+    console.error("[api/stories/[id]/generate-asset] portrait failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

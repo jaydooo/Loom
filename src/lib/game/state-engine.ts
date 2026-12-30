@@ -455,6 +455,7 @@ export function buildWorldPitchPrompt(input: WorldPitchInput): string {
     ``,
     `REQUIREMENTS:`,
     `- Return EXACTLY 5 items in "seeds".`,
+    `- Keep every field crisp and compact (1–2 short sentences max per text field, ~15–35 words for visual prompts) so responses return quickly and cleanly.`,
     `- Each seed needs: kebab-case id, evocative title, 2–4 word genre, crisp 2-sentence pitch, concrete 2-sentence openingHook, locationName, locationDescription, oil-painting locationVisualPrompt, muted impasto hex moodColor, artStyle, tone dials (pacing, darkness, proseStyle, openingStyle), and a concise directorNotes line (or "").`,
     `- gmReply: 2–3 sharp, inviting tabletop GM sentences reacting directly to the player (no walls of text), ending with a quick prompt to pick or elaborate.`,
     `- quickReplies: 2–3 clickable player reply sparks, each under 14 words.`
@@ -524,6 +525,7 @@ export function buildCharacterPitchPrompt(input: CharacterPitchInput): string {
     ``,
     `REQUIREMENTS:`,
     `- Return EXACTLY 5 items in "characters".`,
+    `- Keep every field crisp and compact (1–2 short sentences max per text field, ~15–35 words for visual prompts) so responses return quickly and cleanly.`,
     `- Each character needs: kebab-case id, evocative name, archetype, short flaw (2–5 words), vivid appearance (1–2 sentences), full-body impasto oil visualPrompt, conditionNote, goalOrSecret, startingEquipped entries for all 6 slots (head, outerwear, outfit, accessory, leftHand, rightHand — use "" if empty/bare), and EXACTLY 4 bespoke Disco-Elysium-style inner voices whose startingLevel values sum to 18–22 (max 24; each level 1–8; distinct muted impasto hex colors; each with a premise-grounded surrealist psychological "visualPrompt" — fractured silhouette or symbolic apparition against dark obsidian ground, zero text/letters).`,
     `- gmReply: 2–3 sharp, evocative GM sentences presenting or refining the cast, ending with a short prompt to pick one or tweak them.`,
     `- quickReplies: 2–3 clickable player reply sparks, each under 14 words.`

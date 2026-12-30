@@ -318,14 +318,14 @@ export function normalizeStoryVoices(
 
     out.push({
       id: uniqueId,
-      name: cleanName.slice(0, 40),
+      name: cleanName.slice(0, 60),
       persona:
-        raw.persona?.trim().slice(0, 220) ||
+        raw.persona?.trim().slice(0, 480) ||
         `An inner faculty shaped by ${cleanName.toLowerCase()}.`,
       color: normalizeVoiceColor(raw.color, out.length),
       startingLevel,
       ...(raw.visualPrompt?.trim()
-        ? { visualPrompt: raw.visualPrompt.trim().slice(0, 400) }
+        ? { visualPrompt: raw.visualPrompt.trim().slice(0, 780) }
         : {}),
       ...(raw.portraitUrl?.trim()
         ? { portraitUrl: raw.portraitUrl.trim() }

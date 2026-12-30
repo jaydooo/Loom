@@ -8,11 +8,13 @@ import {
 } from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
 import { generateBeat } from "@/lib/ai/story-generator";
+import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 export async function POST(
   request: Request,
@@ -33,8 +35,14 @@ export async function POST(
 
   const parsed = PrefetchSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const detail = formatZodIssues(parsed.error.issues);
     return NextResponse.json(
-      { error: "Invalid prefetch payload.", issues: parsed.error.issues },
+      {
+        error: detail
+          ? `Invalid prefetch payload (${detail}).`
+          : "Invalid prefetch payload.",
+        issues: parsed.error.issues,
+      },
       { status: 400 }
     );
   }
@@ -165,6 +173,7 @@ export async function POST(
     }
     const message =
       err instanceof Error ? err.message : "Failed to generate branch.";
+    console.error("[api/stories/[id]/prefetch] POST failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
