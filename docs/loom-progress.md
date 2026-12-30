@@ -1,15 +1,16 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 3 (tasks 3A, 3B) — COMPLETE (local branch, awaiting review)
+- Approved sprint • Sprint 3 (tasks 3A, 3B) — COMPLETE (merged to main, deployed to Vercel production)
 - State • AWAITING JUAN
 - Boundary • Do NOT begin Sprint 4 until Juan explicitly authorizes it
-- Updated • 2026-12-31 01:40 +02:00 · Antigravity (execution)
-- Working copy • local branch `sprint-3-credible-rpg-mechanics` (branched from `main` `5f67395`; Sprint 3 local commit pending below)
+- Updated • 2026-12-31 01:48 +02:00 · Antigravity
+- Working copy • main (fast-forwarded from sprint-3-credible-rpg-mechanics d732c1a; pushed to origin/main)
 - Last verified • `npm test` (63/63 pass, 1253ms), `tsc --noEmit` 0 errors, `next build --webpack` clean; live local browser QA on `http://127.0.0.1:3196` (disposable temp dir, mock provider, 0 console errors, 0 HTTP ≥ 400) across desktop `1470×802` and mobile `390×844` & `320×568`
 - In progress • None
 - Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B); `package-lock.json` unmodified
 - Review • 5 audit findings fixed + 2 post-QA polish fixes (explicit clue tags preferred over internal obstacle slug in locked hints; word-boundary duplicate coat disambiguator)
+- Investigation (Refuseless) • `api.refuseless.com` currently returns `HTTP 403` with `cf-mitigated: challenge` (Cloudflare Managed Challenge HTML page) on both `/v1/models` and `/v1/chat/completions` to server-side Node `fetch` / `curl` requests; Loom currently surfaces HTTP/2 HTML 403s as bare `HTTP 403` (discovery) or blank/`HTTP 500` (text routes)
 - Checks • `npm test` (63/63 pass, 1253ms), `npm run lint` (0 errors), `npm run build` (clean), live browser desktop + mobile QA pass (no Postgres DDL changes needed for Sprint 3)
 - Next action • Wait for Juan
 - Limits • Local disposable data and mock providers only; live paid LLM/image/voice calls and live Supabase cloud run not exercised in this offline sprint; one transient client RSC abort logged during initial dev navigation (`net::ERR_ABORTED`), zero HTTP ≥ 400 errors; two post-QA text polish edits verified via unit tests/typecheck/build rather than a second browser screenshot pass
@@ -172,7 +173,7 @@ Durable engineering record for future development sessions. Conversational updat
   - Rewound again -> chose unvisited Choice 3 while coat stowed -> `Submerged Causeway / Margin Notes` with `No outer coat` and only `Maren Vance (+1)`.
   - `390×844` & `320×568`: zero horizontal overflow (`350px` / `280px` panel match); screenshot saved at `browser_evidence/43fabd90-70b7-4434-8106-686266c03b51/final_step_30.png`.
 
-### Sprint 3A — One Coat, One Item *(committed on `sprint-3-credible-rpg-mechanics`)*
+### Sprint 3A — One Coat, One Item *(merged to main)*
 
 #### Architecture & Data Model (Additive JSONB Only — Zero SQL Migrations)
 - Added `OwnedItem` (`id`, `name`, `slot`, `description`, `visualDetail`, `statBonuses?`, `clueTags?`, `source?`), `EquippableItemMeta.clueTags`, `GameState.items`, `GameState.equippedItemIds`, `StatePatch.addItems`, and `StatePatch.removeItemIds`. Kept `inventory: string[]`, `equipped`, and `itemCatalog` synchronized as backward-compatible mirrors for Sprint 1/2 saves and tests.
@@ -185,7 +186,7 @@ Durable engineering record for future development sessions. Conversational updat
 - **Store & route parity:** `PATCH /api/stories/[id]/character` accepts `equippedItemIds` (400 on unknown ID) and legacy `equipped`, refreshes the `itemCatalog` mirror, and passes `items` into both `LocalFileStoryStore` and `SupabaseStoryStore` without `Set` deduplication collapsing identically-named items.
 - **UI:** `NewStoryModal.tsx` tracks `gearTouched` and emits explicit `null`s for cleared slots. `CharacterSheetModal.tsx` keys inventory and equips/stows/swaps strictly by `item.id`, with a word-boundary duplicate hint (`formatDuplicateHint`) distinguishing identically-named items without mid-word slicing.
 
-### Sprint 3B — Make Bonuses and Retries Explainable *(committed on `sprint-3-credible-rpg-mechanics`)*
+### Sprint 3B — Make Bonuses and Retries Explainable *(merged to main)*
 
 #### Eligibility, Persistent Obstacles & Unified Rules Gate
 - Extended `ChoiceCheck` with optional `obstacleId`, `targetCharacterId`, and `relevantClueTags` (and strict-JSON-safe `LLMChoiceSchema` fields: nullable `obstacleId`, nullable `targetCharacterId`, array `relevantClueTags`).
