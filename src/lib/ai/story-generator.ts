@@ -418,7 +418,7 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
-function normalizeChoices(
+export function normalizeChoices(
   rawChoices: Array<{
     id: string;
     label: string;
@@ -434,6 +434,18 @@ function normalizeChoices(
 ): Choice[] {
   const defaultVoiceId = voices[0]?.id ?? "insight";
   const secondVoiceId = voices[1]?.id ?? defaultVoiceId;
+  const seenIds = new Set<string>();
+  const allocateChoiceId = (rawId: string, fallback: string): string => {
+    const base = rawId.trim() || fallback;
+    let candidate = base;
+    let suffix = 2;
+    while (seenIds.has(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    seenIds.add(candidate);
+    return candidate;
+  };
   const mapped: Choice[] = rawChoices
     .filter((c) => c.label.trim().length > 0)
     .slice(0, 4)
@@ -441,21 +453,25 @@ function normalizeChoices(
       const resolvedTone = c.tone.trim()
         ? inferVoiceForTone(c.tone, voices)
         : defaultVoiceId;
-      let check: ChoiceCheck | undefined;
+      let check: ChoiceCheck | null = null;
       if (enableSkillChecks && c.checkKind !== "none") {
         const diffLabel: CheckDifficultyLabel =
           c.checkDifficulty ?? (c.checkKind === "red" ? "Challenging" : "Medium");
+        const cleanCheckStat = c.checkStat?.trim();
+        const hasExplicitStat =
+          Boolean(cleanCheckStat) &&
+          !/^(null|none|n\/a)$/i.test(cleanCheckStat!);
         check = {
           kind: c.checkKind,
-          stat: c.checkStat
-            ? inferVoiceForTone(c.checkStat, voices)
+          stat: hasExplicitStat
+            ? inferVoiceForTone(cleanCheckStat!, voices)
             : resolvedTone,
           difficulty: DIFFICULTY_TARGET[diffLabel],
           difficultyLabel: diffLabel,
         };
       }
       return {
-        id: c.id.trim() || `choice-${idx + 1}`,
+        id: allocateChoiceId(c.id, `choice-${idx + 1}`),
         label: c.label.trim(),
         tone: resolvedTone,
         hint: c.hint?.trim() || undefined,
@@ -468,16 +484,18 @@ function normalizeChoices(
   const fallbackChoices: Choice[] = [
     ...mapped,
     {
-      id: "press-forward",
+      id: allocateChoiceId("press-forward", "press-forward"),
       label: "Press forward and confront what waits ahead",
       tone: secondVoiceId,
       risk: enableSkillChecks ? "medium" : undefined,
+      check: null,
     },
     {
-      id: "observe-carefully",
+      id: allocateChoiceId("observe-carefully", "observe-carefully"),
       label: "Step back and study the surroundings carefully",
       tone: defaultVoiceId,
       risk: enableSkillChecks ? "low" : undefined,
+      check: null,
     },
   ];
   return fallbackChoices.slice(0, 2);

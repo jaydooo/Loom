@@ -49,9 +49,18 @@ export function makeCheckKey(parentNodeId: string, choiceId: string): string {
 
 export function getEffectiveCheck(
   choice: Choice,
-  voices?: StoryVoice[]
+  voices?: StoryVoice[],
+  enableSkillChecks = true
 ): ChoiceCheck | null {
+  if (!enableSkillChecks) return null;
+  // Explicit `null` means `checkKind: "none"`; never coerce it from `risk`.
+  if (choice.check === null) return null;
+  // Explicit check object always overrides contradictory `risk`.
   if (choice.check) return choice.check;
+
+  // Legacy compatibility: pre-1A saves omit `check` both when undeclared and
+  // when an explicit "none" was previously stripped to `undefined`. Keep the
+  // risk-based fallback only for those legacy records.
   const list = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
   if (choice.risk === "high") {
     return {
@@ -70,6 +79,89 @@ export function getEffectiveCheck(
     };
   }
   return null;
+}
+
+export interface ChoiceCheckPresentation {
+  check: ChoiceCheck | null;
+  checkKey: string;
+  locked: boolean;
+  spent: boolean;
+  modifiers: CheckModifier[];
+  statValue: number;
+  oddsPercent: number | null;
+}
+
+export function getChoiceCheckPresentation(
+  story: Story,
+  node: StoryNode,
+  choice: Choice,
+  enableSkillChecks = true
+): ChoiceCheckPresentation {
+  const storyVoices = resolveStoryVoices(story);
+  const check = getEffectiveCheck(choice, storyVoices, enableSkillChecks);
+  const checkKey = makeCheckKey(node.id, choice.id);
+  if (!check) {
+    return {
+      check: null,
+      checkKey,
+      locked: false,
+      spent: false,
+      modifiers: [],
+      statValue: 0,
+      oddsPercent: null,
+    };
+  }
+
+  const locked = isWhiteCheckLocked(
+    node.stateSnapshot,
+    checkKey,
+    check,
+    storyVoices
+  );
+  const spent = isRedCheckSpent(node.stateSnapshot, checkKey, check);
+  const modifiers = computeCheckModifiers(story, node, choice, check);
+  const modSum = modifiers.reduce((s, m) => s + m.delta, 0);
+  const currentStats = normalizeStats(node.stateSnapshot.stats, storyVoices);
+  const statValue = currentStats[check.stat] ?? 5;
+  const oddsPercent = calculate2d6Odds(check.difficulty, statValue + modSum);
+
+  return {
+    check,
+    checkKey,
+    locked,
+    spent,
+    modifiers,
+    statValue,
+    oddsPercent,
+  };
+}
+
+export function isCachedBranchStaleForChecksMode(
+  node: StoryNode,
+  visitedNodeIds: string[],
+  enableSkillChecks: boolean
+): boolean {
+  return (
+    !enableSkillChecks &&
+    Boolean(node.checkResult) &&
+    !visitedNodeIds.includes(node.id)
+  );
+}
+
+export function resolvePrefetchCheckRoll(
+  story: Story,
+  parentNode: StoryNode,
+  choice: Choice,
+  enableSkillChecks = true,
+  diceOverride?: [number, number]
+): CheckRollResult | undefined {
+  const voices = resolveStoryVoices(story);
+  const check = getEffectiveCheck(choice, voices, enableSkillChecks);
+  if (!check) return undefined;
+  const modifiers = computeCheckModifiers(story, parentNode, choice, check);
+  const statValue =
+    normalizeStats(parentNode.stateSnapshot.stats, voices)[check.stat] ?? 5;
+  return roll2d6Check(check, statValue, modifiers, diceOverride);
 }
 
 const ARCHETYPE_ITEM_KEYWORDS: Record<string, string[]> = {

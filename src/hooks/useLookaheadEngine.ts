@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import { isCachedBranchStaleForChecksMode } from "@/lib/game/checks";
 import type {
   CharacterProfile,
   LocationProfile,
@@ -48,12 +49,24 @@ interface UseLookaheadEngineOptions {
 function findCachedChild(
   story: Story,
   parentNodeId: string,
-  choiceId: string
+  choiceId: string,
+  enableSkillChecks: boolean
 ): StoryNode | undefined {
-  return Object.values(story.nodes).find(
+  const existing = Object.values(story.nodes).find(
     (node) =>
       node.parentNodeId === parentNodeId && node.fromChoiceId === choiceId
   );
+  if (!existing) return undefined;
+  if (
+    isCachedBranchStaleForChecksMode(
+      existing,
+      story.visitedNodeIds,
+      enableSkillChecks
+    )
+  ) {
+    return undefined;
+  }
+  return existing;
 }
 
 export function useLookaheadEngine({
@@ -210,8 +223,14 @@ export function useLookaheadEngine({
     const initial: Record<string, BranchState> = {};
     const toFetch: string[] = [];
 
+    const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
     for (const choice of currentNode.choices) {
-      const existing = findCachedChild(story, currentNode.id, choice.id);
+      const existing = findCachedChild(
+        story,
+        currentNode.id,
+        choice.id,
+        enableSkillChecks
+      );
       if (existing) {
         initial[choice.id] = {
           status: "ready",
@@ -257,7 +276,12 @@ export function useLookaheadEngine({
         return;
       }
 
-      const cachedInStory = findCachedChild(story, currentNode.id, choiceId);
+      const cachedInStory = findCachedChild(
+        story,
+        currentNode.id,
+        choiceId,
+        modelConfig?.enableSkillChecks ?? true
+      );
       if (cachedInStory) {
         setPendingChoiceId(null);
         onAdvance(cachedInStory);

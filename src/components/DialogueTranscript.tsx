@@ -3,15 +3,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { Loader2, Square, Volume2 } from "lucide-react";
 import type { BranchState } from "@/hooks/useLookaheadEngine";
-import {
-  calculate2d6Odds,
-  computeCheckModifiers,
-  getEffectiveCheck,
-  isRedCheckSpent,
-  isWhiteCheckLocked,
-  makeCheckKey,
-  normalizeStats,
-} from "@/lib/game/checks";
+import { getChoiceCheckPresentation } from "@/lib/game/checks";
 import { stripVoicePerformanceTags } from "@/lib/ai/voice-markup";
 import {
   getVoiceMeta,
@@ -273,8 +265,6 @@ export function DialogueTranscript({
     enableSkillChecks && nextBeat?.kind === "voice"
       ? getVoiceMeta(storyVoices, nextBeat.voice.stat).btnBg
       : "#8e3226";
-
-  const currentStats = normalizeStats(currentNode.stateSnapshot.stats, storyVoices);
 
   return (
     <div className="flex min-h-full flex-col justify-end space-y-5 px-4 pt-4 pb-5 sm:px-7 sm:py-6">
@@ -567,32 +557,21 @@ export function DialogueTranscript({
                 const isPending = pendingChoiceId === choice.id;
                 const isVisited = visitedChoiceParents.has(choice.id);
 
-                const check = enableSkillChecks
-                  ? getEffectiveCheck(choice, storyVoices)
-                  : null;
-                const checkKey = makeCheckKey(currentNode.id, choice.id);
-                const locked =
-                  check !== null &&
-                  isWhiteCheckLocked(
-                    currentNode.stateSnapshot,
-                    checkKey,
-                    check,
-                    storyVoices
-                  );
-                const spent =
-                  check !== null &&
-                  isRedCheckSpent(currentNode.stateSnapshot, checkKey, check);
-
-                const modifiers = check
-                  ? computeCheckModifiers(story, currentNode, choice, check)
-                  : [];
-                const modSum = modifiers.reduce((s, m) => s + m.delta, 0);
-                const statVal = check ? (currentStats[check.stat] ?? 5) : 0;
+                const {
+                  check,
+                  locked,
+                  spent,
+                  modifiers,
+                  statValue: statVal,
+                  oddsPercent: odds,
+                } = getChoiceCheckPresentation(
+                  story,
+                  currentNode,
+                  choice,
+                  enableSkillChecks
+                );
                 const checkMeta = check
                   ? getVoiceMeta(storyVoices, check.stat)
-                  : null;
-                const odds = check
-                  ? calculate2d6Odds(check.difficulty, statVal + modSum)
                   : null;
                 const breakdownTitle = check && checkMeta
                   ? [

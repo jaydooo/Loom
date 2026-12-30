@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import {
-  computeCheckModifiers,
-  getEffectiveCheck,
-  normalizeStats,
-  roll2d6Check,
+  isCachedBranchStaleForChecksMode,
+  resolvePrefetchCheckRoll,
 } from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
 import { generateBeat } from "@/lib/ai/story-generator";
@@ -65,17 +63,31 @@ export async function POST(
     return NextResponse.json({ error: "Choice not found on node." }, { status: 404 });
   }
 
-  // Idempotent cache hit if this branch was already pre-generated (unless force-regenerating).
+  const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
+  const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
+
+  // Idempotent cache hit if this branch was already pre-generated (unless force-regenerating
+  // or an unvisited draft still carries a dice roll while skill checks are disabled).
+  let staleForChecksDisabled = false;
   if (!force) {
     const cached = Object.values(story.nodes).find(
       (n) => n.parentNodeId === parentNodeId && n.fromChoiceId === choiceId
     );
     if (cached) {
-      return NextResponse.json({ node: cached, cached: true });
+      if (
+        isCachedBranchStaleForChecksMode(
+          cached,
+          story.visitedNodeIds,
+          enableSkillChecks
+        )
+      ) {
+        staleForChecksDisabled = true;
+      } else {
+        return NextResponse.json({ node: cached, cached: true });
+      }
     }
   }
 
-  const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
   const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
   const profile =
     modelConfig.textProvider !== "mock" && !headerTextKey
@@ -86,18 +98,13 @@ export async function POST(
     (modelConfig.textProvider !== "mock"
       ? profile?.apiKeys[modelConfig.textProvider]
       : undefined);
-  const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
 
-  let checkResult = undefined;
-  if (enableSkillChecks) {
-    const check = getEffectiveCheck(choice, story.voices);
-    if (check) {
-      const modifiers = computeCheckModifiers(story, parentNode, choice, check);
-      const statValue =
-        normalizeStats(parentNode.stateSnapshot.stats, story.voices)[check.stat] ?? 5;
-      checkResult = roll2d6Check(check, statValue, modifiers);
-    }
-  }
+  const checkResult = resolvePrefetchCheckRoll(
+    story,
+    parentNode,
+    choice,
+    enableSkillChecks
+  );
 
   try {
     const generated = await generateBeat(
@@ -138,7 +145,7 @@ export async function POST(
       generated.node,
       nextCharacters,
       generated.newLocations,
-      { replaceExisting: force },
+      { replaceExisting: force || staleForChecksDisabled },
       auth.user.id,
       generated.newVoices
     );

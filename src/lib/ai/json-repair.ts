@@ -269,6 +269,14 @@ function matchEnumValue(
     return null;
   }
 
+  if (
+    !nullable &&
+    enumValues.includes("none") &&
+    /^(?:no|not|never|without|none)(?:\b|[-_])/i.test(str)
+  ) {
+    return "none";
+  }
+
   const targetNorm = normalizeToken(str);
   if (targetNorm) {
     for (const candidate of enumValues) {

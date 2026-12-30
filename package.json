@@ -7,6 +7,7 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "tsc --noEmit",
+    "test": "node --no-warnings=ExperimentalWarning --import ./tests/ts-loader.mjs --test \"tests/**/*.test.ts\"",
     "test:live": "node scripts/live-smoke.mjs",
     "test:precommit": "node scripts/live-smoke.mjs --providers google --model google=gemini-3.1-flash-lite --effort low --image-provider google --image-model gemini-3.1-flash-lite-image --voice-provider fish --voice-model s3-pro-free --turns 3 --with-art --with-voice",
     "test:precommit:full-art": "node scripts/live-smoke.mjs --providers google --model google=gemini-3.1-flash-lite --effort low --image-provider google --image-model gemini-3.1-flash-lite-image --voice-provider fish --voice-model s3-pro-free --turns 3 --full-art --with-voice"

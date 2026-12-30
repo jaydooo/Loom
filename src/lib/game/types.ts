@@ -263,7 +263,13 @@ export interface Choice {
   tone: string;
   hint?: string;
   risk?: ChoiceRisk;
-  check?: ChoiceCheck;
+  /**
+   * Explicit check declaration:
+   * - `ChoiceCheck`: explicit white/red check (always overrides `risk`)
+   * - `null`: explicit no-roll (`checkKind: "none"`), survives JSON round-trips
+   * - `undefined` (omitted): legacy save with no declaration; falls back to `risk`
+   */
+  check?: ChoiceCheck | null;
 }
 
 export interface DialogueLine {

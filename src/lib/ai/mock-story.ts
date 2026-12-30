@@ -1842,6 +1842,7 @@ export function buildMockOpening(
             : "Hold the receiver against the brass dividers and isolate the tower's frequency.",
         tone: v0,
         risk: enableSkillChecks ? "low" : undefined,
+        check: null,
       },
       {
         id: "press-ally",
@@ -1859,7 +1860,7 @@ export function buildMockOpening(
               difficulty: DIFFICULTY_TARGET.Medium,
               difficultyLabel: "Medium",
             }
-          : undefined,
+          : null,
       },
       {
         id: "slip-away",
@@ -1877,7 +1878,7 @@ export function buildMockOpening(
               difficulty: DIFFICULTY_TARGET.Challenging,
               difficultyLabel: "Challenging",
             }
-          : undefined,
+          : null,
       },
     ],
     statePatch: openingPatch,
@@ -2234,6 +2235,7 @@ export async function buildMockContinuation(
       label: "Trace the red wax mark down to the floor conduit.",
       tone: v0,
       risk: enableSkillChecks ? "low" : undefined,
+      check: null,
     },
     {
       id: `c-${nextTurn}-trust`,
@@ -2247,7 +2249,7 @@ export async function buildMockContinuation(
             difficulty: DIFFICULTY_TARGET.Medium,
             difficultyLabel: "Medium",
           }
-        : undefined,
+        : null,
     },
     {
       id: `c-${nextTurn}-force`,
@@ -2261,7 +2263,7 @@ export async function buildMockContinuation(
             difficulty: DIFFICULTY_TARGET.Hard,
             difficultyLabel: "Hard",
           }
-        : undefined,
+        : null,
     },
     {
       id: `c-${nextTurn}-bluff`,
@@ -2275,7 +2277,7 @@ export async function buildMockContinuation(
             difficulty: DIFFICULTY_TARGET.Easy,
             difficultyLabel: "Easy",
           }
-        : undefined,
+        : null,
     },
   ];
 

@@ -28,11 +28,11 @@ import type {
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
 
-const DATA_ROOT = path.join(process.cwd(), ".loom-data");
-const STORIES_DIR = path.join(DATA_ROOT, "stories");
-const ASSETS_DIR = path.join(DATA_ROOT, "assets");
-const PROFILES_DIR = path.join(DATA_ROOT, "profiles");
-const USAGE_DIR = path.join(DATA_ROOT, "usage");
+function getDefaultDataRoot(): string {
+  return (
+    process.env.LOOM_DATA_DIR?.trim() || path.join(process.cwd(), ".loom-data")
+  );
+}
 
 function sanitizeId(raw: string): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -42,15 +42,10 @@ function sanitizeId(raw: string): string {
   return clean;
 }
 
-function storyPath(id: string): string {
-  return path.join(STORIES_DIR, `${sanitizeId(id)}.json`);
-}
-
-// Per-story async mutex so concurrent Depth-1 prefetch writes merge safely.
+// Per-store-and-story async mutex so concurrent Depth-1 prefetch writes merge safely.
 const storyLocks = new Map<string, Promise<unknown>>();
 
-async function withStoryLock<T>(storyId: string, fn: () => Promise<T>): Promise<T> {
-  const key = sanitizeId(storyId);
+async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const previous = storyLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -70,28 +65,6 @@ async function withStoryLock<T>(storyId: string, fn: () => Promise<T>): Promise<
   }
 }
 
-async function ensureDirs(): Promise<void> {
-  await fs.mkdir(STORIES_DIR, { recursive: true });
-  await fs.mkdir(ASSETS_DIR, { recursive: true });
-  await fs.mkdir(PROFILES_DIR, { recursive: true });
-  await fs.mkdir(USAGE_DIR, { recursive: true });
-}
-
-function usagePath(userId: string): string {
-  return path.join(USAGE_DIR, `${sanitizeId(userId)}.json`);
-}
-
-async function readUsageList(userId: string): Promise<UsageEventRecord[]> {
-  try {
-    const raw = await fs.readFile(usagePath(userId), "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as UsageEventRecord[]) : [];
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-}
-
 interface StoredLocalProfile {
   userId: string;
   displayName: string;
@@ -100,41 +73,84 @@ interface StoredLocalProfile {
   updatedAt: string;
 }
 
-function profilePath(userId: string): string {
-  return path.join(PROFILES_DIR, `${sanitizeId(userId)}.json`);
-}
-
-async function readStoryRaw(id: string): Promise<Story | null> {
-  try {
-    const raw = await fs.readFile(storyPath(id), "utf8");
-    return JSON.parse(raw) as Story;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return null;
-    throw err;
-  }
-}
-
-async function writeStoryAtomic(story: Story): Promise<void> {
-  await ensureDirs();
-  const target = storyPath(story.id);
-  const temp = `${target}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(story, null, 2), "utf8");
-  await fs.rename(temp, target);
-}
-
 export class LocalFileStoryStore implements StoryStore {
   readonly backend = "local" as const;
+  private readonly dataRoot: string;
+  private readonly storiesDir: string;
+  private readonly assetsDir: string;
+  private readonly profilesDir: string;
+  private readonly usageDir: string;
+
+  constructor(dataRoot?: string) {
+    this.dataRoot = path.resolve(dataRoot?.trim() || getDefaultDataRoot());
+    this.storiesDir = path.join(this.dataRoot, "stories");
+    this.assetsDir = path.join(this.dataRoot, "assets");
+    this.profilesDir = path.join(this.dataRoot, "profiles");
+    this.usageDir = path.join(this.dataRoot, "usage");
+  }
+
+  private storyPath(id: string): string {
+    return path.join(this.storiesDir, `${sanitizeId(id)}.json`);
+  }
+
+  private usagePath(userId: string): string {
+    return path.join(this.usageDir, `${sanitizeId(userId)}.json`);
+  }
+
+  private profilePath(userId: string): string {
+    return path.join(this.profilesDir, `${sanitizeId(userId)}.json`);
+  }
+
+  private withStoryLock<T>(storyId: string, fn: () => Promise<T>): Promise<T> {
+    return withLock(`${this.dataRoot}::${sanitizeId(storyId)}`, fn);
+  }
+
+  private async ensureDirs(): Promise<void> {
+    await fs.mkdir(this.storiesDir, { recursive: true });
+    await fs.mkdir(this.assetsDir, { recursive: true });
+    await fs.mkdir(this.profilesDir, { recursive: true });
+    await fs.mkdir(this.usageDir, { recursive: true });
+  }
+
+  private async readUsageList(userId: string): Promise<UsageEventRecord[]> {
+    try {
+      const raw = await fs.readFile(this.usagePath(userId), "utf8");
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as UsageEventRecord[]) : [];
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
+  }
+
+  private async readStoryRaw(id: string): Promise<Story | null> {
+    try {
+      const raw = await fs.readFile(this.storyPath(id), "utf8");
+      return JSON.parse(raw) as Story;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  private async writeStoryAtomic(story: Story): Promise<void> {
+    await this.ensureDirs();
+    const target = this.storyPath(story.id);
+    const temp = `${target}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(temp, JSON.stringify(story, null, 2), "utf8");
+    await fs.rename(temp, target);
+  }
 
   async listStories(_userId?: string): Promise<StorySummary[]> {
-    await ensureDirs();
-    const files = await fs.readdir(STORIES_DIR);
+    await this.ensureDirs();
+    const files = await fs.readdir(this.storiesDir);
     const summaries: StorySummary[] = [];
 
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
       const id = file.slice(0, -5);
-      const story = await readStoryRaw(id);
+      const story = await this.readStoryRaw(id);
       if (!story) continue;
       const current = story.nodes[story.currentNodeId] ?? story.nodes[story.rootNodeId];
       const coverLocation = current ? story.locations[current.locationId] : undefined;
@@ -161,13 +177,13 @@ export class LocalFileStoryStore implements StoryStore {
   }
 
   async getStory(id: string, _userId?: string): Promise<Story | null> {
-    await ensureDirs();
-    return readStoryRaw(id);
+    await this.ensureDirs();
+    return this.readStoryRaw(id);
   }
 
   async createStory(story: Story, _userId?: string): Promise<Story> {
-    return withStoryLock(story.id, async () => {
-      await writeStoryAtomic(story);
+    return this.withStoryLock(story.id, async () => {
+      await this.writeStoryAtomic(story);
       return story;
     });
   }
@@ -181,8 +197,8 @@ export class LocalFileStoryStore implements StoryStore {
     _userId?: string,
     newVoices?: StoryVoice[]
   ): Promise<StoryNode | null> {
-    return withStoryLock(storyId, async () => {
-      const story = await readStoryRaw(storyId);
+    return this.withStoryLock(storyId, async () => {
+      const story = await this.readStoryRaw(storyId);
       if (!story) return null;
 
       let nodeToSave = node;
@@ -228,7 +244,7 @@ export class LocalFileStoryStore implements StoryStore {
       }
 
       story.updatedAt = new Date().toISOString();
-      await writeStoryAtomic(story);
+      await this.writeStoryAtomic(story);
       return nodeToSave;
     });
   }
@@ -238,8 +254,8 @@ export class LocalFileStoryStore implements StoryStore {
     nodeId: string,
     _userId?: string
   ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
-    return withStoryLock(storyId, async () => {
-      const story = await readStoryRaw(storyId);
+    return this.withStoryLock(storyId, async () => {
+      const story = await this.readStoryRaw(storyId);
       if (!story || !story.nodes[nodeId]) return null;
 
       story.currentNodeId = nodeId;
@@ -247,7 +263,7 @@ export class LocalFileStoryStore implements StoryStore {
         story.visitedNodeIds.push(nodeId);
       }
       story.updatedAt = new Date().toISOString();
-      await writeStoryAtomic(story);
+      await this.writeStoryAtomic(story);
 
       return {
         currentNodeId: story.currentNodeId,
@@ -262,13 +278,13 @@ export class LocalFileStoryStore implements StoryStore {
     modelConfig: ModelConfig,
     _userId?: string
   ): Promise<ModelConfig | null> {
-    return withStoryLock(storyId, async () => {
-      const story = await readStoryRaw(storyId);
+    return this.withStoryLock(storyId, async () => {
+      const story = await this.readStoryRaw(storyId);
       if (!story) return null;
 
       story.modelConfig = modelConfig;
       story.updatedAt = new Date().toISOString();
-      await writeStoryAtomic(story);
+      await this.writeStoryAtomic(story);
       return story.modelConfig;
     });
   }
@@ -279,8 +295,8 @@ export class LocalFileStoryStore implements StoryStore {
     url: string,
     _userId?: string
   ): Promise<boolean> {
-    return withStoryLock(storyId, async () => {
-      const story = await readStoryRaw(storyId);
+    return this.withStoryLock(storyId, async () => {
+      const story = await this.readStoryRaw(storyId);
       if (!story) return false;
 
       if (target.kind === "location") {
@@ -313,7 +329,7 @@ export class LocalFileStoryStore implements StoryStore {
       }
 
       story.updatedAt = new Date().toISOString();
-      await writeStoryAtomic(story);
+      await this.writeStoryAtomic(story);
       return true;
     });
   }
@@ -342,8 +358,8 @@ export class LocalFileStoryStore implements StoryStore {
     characters?: Record<string, CharacterProfile>;
     updatedAt: string;
   } | null> {
-    return withStoryLock(storyId, async () => {
-      const story = await readStoryRaw(storyId);
+    return this.withStoryLock(storyId, async () => {
+      const story = await this.readStoryRaw(storyId);
       if (!story) return null;
 
       if (patch.protagonist) {
@@ -426,7 +442,7 @@ export class LocalFileStoryStore implements StoryStore {
       }
 
       story.updatedAt = new Date().toISOString();
-      await writeStoryAtomic(story);
+      await this.writeStoryAtomic(story);
       return {
         protagonist: story.protagonist,
         stateSnapshot: updatedSnapshot,
@@ -438,24 +454,24 @@ export class LocalFileStoryStore implements StoryStore {
   }
 
   async deleteStory(id: string, _userId?: string): Promise<boolean> {
-    return withStoryLock(id, async () => {
+    return this.withStoryLock(id, async () => {
       let deleted = false;
       try {
-        await fs.unlink(storyPath(id));
+        await fs.unlink(this.storyPath(id));
         deleted = true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
-      const assetDir = path.join(ASSETS_DIR, sanitizeId(id));
+      const assetDir = path.join(this.assetsDir, sanitizeId(id));
       await fs.rm(assetDir, { recursive: true, force: true });
       return deleted;
     });
   }
 
   async getProfile(userId: string): Promise<UserProfileRecord | null> {
-    await ensureDirs();
+    await this.ensureDirs();
     try {
-      const raw = await fs.readFile(profilePath(userId), "utf8");
+      const raw = await fs.readFile(this.profilePath(userId), "utf8");
       const parsed = JSON.parse(raw) as StoredLocalProfile;
       return {
         userId: parsed.userId,
@@ -474,7 +490,7 @@ export class LocalFileStoryStore implements StoryStore {
     userId: string,
     patch: ProfilePatch
   ): Promise<UserProfileRecord> {
-    await ensureDirs();
+    await this.ensureDirs();
     const existing = await this.getProfile(userId);
     const nextDisplayName =
       patch.displayName !== undefined
@@ -497,7 +513,7 @@ export class LocalFileStoryStore implements StoryStore {
       encryptedApiKeys: encryptApiKeys(nextApiKeys),
       updatedAt,
     };
-    const target = profilePath(userId);
+    const target = this.profilePath(userId);
     const temp = `${target}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(temp, JSON.stringify(stored, null, 2), "utf8");
     await fs.rename(temp, target);
@@ -514,9 +530,9 @@ export class LocalFileStoryStore implements StoryStore {
     event: Omit<UsageEventRecord, "id" | "createdAt">
   ): Promise<void> {
     const userId = event.userId || "local-user";
-    await withStoryLock(`usage_${userId}`, async () => {
-      await ensureDirs();
-      const existing = await readUsageList(userId);
+    await this.withStoryLock(`usage_${userId}`, async () => {
+      await this.ensureDirs();
+      const existing = await this.readUsageList(userId);
       const next: UsageEventRecord = {
         ...event,
         userId,
@@ -524,7 +540,7 @@ export class LocalFileStoryStore implements StoryStore {
         createdAt: new Date().toISOString(),
       };
       const merged = [next, ...existing].slice(0, 2000);
-      const target = usagePath(userId);
+      const target = this.usagePath(userId);
       const temp = `${target}.${crypto.randomUUID()}.tmp`;
       await fs.writeFile(temp, JSON.stringify(merged, null, 2), "utf8");
       await fs.rename(temp, target);
@@ -535,8 +551,8 @@ export class LocalFileStoryStore implements StoryStore {
     userId: string,
     options?: { storyId?: string; limit?: number }
   ): Promise<UsageEventRecord[]> {
-    await ensureDirs();
-    const list = await readUsageList(userId);
+    await this.ensureDirs();
+    const list = await this.readUsageList(userId);
     const filtered = options?.storyId
       ? list.filter((e) => e.storyId === options.storyId)
       : list;
@@ -546,9 +562,9 @@ export class LocalFileStoryStore implements StoryStore {
   }
 
   async clearUsageEvents(userId: string, storyId?: string): Promise<void> {
-    await withStoryLock(`usage_${userId}`, async () => {
-      await ensureDirs();
-      const target = usagePath(userId);
+    await this.withStoryLock(`usage_${userId}`, async () => {
+      await this.ensureDirs();
+      const target = this.usagePath(userId);
       if (!storyId) {
         try {
           await fs.unlink(target);
@@ -557,7 +573,7 @@ export class LocalFileStoryStore implements StoryStore {
         }
         return;
       }
-      const existing = await readUsageList(userId);
+      const existing = await this.readUsageList(userId);
       const remaining = existing.filter((e) => e.storyId !== storyId);
       const temp = `${target}.${crypto.randomUUID()}.tmp`;
       await fs.writeFile(temp, JSON.stringify(remaining, null, 2), "utf8");
@@ -573,14 +589,18 @@ export class LocalFileStoryStore implements StoryStore {
   ): Promise<string> {
     const safeStoryId = sanitizeId(storyId);
     const safeKey = path.basename(key).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const dir = path.join(ASSETS_DIR, safeStoryId);
+    const dir = path.join(this.assetsDir, safeStoryId);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, safeKey), buffer);
     return `/api/assets/${safeStoryId}/${safeKey}`;
   }
 }
 
-export function getLocalAssetPath(storyId: string, filename: string): string | null {
+export function getLocalAssetPath(
+  storyId: string,
+  filename: string,
+  dataRoot?: string
+): string | null {
   const safeStoryId = storyId.replace(/[^a-zA-Z0-9_-]/g, "");
   const safeFile = path.basename(filename);
   if (!safeStoryId || safeStoryId !== storyId || safeFile !== filename) {
@@ -589,8 +609,9 @@ export function getLocalAssetPath(storyId: string, filename: string): string | n
   if (!/^[a-zA-Z0-9._-]+$/.test(safeFile)) {
     return null;
   }
-  const resolved = path.resolve(ASSETS_DIR, safeStoryId, safeFile);
-  if (!resolved.startsWith(path.resolve(ASSETS_DIR) + path.sep)) {
+  const assetsDir = path.resolve(dataRoot?.trim() || getDefaultDataRoot(), "assets");
+  const resolved = path.resolve(assetsDir, safeStoryId, safeFile);
+  if (!resolved.startsWith(assetsDir + path.sep)) {
     return null;
   }
   return resolved;
