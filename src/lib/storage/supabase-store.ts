@@ -5,6 +5,7 @@ import {
   encryptApiKeys,
   mergeApiKeyBag,
 } from "../crypto/vault";
+import { evaluateChoiceAction } from "../game/checks";
 import { buildDefaultProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
 import {
@@ -27,6 +28,7 @@ import type {
   GameState,
   LocationProfile,
   ModelConfig,
+  OwnedItem,
   ProtagonistProfile,
   Story,
   StoryArtCache,
@@ -526,16 +528,50 @@ export class SupabaseStoryStore implements StoryStore {
         preStory &&
         targetNode &&
         !isNodeCommitted(preStory, targetNode) &&
-        targetNode.parentNodeId &&
-        targetNode.parentStateRevision
+        targetNode.parentNodeId
       ) {
         const parentNode = preStory.nodes[targetNode.parentNodeId];
         if (parentNode) {
-          liveParentRevision = computeDraftRevisionKey(
-            preStory,
-            parentNode,
-            preStory.modelConfig
-          );
+          const parentIsCursor =
+            params.expectedParentNodeId !== undefined
+              ? targetNode.parentNodeId === params.expectedParentNodeId &&
+                preStory.currentNodeId === params.expectedParentNodeId
+              : targetNode.parentNodeId === preStory.currentNodeId;
+          if (parentIsCursor && targetNode.fromChoiceId) {
+            const parentWorld = resolveActiveWorld(preStory, parentNode.id);
+            const gate = evaluateChoiceAction(
+              {
+                ...preStory,
+                characters: parentWorld.characters,
+                locations: parentWorld.locations,
+                voices: parentWorld.voices,
+              },
+              parentNode,
+              targetNode.fromChoiceId,
+              preStory.modelConfig.enableSkillChecks ?? true
+            );
+            if (
+              !gate.allowed &&
+              !gate.isRevisit &&
+              (gate.blockReason === "locked_white_check" ||
+                gate.blockReason === "spent_red_check")
+            ) {
+              return {
+                status: "conflict",
+                reason: "check_unavailable",
+                currentNodeId: preStory.currentNodeId,
+                visitedNodeIds: preStory.visitedNodeIds,
+                updatedAt: preStory.updatedAt,
+              };
+            }
+          }
+          if (targetNode.parentStateRevision) {
+            liveParentRevision = computeDraftRevisionKey(
+              preStory,
+              parentNode,
+              preStory.modelConfig
+            );
+          }
         }
       }
     }
@@ -683,6 +719,8 @@ export class SupabaseStoryStore implements StoryStore {
     patch: {
       protagonist?: ProtagonistProfile;
       nodeId?: string;
+      items?: OwnedItem[];
+      equippedItemIds?: EquippedLoadout;
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
@@ -796,18 +834,32 @@ export class SupabaseStoryStore implements StoryStore {
     }
 
     let updatedSnapshot: GameState | undefined;
-    if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
+    if (
+      patch.items ||
+      patch.equippedItemIds ||
+      patch.equipped ||
+      patch.itemCatalog ||
+      patch.addInventory ||
+      patch.voices
+    ) {
       const node = fullStory.nodes[targetId];
       if (node) {
         const snapshot = node.stateSnapshot;
-        const invSet = new Set(snapshot.inventory ?? []);
-        for (const item of patch.addInventory ?? []) {
-          if (item.trim()) invSet.add(item.trim());
-        }
-        if (patch.equipped) {
-          for (const val of Object.values(patch.equipped)) {
-            if (val && val.trim()) invSet.add(val.trim());
+        let nextInventory: string[];
+        if (patch.items) {
+          // Preserve exact owned items (including intentionally distinct duplicate names).
+          nextInventory = patch.items.map((item) => item.name);
+        } else {
+          const invSet = new Set(snapshot.inventory ?? []);
+          for (const item of patch.addInventory ?? []) {
+            if (item.trim()) invSet.add(item.trim());
           }
+          if (patch.equipped) {
+            for (const val of Object.values(patch.equipped)) {
+              if (val && val.trim()) invSet.add(val.trim());
+            }
+          }
+          nextInventory = Array.from(invSet);
         }
         const nextStats: Record<string, number> = { ...(snapshot.stats ?? {}) };
         if (patch.voices) {
@@ -820,7 +872,11 @@ export class SupabaseStoryStore implements StoryStore {
         updatedSnapshot = {
           ...snapshot,
           stats: nextStats,
-          inventory: Array.from(invSet),
+          inventory: nextInventory,
+          ...(patch.items ? { items: patch.items } : {}),
+          ...(patch.equippedItemIds
+            ? { equippedItemIds: patch.equippedItemIds }
+            : {}),
           ...(patch.equipped ? { equipped: patch.equipped } : {}),
           ...(patch.itemCatalog
             ? {

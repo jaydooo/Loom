@@ -1,10 +1,21 @@
 import { stripVoicePerformanceTags } from "../ai/voice-markup";
 import { normalizeStats } from "./checks";
 import {
+  DEFAULT_ITEM_CATALOG,
   EQUIPMENT_SLOTS,
+  inferItemMeta,
   resolveCharacterLoadout,
   resolveProtagonist,
 } from "./protagonist";
+import {
+  EQUIPMENT_SLOT_KEYS,
+  isSlotCompatible,
+  itemToMeta,
+  makeOwnedItemId,
+  normalizeClueTags,
+  normalizeItemNameKey,
+  synthesizeLegacyInventory,
+} from "./inventory";
 import { CLASSIC_DEFAULT_VOICES } from "./voices";
 import { getNodeLineage, resolveActiveWorld } from "./world-lineage";
 import type {
@@ -14,9 +25,12 @@ import type {
   CheckRollResult,
   Choice,
   CustomVoiceInput,
+  EquipmentSlot,
   EquippedLoadout,
   EquippableItemMeta,
+  FailedWhiteCheckRecord,
   GameState,
+  OwnedItem,
   SessionZeroMessage,
   StartingRelationship,
   StatePatch,
@@ -57,67 +71,253 @@ export function applyStatePatch(
   patch: StatePatch,
   memorySummary: string,
   nextTurn: number,
-  checkOutcome?: { checkKey: string; result: CheckRollResult },
+  checkOutcome?: {
+    checkKey: string;
+    result: CheckRollResult;
+    failedWhiteRecord?: FailedWhiteCheckRecord;
+  },
   voices?: StoryVoice[]
 ): GameState {
-  const inventorySet = new Set(prev.inventory);
-  const removedItems = new Set<string>();
-  for (const item of patch.addInventory ?? []) {
-    const clean = item.trim();
-    if (clean) inventorySet.add(clean);
-  }
-  for (const item of patch.removeInventory ?? []) {
-    const clean = item.trim();
-    if (clean) {
-      inventorySet.delete(clean);
-      removedItems.add(clean);
-    }
-  }
-
+  // Preserve every existing owned item (including legacy duplicates) with stable IDs.
+  const baseInv = synthesizeLegacyInventory(prev, {
+    defaultCatalog: DEFAULT_ITEM_CATALOG,
+    inferMeta: inferItemMeta,
+  });
+  const items: OwnedItem[] = baseInv.items.map((item) => ({
+    ...item,
+    ...(item.statBonuses ? { statBonuses: { ...item.statBonuses } } : {}),
+    ...(item.clueTags ? { clueTags: [...item.clueTags] } : {}),
+  }));
+  const existingIds = new Set<string>(items.map((item) => item.id));
+  const equippedItemIds: EquippedLoadout = { ...baseInv.equippedItemIds };
   const itemCatalog: Record<string, EquippableItemMeta> = {
     ...(prev.itemCatalog ?? {}),
   };
-  for (const detail of patch.itemDetails ?? []) {
-    const clean = detail.name.trim();
-    if (clean) {
-      itemCatalog[clean] = { ...detail, name: clean };
+
+  // Keep a 1-to-1 consumable pool of itemDetails for added/enriched items.
+  const unusedDetails: EquippableItemMeta[] = (patch.itemDetails ?? []).map((d) => ({
+    ...d,
+    name: d.name.trim(),
+    ...(d.clueTags ? { clueTags: normalizeClueTags(d.clueTags) } : {}),
+  }));
+  const consumeDetailForName = (name: string): EquippableItemMeta | undefined => {
+    const key = normalizeItemNameKey(name);
+    const idx = unusedDetails.findIndex(
+      (d) => normalizeItemNameKey(d.name) === key
+    );
+    if (idx === -1) return undefined;
+    return unusedDetails.splice(idx, 1)[0];
+  };
+
+  const newlyAddedInPatch: OwnedItem[] = [];
+
+  // Structured additions always create distinct owned items.
+  for (let i = 0; i < (patch.addItems ?? []).length; i += 1) {
+    const raw = patch.addItems![i];
+    const clean = raw.name?.trim();
+    if (!clean) continue;
+    const id =
+      raw.id && !existingIds.has(raw.id)
+        ? (existingIds.add(raw.id), raw.id)
+        : makeOwnedItemId(clean, raw.slot, `t${nextTurn}-additem-${i}`, existingIds);
+    const clueTags = normalizeClueTags(raw.clueTags);
+    const created: OwnedItem = {
+      id,
+      name: clean,
+      slot: raw.slot,
+      description: raw.description,
+      visualDetail: raw.visualDetail,
+      ...(raw.statBonuses && Object.keys(raw.statBonuses).length > 0
+        ? { statBonuses: { ...raw.statBonuses } }
+        : {}),
+      ...(clueTags.length > 0 ? { clueTags } : {}),
+      source: raw.source ?? `turn-${nextTurn}`,
+    };
+    items.push(created);
+    newlyAddedInPatch.push(created);
+    itemCatalog[clean] = itemToMeta(created);
+  }
+
+  // Name-based additions represent genuine newly acquired items (even if sharing a display name).
+  for (let i = 0; i < (patch.addInventory ?? []).length; i += 1) {
+    const clean = patch.addInventory![i]?.trim();
+    if (!clean) continue;
+    const detail = consumeDetailForName(clean);
+    const fallbackMeta = DEFAULT_ITEM_CATALOG[clean] ?? inferItemMeta(clean);
+    const slot = detail?.slot ?? fallbackMeta.slot;
+    const statBonuses = detail?.statBonuses ?? fallbackMeta.statBonuses;
+    const clueTags = normalizeClueTags([
+      ...(fallbackMeta.clueTags ?? []),
+      ...(detail?.clueTags ?? []),
+    ]);
+    const created: OwnedItem = {
+      id: makeOwnedItemId(clean, slot, `t${nextTurn}-inv-${i}`, existingIds),
+      name: clean,
+      slot,
+      description: detail?.description?.trim() || fallbackMeta.description,
+      visualDetail: detail?.visualDetail?.trim() || fallbackMeta.visualDetail,
+      ...(statBonuses && Object.keys(statBonuses).length > 0
+        ? { statBonuses: { ...statBonuses } }
+        : {}),
+      ...(clueTags.length > 0 ? { clueTags } : {}),
+      source: `turn-${nextTurn}`,
+    };
+    items.push(created);
+    newlyAddedInPatch.push(created);
+    itemCatalog[clean] = itemToMeta(created);
+  }
+
+  // Unconsumed itemDetails enrich existing items in place without adding duplicates.
+  for (const detail of unusedDetails) {
+    if (!detail.name) continue;
+    const key = normalizeItemNameKey(detail.name);
+    const equippedIdInSlot = equippedItemIds[detail.slot];
+    const target =
+      (equippedIdInSlot
+        ? items.find(
+            (i) =>
+              i.id === equippedIdInSlot &&
+              normalizeItemNameKey(i.name) === key
+          )
+        : undefined) ??
+      items.find(
+        (i) =>
+          normalizeItemNameKey(i.name) === key &&
+          isSlotCompatible(i.slot, detail.slot)
+      ) ??
+      items.find((i) => normalizeItemNameKey(i.name) === key);
+    if (target) {
+      if (detail.description?.trim()) target.description = detail.description.trim();
+      if (detail.visualDetail?.trim()) target.visualDetail = detail.visualDetail.trim();
+      if (detail.statBonuses && Object.keys(detail.statBonuses).length > 0) {
+        target.statBonuses = { ...detail.statBonuses };
+      }
+      if (detail.clueTags && detail.clueTags.length > 0) {
+        target.clueTags = normalizeClueTags([
+          ...(target.clueTags ?? []),
+          ...detail.clueTags,
+        ]);
+      }
+      itemCatalog[target.name] = itemToMeta(target);
+    } else {
+      itemCatalog[detail.name] = { ...detail };
     }
   }
 
-  let equipped: EquippedLoadout | undefined = prev.equipped
-    ? { ...prev.equipped }
-    : undefined;
-
+  // Apply explicit equip changes, resolving newly added items first, then owned ID/name.
+  // Replacing an equipped item keeps the previous item in `items` (in Pack).
   if (patch.equipChanges) {
-    equipped = equipped ? { ...equipped } : {};
     for (const [slotKey, rawItem] of Object.entries(patch.equipChanges) as Array<
-      [keyof EquippedLoadout, string | null | undefined]
+      [EquipmentSlot, string | null | undefined]
     >) {
       if (rawItem === undefined) continue;
       if (rawItem === null || rawItem.trim() === "") {
-        equipped[slotKey] = null;
-      } else {
-        const cleanItem = rawItem.trim();
-        // Ensure a single item cannot occupy two slots at once.
-        for (const other of EQUIPMENT_SLOTS) {
-          if (other.slot !== slotKey && equipped[other.slot] === cleanItem) {
-            equipped[other.slot] = null;
+        equippedItemIds[slotKey] = null;
+        continue;
+      }
+      const cleanToken = rawItem.trim();
+      const nameKey = normalizeItemNameKey(cleanToken);
+      let target =
+        items.find((i) => i.id === cleanToken) ??
+        newlyAddedInPatch.find(
+          (i) =>
+            normalizeItemNameKey(i.name) === nameKey &&
+            isSlotCompatible(i.slot, slotKey)
+        ) ??
+        newlyAddedInPatch.find((i) => normalizeItemNameKey(i.name) === nameKey) ??
+        items.find(
+          (i) =>
+            normalizeItemNameKey(i.name) === nameKey &&
+            isSlotCompatible(i.slot, slotKey)
+        ) ??
+        items.find((i) => normalizeItemNameKey(i.name) === nameKey);
+
+      if (!target) {
+        const fallbackMeta = itemCatalog[cleanToken] ?? DEFAULT_ITEM_CATALOG[cleanToken] ?? inferItemMeta(cleanToken);
+        const clueTags = normalizeClueTags(fallbackMeta.clueTags);
+        target = {
+          id: makeOwnedItemId(cleanToken, slotKey, `t${nextTurn}-eq-${slotKey}`, existingIds),
+          name: cleanToken,
+          slot: isSlotCompatible(fallbackMeta.slot, slotKey) ? fallbackMeta.slot : slotKey,
+          description: fallbackMeta.description,
+          visualDetail: fallbackMeta.visualDetail,
+          ...(fallbackMeta.statBonuses && Object.keys(fallbackMeta.statBonuses).length > 0
+            ? { statBonuses: { ...fallbackMeta.statBonuses } }
+            : {}),
+          ...(clueTags.length > 0 ? { clueTags } : {}),
+          source: `turn-${nextTurn}`,
+        };
+        items.push(target);
+        itemCatalog[cleanToken] = itemToMeta(target);
+      }
+
+      // Ensure a single item cannot occupy two slots at once.
+      for (const other of EQUIPMENT_SLOTS) {
+        if (other.slot !== slotKey && equippedItemIds[other.slot] === target.id) {
+          equippedItemIds[other.slot] = null;
+        }
+      }
+      equippedItemIds[slotKey] = target.id;
+    }
+  }
+
+  // Exact ID removals.
+  const removeIds = new Set<string>(patch.removeItemIds ?? []);
+  if (removeIds.size > 0) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (removeIds.has(items[i].id)) {
+        const [removed] = items.splice(i, 1);
+        for (const slotMeta of EQUIPMENT_SLOTS) {
+          if (equippedItemIds[slotMeta.slot] === removed.id) {
+            equippedItemIds[slotMeta.slot] = null;
           }
         }
-        equipped[slotKey] = cleanItem;
-        inventorySet.add(cleanItem);
       }
     }
   }
 
-  if (equipped && removedItems.size > 0) {
-    for (const slotMeta of EQUIPMENT_SLOTS) {
-      const currentItem = equipped[slotMeta.slot];
-      if (currentItem && removedItems.has(currentItem)) {
-        equipped[slotMeta.slot] = null;
+  // Name-based removals remove ONE matching copy (preferring an unequipped copy if duplicates exist).
+  for (const rawName of patch.removeInventory ?? []) {
+    const clean = rawName?.trim();
+    if (!clean) continue;
+    const key = normalizeItemNameKey(clean);
+    const equippedSet = new Set(
+      Object.values(equippedItemIds).filter((v): v is string => Boolean(v))
+    );
+    let removeIdx = items.findIndex(
+      (i) => normalizeItemNameKey(i.name) === key && !equippedSet.has(i.id)
+    );
+    if (removeIdx === -1) {
+      removeIdx = items.findIndex((i) => normalizeItemNameKey(i.name) === key);
+    }
+    if (removeIdx !== -1) {
+      const [removed] = items.splice(removeIdx, 1);
+      for (const slotMeta of EQUIPMENT_SLOTS) {
+        if (equippedItemIds[slotMeta.slot] === removed.id) {
+          equippedItemIds[slotMeta.slot] = null;
+        }
       }
     }
   }
+
+  // Rebuild backward-compatible display-name mirrors.
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+  const equipped: EquippedLoadout = {};
+  let hasAnyEquipped = false;
+  for (const slot of EQUIPMENT_SLOT_KEYS) {
+    const id = equippedItemIds[slot] ?? null;
+    const item = id ? itemsById.get(id) : undefined;
+    equipped[slot] = item ? item.name : null;
+    if (item) {
+      hasAnyEquipped = true;
+      itemCatalog[item.name] = itemToMeta(item);
+    }
+  }
+  const hasEquippedState =
+    hasAnyEquipped ||
+    Boolean(prev.equipped) ||
+    Boolean(prev.equippedItemIds) ||
+    Boolean(patch.equipChanges);
 
   const conditionNote =
     patch.conditionNote?.trim() || prev.conditionNote;
@@ -145,15 +345,24 @@ export function applyStatePatch(
   const spentRedChecks = { ...(prev.spentRedChecks ?? {}) };
 
   if (checkOutcome) {
-    const { checkKey, result } = checkOutcome;
+    const { checkKey, result, failedWhiteRecord } = checkOutcome;
     if (result.kind === "white") {
       if (result.passed) {
         delete failedWhiteChecks[checkKey];
+      } else if (failedWhiteRecord) {
+        failedWhiteChecks[checkKey] = failedWhiteRecord;
       } else {
+        const prevRec = failedWhiteChecks[checkKey];
         failedWhiteChecks[checkKey] = {
+          rulesVersion: 2,
           failedAtTurn: nextTurn,
+          attemptCount: (prevRec?.attemptCount ?? 0) + 1,
           statAtFail: prevStats[result.stat],
-          inventoryCountAtFail: prev.inventory.length,
+          effectiveStatAtFail: prevStats[result.stat],
+          inventoryCountAtFail: items.length,
+          ownedItemIdsAtFail: baseInv.items.map((item) => item.id).sort(),
+          relevantCluesAtFail: [],
+          expectedClueTags: [],
         };
       }
     } else if (result.kind === "red") {
@@ -171,13 +380,15 @@ export function applyStatePatch(
   return {
     turn: nextTurn,
     stats,
-    inventory: Array.from(inventorySet),
+    inventory: items.map((item) => item.name),
+    items,
+    equippedItemIds,
     flags,
     relationships,
     arcNotes: boundedNotes,
     failedWhiteChecks,
     spentRedChecks,
-    ...(equipped ? { equipped } : {}),
+    ...(hasEquippedState ? { equipped } : {}),
     ...(Object.keys(itemCatalog).length > 0 ? { itemCatalog } : {}),
     ...(conditionNote ? { conditionNote } : {}),
   };
@@ -248,11 +459,18 @@ export function formatToneDialsDirective(dials?: WorldToneDials): string {
 
 function formatEquippedSummary(equipped?: Partial<EquippedLoadout>): string {
   if (!equipped) return "";
-  const entries = (
-    ["head", "outerwear", "outfit", "accessory", "leftHand", "rightHand"] as const
-  )
-    .filter((slot) => typeof equipped[slot] === "string" && equipped[slot]!.trim().length > 0)
-    .map((slot) => `${slot}="${equipped[slot]!.trim()}"`);
+  const entries: string[] = [];
+  for (const slot of EQUIPMENT_SLOT_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(equipped, slot)) continue;
+    const raw = equipped[slot];
+    if (raw === undefined) continue;
+    const clean = raw?.trim() ?? "";
+    entries.push(
+      clean
+        ? `${slot}="${clean}"`
+        : `${slot}=NONE (explicitly bare — do not add)`
+    );
+  }
   return entries.join(", ");
 }
 
@@ -842,6 +1060,21 @@ export function buildContinuationPrefix(
   const heldSummary = (["rightHand", "leftHand"] as const)
     .map((slot) => `${slot}: ${loadout.equipped[slot] || "empty"}`)
     .join(", ");
+  const clueItemLines = loadout.items
+    .filter((item) => item.clueTags && item.clueTags.length > 0)
+    .map((item) => `- ${item.name} [clues: ${item.clueTags!.join(", ")}]`);
+  const failedObstacles = Object.keys(parentNode.stateSnapshot.failedWhiteChecks ?? {});
+  const spentObstacles = Object.keys(parentNode.stateSnapshot.spentRedChecks ?? {}).filter(
+    (k) => Boolean(parentNode.stateSnapshot.spentRedChecks?.[k])
+  );
+  const obstacleLines = [
+    ...(failedObstacles.length > 0
+      ? [`- Failed white checks (reopen only with new relevant clue or stat): ${failedObstacles.join(", ")}`]
+      : []),
+    ...(spentObstacles.length > 0
+      ? [`- Spent red checks (keep unavailable if obstacle recurs): ${spentObstacles.join(", ")}`]
+      : []),
+  ];
 
   return [
     `STORY BIBLE`,
@@ -855,6 +1088,12 @@ export function buildContinuationPrefix(
     `- Wearing: ${wornSummary}`,
     `- Holding: ${heldSummary}`,
     `- Condition: ${loadout.conditionNote}`,
+    ...(clueItemLines.length > 0
+      ? [``, `OWNED CLUE ITEMS:`, ...clueItemLines]
+      : []),
+    ...(obstacleLines.length > 0
+      ? [``, `ACTIVE CHECK HISTORY:`, ...obstacleLines]
+      : []),
     ``,
     `INNER VOICES (use ONLY these voice IDs for innerVoices[].stat, checkStat, tone, bonusStat, and statDeltas):`,
     ...voiceLines,
@@ -908,8 +1147,8 @@ export function buildContinuationPrompt(
     : [];
 
   const modeLine = enableSkillChecks
-    ? `MODE: SKILL CHECKS ENABLED (2d6 + attribute). Include 1–2 meaningful white (retryable) or red (one-shot irreversible) checks alongside checkKind="none" options.`
-    : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null on all choices and do not reference dice rolls or skill checks.`;
+    ? `MODE: SKILL CHECKS ENABLED (2d6 + attribute). Include 1–2 meaningful white (retryable) or red (one-shot irreversible) checks alongside checkKind="none" options. Reuse obstacleId when an earlier challenge reappears, set targetCharacterId for social checks, and declare relevantClueTags (and clueTags on new clue items) explicitly.`
+    : `MODE: NARRATIVE ONLY (NO SKILL CHECKS). Set checkKind="none", checkStat=null, checkDifficulty=null, obstacleId=null, targetCharacterId=null, relevantClueTags=[] on all choices and do not reference dice rolls or skill checks.`;
 
   return [
     prefix,

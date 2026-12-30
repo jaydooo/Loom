@@ -1,11 +1,20 @@
 import crypto from "node:crypto";
-import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
+import {
+  DIFFICULTY_TARGET,
+  buildFailedWhiteCheckRecord,
+  getCheckKey,
+  getEffectiveCheck,
+} from "../game/checks";
 import {
   DEFAULT_ITEM_CATALOG,
   buildDefaultLoadoutForPreset,
   buildDefaultProtagonist,
   inferItemMeta,
 } from "../game/protagonist";
+import {
+  EQUIPMENT_SLOT_KEYS,
+  resolveOpeningLoadout,
+} from "../game/inventory";
 import {
   DEFAULT_WORLD_TONE_DIALS,
   applyStatePatch,
@@ -1642,44 +1651,30 @@ export function buildMockOpening(
   const presetLoadout = buildDefaultLoadoutForPreset(input.title);
   const explicitEquipped =
     bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
-  const mergedEquipped: EquippedLoadout = { ...presetLoadout.equipped };
-  const mergedItemCatalog = { ...presetLoadout.itemCatalog };
-  if (explicitEquipped) {
-    for (const [slotKey, rawVal] of Object.entries(explicitEquipped) as Array<
-      [keyof EquippedLoadout, string | null | undefined]
-    >) {
-      if (rawVal === undefined) continue;
-      const clean = rawVal?.trim() || null;
-      mergedEquipped[slotKey] = clean;
-      if (clean && !mergedItemCatalog[clean]) {
-        mergedItemCatalog[clean] = inferItemMeta(clean);
-      }
-    }
-  }
-  const remappedItemDetails = Object.values(mergedItemCatalog).map((item) => {
-    if (!item.statBonuses) return item;
-    const remapped: Record<string, number> = {};
-    for (const [k, delta] of Object.entries(item.statBonuses)) {
-      const targetVoice = inferVoiceForTone(k, voices);
-      remapped[targetVoice] = (remapped[targetVoice] ?? 0) + (delta ?? 0);
-    }
-    return { ...item, statBonuses: remapped };
+  const generatedEquipped = EQUIPMENT_SLOT_KEYS.flatMap((slot) => {
+    const name = presetLoadout.equipped[slot]?.trim();
+    if (!name) return [];
+    const meta = presetLoadout.itemCatalog[name] ?? DEFAULT_ITEM_CATALOG[name];
+    return [
+      {
+        slot,
+        itemName: name,
+        description: meta?.description,
+        visualDetail: meta?.visualDetail,
+        statBonuses: meta?.statBonuses,
+        clueTags: meta?.clueTags,
+      },
+    ];
   });
-  const equippedItemNames = Object.values(mergedEquipped).filter(
-    (v): v is string => typeof v === "string" && v.trim().length > 0
-  );
-  const starterItems = Array.from(
-    new Set([
-      ...(bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear ?? []),
-      ...equippedItemNames,
-      ...Object.keys(presetLoadout.itemCatalog),
-      ...(isCinder
-        ? ["Wax-Sealed Decree", "Brass Keyhole Pick"]
-        : isOrbital
-          ? ["Diagnostic Slate", "Override Fob"]
-          : ["Cracked Brass Receiver", "Tide Schedule"]),
-    ])
-  );
+  const openingLoadout = resolveOpeningLoadout({
+    explicitEquipped,
+    explicitStartingGear:
+      bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear,
+    generatedEquipped,
+    voices,
+    defaultCatalog: DEFAULT_ITEM_CATALOG,
+    inferMeta: inferItemMeta,
+  });
 
   const relationshipDeltas =
     bp?.cast.map((c) => ({
@@ -1697,7 +1692,7 @@ export function buildMockOpening(
   const effectiveFlaw = bp?.protagonist.flaw ?? input.protagonistSeed?.flaw;
   const effectiveTraits = bp?.protagonist.traits ?? input.protagonistSeed?.traits;
   const openingPatch: StatePatch = {
-    addInventory: starterItems,
+    addInventory: openingLoadout.inventory,
     setFlags: {
       prologue_opened: true,
       lead_active: true,
@@ -1718,17 +1713,29 @@ export function buildMockOpening(
         : {}),
     },
     relationshipDeltas,
-    equipChanges: mergedEquipped,
-    itemDetails: remappedItemDetails,
+    equipChanges: openingLoadout.equipped,
+    itemDetails: Object.values(openingLoadout.itemCatalog),
     conditionNote:
       bp?.protagonist.conditionNote?.trim() ||
       input.protagonistSeed?.conditionNote?.trim() ||
       presetLoadout.conditionNote,
   };
 
+  const baseInitial = createInitialGameState(voices);
   const stateSnapshot = applyStatePatch(
-    createInitialGameState(voices),
-    openingPatch,
+    {
+      ...baseInitial,
+      items: openingLoadout.items,
+      inventory: openingLoadout.inventory,
+      equippedItemIds: openingLoadout.equippedItemIds,
+      equipped: openingLoadout.equipped,
+      itemCatalog: openingLoadout.itemCatalog,
+    },
+    {
+      setFlags: openingPatch.setFlags,
+      relationshipDeltas,
+      conditionNote: openingPatch.conditionNote,
+    },
     `Arrived at ${startLocation.name} as the opening broadcast cut through the fog.`,
     1,
     undefined,
@@ -1860,6 +1867,17 @@ export function buildMockOpening(
               stat: v1,
               difficulty: DIFFICULTY_TARGET.Medium,
               difficultyLabel: "Medium",
+              obstacleId: isCinder
+                ? "chancellor-ledger"
+                : isOrbital
+                  ? "pod-four-telemetry"
+                  : "maren-margin-entry",
+              targetCharacterId: isOrbital ? charB.id : charA.id,
+              relevantClueTags: isCinder
+                ? ["decree-seal", "court-authority"]
+                : isOrbital
+                  ? ["reactor-telemetry", "cryo-logs"]
+                  : ["harbor-ledger", "tide-tables"],
             }
           : null,
       },
@@ -1878,6 +1896,17 @@ export function buildMockOpening(
               stat: v2,
               difficulty: DIFFICULTY_TARGET.Challenging,
               difficultyLabel: "Challenging",
+              obstacleId: isCinder
+                ? "furnace-stair-run"
+                : isOrbital
+                  ? "glass-corridor-dash"
+                  : "harbor-skiff-crossing",
+              targetCharacterId: null,
+              relevantClueTags: isCinder
+                ? ["lockpick"]
+                : isOrbital
+                  ? ["bulkhead-override"]
+                  : ["storm-gate", "cipher-key"],
             }
           : null,
       },
@@ -2252,6 +2281,9 @@ export async function buildMockContinuation(
             stat: v1,
             difficulty: DIFFICULTY_TARGET.Medium,
             difficultyLabel: "Medium",
+            obstacleId: `press-${charA?.id ?? "speaker"}-bell`,
+            targetCharacterId: charA?.id ?? null,
+            relevantClueTags: ["harbor-ledger", "radio-frequency", "harbor-authority"],
           }
         : null,
     },
@@ -2266,6 +2298,9 @@ export async function buildMockContinuation(
             stat: v2,
             difficulty: DIFFICULTY_TARGET.Hard,
             difficultyLabel: "Hard",
+            obstacleId: "breaker-panel-blackout",
+            targetCharacterId: null,
+            relevantClueTags: ["cipher-key", "bulkhead-override"],
           }
         : null,
     },
@@ -2280,6 +2315,9 @@ export async function buildMockContinuation(
             stat: v3,
             difficulty: DIFFICULTY_TARGET.Easy,
             difficultyLabel: "Easy",
+            obstacleId: "radio-false-code",
+            targetCharacterId: null,
+            relevantClueTags: ["broadcast-signal", "radio-frequency", "harbor-authority"],
           }
         : null,
     },
@@ -2290,8 +2328,30 @@ export async function buildMockContinuation(
     ? `Failed ${getVoiceMeta(voices, checkResult?.stat ?? choiceVoiceId).name} at ${locationObj?.name ?? locationId}; tension sharpened.`
     : `Moved to ${locationObj?.name ?? locationId}; ${grantsItem ? `took ${foundItem}` : "pressed the silence"}.`;
 
+  const checkKey = getCheckKey(parentNode.id, choice);
+  const effectiveCheck = getEffectiveCheck(choice, voices, enableSkillChecks);
   const checkOutcome = checkResult
-    ? { checkKey: makeCheckKey(parentNode.id, choice.id), result: checkResult }
+    ? {
+        checkKey,
+        result: checkResult,
+        ...(checkResult.kind === "white" && !checkResult.passed && effectiveCheck
+          ? {
+              failedWhiteRecord: buildFailedWhiteCheckRecord(
+                {
+                  ...story,
+                  characters: { ...parentWorld.characters, ...newCharacters },
+                  locations: { ...parentWorld.locations, ...newLocations },
+                  voices,
+                },
+                parentNode,
+                choice,
+                effectiveCheck,
+                nextTurn,
+                voices
+              ),
+            }
+          : {}),
+      }
     : undefined;
   const stateSnapshot = applyStatePatch(
     parentNode.stateSnapshot,

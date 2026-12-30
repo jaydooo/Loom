@@ -168,6 +168,9 @@ export const LLMChoiceSchema = z.object({
   checkKind: z.enum(["none", "white", "red"]).describe("Skill check type: none, white (retryable), or red (one-shot irreversible)."),
   checkStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID rolled for the check, or null when checkKind is none."),
   checkDifficulty: z.enum(["Easy", "Medium", "Challenging", "Hard"]).nullable().describe("Target difficulty, or null when checkKind is none."),
+  obstacleId: z.string().nullable().describe("Persistent kebab-case obstacle ID when this check targets a reusable challenge or may reappear later; otherwise null."),
+  targetCharacterId: z.string().nullable().describe("Exact character ID addressed by a social check (or null if non-social or no specific NPC target)."),
+  relevantClueTags: z.array(z.string()).describe("Explicit kebab-case clue tags that support this check or reopen a failed white check (empty array if none)."),
 });
 
 export const LLMDialogueLineSchema = z.object({
@@ -203,6 +206,7 @@ export const LLMStartingEquipSchema = z.object({
   visualDetail: z.string().describe("Concrete painter-ready visual description for full-body oil portrait."),
   bonusStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID boosted by +1 if any, or null."),
   bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
+  clueTags: z.array(z.string()).describe("Explicit kebab-case clue tags this item provides for checks/retries (empty array if ordinary gear)."),
 });
 
 export const LLMProtagonistStubSchema = z.object({
@@ -259,6 +263,7 @@ export const LLMStatePatchSchema = z.object({
         visualDetail: z.string().describe("Painter-ready detail describing how it looks on the protagonist."),
         bonusStat: LLMInnerVoiceStatSchema.nullable().describe("Voice ID boosted by +1 if any, or null."),
         bonusDelta: z.number().describe("Stat bonus integer (0 or 1)."),
+        clueTags: z.array(z.string()).describe("Explicit kebab-case clue tags this item provides for checks/retries (empty array if ordinary gear)."),
       })
     )
     .describe("Metadata for newly acquired or equipped items (empty array if none)."),
@@ -790,6 +795,16 @@ export const UpdateCharacterSchema = z.object({
     })
     .optional(),
   equipped: z
+    .object({
+      head: z.string().nullable().optional(),
+      outerwear: z.string().nullable().optional(),
+      outfit: z.string().nullable().optional(),
+      accessory: z.string().nullable().optional(),
+      leftHand: z.string().nullable().optional(),
+      rightHand: z.string().nullable().optional(),
+    })
+    .optional(),
+  equippedItemIds: z
     .object({
       head: z.string().nullable().optional(),
       outerwear: z.string().nullable().optional(),

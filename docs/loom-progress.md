@@ -1,18 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 2 (tasks 2A, 2B) — COMPLETE & RELEASED (Sprints 1 + 2 merged to `main` and pushed to GitHub; live Supabase migrated)
+- Approved sprint • Sprint 3 (tasks 3A, 3B) — COMPLETE (local branch, awaiting review)
 - State • AWAITING JUAN
-- Boundary • Do NOT begin Sprint 3 until Juan explicitly authorizes it
-- Updated • 2026-12-31 01:10 +02:00 · Antigravity (Helium execution)
-- Working copy • local branch `main` (fast-forwarded from `sprint-2a-branch-isolation`, pushing to `origin/main`)
-- Last verified • Live Postgres 17.12 migration `sprint_2_branch_provenance_and_draft_revisions` applied cleanly (`set search_path = ''` on both RPCs), rolled-back transactional verification passed all 7 RPC checks with `remaining_stories: 0`, `user_profiles: 1`, `usage_events: 10`; local `npm test` (43/43 pass), `tsc --noEmit` 0 errors, `next build --webpack` clean
-- In progress • Pushing `main` to GitHub and monitoring Vercel production deployment
-- Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched
-- Review • Security Advisor clean on all Sprint 2 tables/functions (only pre-existing `auth_leaked_password_protection` auth-setting warning noted)
-- Checks • `npm test` (43/43 pass, 1227ms), `npm run lint` (0 errors), `npm run build` (clean), live Postgres 17.12 rolled-back RPC transaction (7/7 assertions passed)
+- Boundary • Do NOT begin Sprint 4 until Juan explicitly authorizes it
+- Updated • 2026-12-31 01:40 +02:00 · Antigravity (execution)
+- Working copy • local branch `sprint-3-credible-rpg-mechanics` (branched from `main` `5f67395`; Sprint 3 local commit pending below)
+- Last verified • `npm test` (63/63 pass, 1253ms), `tsc --noEmit` 0 errors, `next build --webpack` clean; live local browser QA on `http://127.0.0.1:3196` (disposable temp dir, mock provider, 0 console errors, 0 HTTP ≥ 400) across desktop `1470×802` and mobile `390×844` & `320×568`
+- In progress • None
+- Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B); `package-lock.json` unmodified
+- Review • 5 audit findings fixed + 2 post-QA polish fixes (explicit clue tags preferred over internal obstacle slug in locked hints; word-boundary duplicate coat disambiguator)
+- Checks • `npm test` (63/63 pass, 1253ms), `npm run lint` (0 errors), `npm run build` (clean), live browser desktop + mobile QA pass (no Postgres DDL changes needed for Sprint 3)
 - Next action • Wait for Juan
-- Limits • Two-tab live browser `409` resync and real paid LLM/image/voice calls not tested in this release pass
+- Limits • Local disposable data and mock providers only; live paid LLM/image/voice calls and live Supabase cloud run not exercised in this offline sprint; one transient client RSC abort logged during initial dev navigation (`net::ERR_ABORTED`), zero HTTP ≥ 400 errors; two post-QA text polish edits verified via unit tests/typecheck/build rather than a second browser screenshot pass
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -172,10 +172,76 @@ Durable engineering record for future development sessions. Conversational updat
   - Rewound again -> chose unvisited Choice 3 while coat stowed -> `Submerged Causeway / Margin Notes` with `No outer coat` and only `Maren Vance (+1)`.
   - `390×844` & `320×568`: zero horizontal overflow (`350px` / `280px` panel match); screenshot saved at `browser_evidence/43fabd90-70b7-4434-8106-686266c03b51/final_step_30.png`.
 
+### Sprint 3A — One Coat, One Item *(committed on `sprint-3-credible-rpg-mechanics`)*
+
+#### Architecture & Data Model (Additive JSONB Only — Zero SQL Migrations)
+- Added `OwnedItem` (`id`, `name`, `slot`, `description`, `visualDetail`, `statBonuses?`, `clueTags?`, `source?`), `EquippableItemMeta.clueTags`, `GameState.items`, `GameState.equippedItemIds`, `StatePatch.addItems`, and `StatePatch.removeItemIds`. Kept `inventory: string[]`, `equipped`, and `itemCatalog` synchronized as backward-compatible mirrors for Sprint 1/2 saves and tests.
+- Added strict-JSON-safe `clueTags: z.array(z.string())` on `LLMStartingEquipSchema` and `LLMStatePatchSchema.itemDetails`, plus optional `equippedItemIds` on `UpdateCharacterSchema`.
+- Created pure leaf module `src/lib/game/inventory.ts`:
+  - `resolveOpeningLoadout`: explicit slot selections (including explicit `null` / `""` bare slots) always win; generated slot descriptions enrich a custom selected item instead of adding a renamed duplicate (e.g. `"Storm-Waxed Trench Coat"` alongside `"Charcoal Waxed Trench Coat"`), while verbatim catalog items keep their own catalog description/bonus; echoes inside `startingGear` / `addInventory` reconcile 1-to-1; genuine extra loot and intentional duplicates remain distinct `OwnedItem`s.
+  - `synthesizeLegacyInventory`: Sprint 3A+ saves use authoritative `items` + `equippedItemIds`; pre-3A legacy saves preserve every `inventory` entry (including duplicate coats — zero fuzzy deletion) with deterministic legacy IDs.
+  - `buildExplicitEquippedPayload`: emits `null` for explicitly cleared slots once gear is touched in Atelier so bare slots survive creation.
+- **Loadout signatures & portrait discipline:** `computeLoadoutSignature` hashes visible appearance + equipped `(name, visualDetail)` tokens only (pack-only loot and stat/clue metadata changes keep signatures identical; swapping between two identically-named coats with different `visualDetail` updates signature and `buildProtagonistBodyPrompt`; re-equipping restores the cached signature). Fixed `StoryPlayer.tsx` corner thumbnail to resolve `portraitsBySignature?.[sig] ?? bodyPortraitUrl` (using an IIFE above JSX rather than a post-return hook).
+- **Store & route parity:** `PATCH /api/stories/[id]/character` accepts `equippedItemIds` (400 on unknown ID) and legacy `equipped`, refreshes the `itemCatalog` mirror, and passes `items` into both `LocalFileStoryStore` and `SupabaseStoryStore` without `Set` deduplication collapsing identically-named items.
+- **UI:** `NewStoryModal.tsx` tracks `gearTouched` and emits explicit `null`s for cleared slots. `CharacterSheetModal.tsx` keys inventory and equips/stows/swaps strictly by `item.id`, with a word-boundary duplicate hint (`formatDuplicateHint`) distinguishing identically-named items without mid-word slicing.
+
+### Sprint 3B — Make Bonuses and Retries Explainable *(committed on `sprint-3-credible-rpg-mechanics`)*
+
+#### Eligibility, Persistent Obstacles & Unified Rules Gate
+- Extended `ChoiceCheck` with optional `obstacleId`, `targetCharacterId`, and `relevantClueTags` (and strict-JSON-safe `LLMChoiceSchema` fields: nullable `obstacleId`, nullable `targetCharacterId`, array `relevantClueTags`).
+- Extended `FailedWhiteCheckRecord` with `rulesVersion: 2`, `attemptCount`, `effectiveStatAtFail`, `ownedItemIdsAtFail`, `relevantCluesAtFail`, and `expectedClueTags`, serialized deterministically in `computeDraftRevisionKey` (immune to Postgres `jsonb` key reordering).
+- Added `CommitConflictReason: "check_unavailable"` returned by `file-store.ts`, `supabase-store.ts` (cursor-alignment checked first before RPC), and `POST /api/stories/[id]/commit` when promoting an uncommitted draft whose check is `locked_white_check` or `spent_red_check` (never blocking synthetic nodes missing `fromChoiceId` on `parentNode.choices`).
+- Implemented unified rules in `src/lib/game/checks.ts` (preserving exact 7-key shape of `getChoiceCheckPresentation` for Sprint 1A parity):
+  - `getCheckKey`: scopes recurring checks to `obstacle::<slug>` when `obstacleId` is set, else `${parentNodeId}::${choice.id}`.
+  - `expandClueTagAliases`: shared normalization + `clue-` prefix alias stripping used identically by `collectStateClueTags` and `computeCheckModifiers`.
+  - `evaluateWhiteCheckStatus`: unrelated items (socks) never reopen v2/clue-tagged checks; swapping an item for a relevant clue reopens even at constant pack count; anti-cheese blocks equipping already-owned boosting gear from reopening while allowing base stat increases or newly acquired boosting gear; legacy pre-3B records keep the inventory-count fallback; player-facing `unlockHint` prefers explicit clue tags over internal `obstacleId` slugs.
+  - `evaluateChoiceAction` + `resolveChoiceHotkey`: single gate wired across `DialogueTranscript.tsx`, `StoryPlayer.tsx` (`1`–`9` hotkeys), `useLookaheadEngine.ts` (auto-prefetch, `selectChoice`, `retryFailed`, `retryChoice`, `regenerateBranches`), `prefetch/route.ts` (`409`), and both stores (`commitNode`).
+- **Explainable modifiers & target NPC trust:** Removed `ARCHETYPE_ITEM_KEYWORDS` guessing and arbitrary inventory-size `"Field evidence"` fallback from `computeCheckModifiers`. Only (1) equipped gear `statBonuses` deduped by `item.id` (max `+2`), (2) explicit relevant clue item/flag (`+1`), (3) explicit `targetCharacterId` trust/wariness (`+1`/`-1`, or unique name / single-speaker fallback when omitted — never blind `dialogue[0]`), and (4) reopened `"Second attempt"` (`+1`) apply.
+- **Writer integration:** Updated `state-engine.ts` (`buildContinuationPrefix` lists owned clue items and active failed/spent obstacles; `buildContinuationPrompt` guides `obstacleId`, `targetCharacterId`, and `relevantClueTags`), `story-generator.ts`, and `mock-story.ts` (using `getEffectiveCheck` so legacy risk-inferred white checks also build full v2 fail records).
+
+#### Audit & Post-QA Findings Fixed
+1. `useLookaheadEngine.ts`: Added `modelConfig` to `selectChoice` deps and guarded `retryFailed`, `retryChoice`, and `regenerateBranches` with `evaluateChoiceAction` so blocked checks never prefetch.
+2. `checks.ts`: Extracted shared `expandClueTagAliases` so `clue-`-prefixed tags both unlock and award `+1 (clue)`.
+3. `story-generator.ts` & `mock-story.ts`: Used `getEffectiveCheck` when building `failedWhiteRecord` on failed white checks.
+4. `inventory.ts`: Guarded `resolveOpeningLoadout` so verbatim catalog items (e.g. `Obsidian Envoy Longcoat`) keep their own description/bonus instead of borrowing metadata from a mismatched preset coat.
+5. `character/route.ts`: Refreshed and persisted `itemCatalog` mirror alongside `items` and `equippedItemIds`.
+6. **Post-QA polish (from live browser pass):** Excluded raw `obstacleId` slug from player-facing `unlockHint` when explicit `relevantClueTags` exist, and replaced raw `.slice(0, 26/28)` with word-boundary `formatDuplicateHint` in `CharacterSheetModal.tsx`.
+
+#### Files Added / Modified in Sprint 3
+- **Added:** `src/lib/game/inventory.ts`, `tests/sprint-3a-inventory.test.ts`, `tests/sprint-3b-rules.test.ts`
+- **Modified (24):** `docs/loom-progress.md`, `src/app/api/stories/[id]/character/route.ts`, `src/app/api/stories/[id]/commit/route.ts`, `src/app/api/stories/[id]/generate-asset/route.ts`, `src/app/api/stories/[id]/prefetch/route.ts`, `src/app/api/stories/route.ts`, `src/components/CharacterSheetModal.tsx`, `src/components/DialogueTranscript.tsx`, `src/components/NewStoryModal.tsx`, `src/components/StoryPlayer.tsx`, `src/hooks/useLookaheadEngine.ts`, `src/lib/ai/image-generator.ts`, `src/lib/ai/mock-story.ts`, `src/lib/ai/story-generator.ts`, `src/lib/game/checks.ts`, `src/lib/game/protagonist.ts`, `src/lib/game/schema.ts`, `src/lib/game/state-engine.ts`, `src/lib/game/types.ts`, `src/lib/game/world-lineage.ts`, `src/lib/storage/file-store.ts`, `src/lib/storage/supabase-store.ts`, `src/lib/storage/types.ts`, `tests/sprint-1a-checks.test.ts`
+
+#### Sprint 3 Acceptance Criteria Matrix
+| Criterion | Status | Evidence |
+|---|---|---|
+| 3A · Duplicate coat prevented (`Charcoal` vs `Storm-Waxed`), explicit empty slot honored | **PASS** | `tests/sprint-3a-inventory.test.ts` + live Atelier browser creation (`story-02b97fff`: 1 coat, Bareheaded) |
+| 3A · Custom coat enriched; verbatim catalog item keeps its own catalog metadata | **PASS** | `resolveOpeningLoadout` + `QA-3A` test |
+| 3A · Two identical-name coats stay distinct across stow/equip/reload/remove/rewind | **PASS** | Both stores + real `character` route + live browser `qa-sprint3-coats` (`58%`->`42%` / `72%`->`83%` persisted) |
+| 3A · Portrait signature tracks visible loadout only; legacy duplicates untouched | **PASS** | Unit tests covering pack-only loot, metadata edits, different `visualDetail`, and legacy save |
+| 3B · Socks don't reopen ledger check; swapping for relevant clue reopens at constant count | **PASS** | `tests/sprint-3b-rules.test.ts` + live browser `qa-sprint3-rules` (Turn 1 Locked -> Turn 2 97% Unlocked, pack count 1 -> 1) |
+| 3B · Anti-cheese blocks already-owned stowed gear; base stat & new boosting gear reopen | **PASS** | `tests/sprint-3b-rules.test.ts` |
+| 3B · Persistent `obstacleId` keeps spent red check spent; unrelated same-wording check stays open | **PASS** | `tests/sprint-3b-rules.test.ts` + live browser Turn 2 `Spent` |
+| 3B · No keyword / pack-size `"Field evidence"` guesses; 2nd speaker uses their trust | **PASS** | `tests/sprint-3b-rules.test.ts` + live browser (`Kestrel wary -1` -> `58%`, not Maren's `92%`) |
+| 3B · Exhaustive 36-pair dice verification, Snake Eyes/Boxcars extrema & rounding parity | **PASS** | `tests/sprint-3b-rules.test.ts` across difficulties `[8,10,12,14]` and bonuses `[-6..14]` |
+| 3B · Hotkeys `1`–`9`, duplicate submits, prefetch/commit `409` bypass blocked | **PASS** | Unit + real route + simulated Supabase tests + live browser hotkeys `1`/`3` blocked |
+| Mobile `390×844` & `320×568` overflow & readability | **PASS** | Live browser (`overflows: []` at both sizes); host-verified screenshot `browser_evidence/20fb8751-cf9b-4ae9-9a52-4a199d8d4699/final_step_55.png` |
+| Post-QA polish re-check in live browser (hint text & word-boundary tag) | **UNTESTED** | Covered by unit assertion (`lockedGate.unlockHint`), `tsc --noEmit`, and `next build --webpack` after stopping QA server |
+| Live paid LLM/image/voice calls & live Supabase cloud run | **UNTESTED** | Out of scope for offline Sprint 3 (zero SQL migrations added) |
+
+#### Sprint 3 Verification Record
+- `npm test`: **63/63 pass** (`1253.11ms`) across 18 suites (Sprint 1A, 2A, 2B, 3A, 3B).
+- `npm run lint` (`tsc --noEmit`): 0 errors.
+- `npm run build` (`next build --webpack`): clean exit 0.
+- Live browser QA (`http://127.0.0.1:3196`, disposable temp dir `/tmp/loom-qa-s3-iiFqLA` subsequently deleted, mock providers, 0 console errors, 0 HTTP ≥ 400; one initial RSC navigation abort `net::ERR_ABORTED` noted):
+  - `qa-sprint3-coats` (`1470×802` & `390×844`): confirmed `Bareheaded`, 2 distinct `Charcoal Waxed Trench Coat` items, switching to silk-lined `+1 Velvet Tongue` coat shifted Choice 1 `72% -> 83%` and Choice 2 `58% -> 42%`, persisted across full reload, zero overflow at `390×844`.
+  - `qa-sprint3-rules` (`1470×802` & `320×568`): confirmed Choice 1 `Locked` (hotkey `1` blocked), Choice 2 `58%` (`Kestrel wary -1`), Choice 3 `Spent` (hotkey `3` blocked), Turn 2 clue swap at constant pack count `1 -> 1` reopened Choice 1 at `97%` while Choice 3 stayed `Spent`, zero overflow at `320×568`.
+  - Live Atelier creation (`story-02b97fff`, `1470×802`): explicit `Charcoal Waxed Trench Coat` + empty `Head` yielded `Bareheaded` and exactly 1 coat in Pack (no `Storm-Waxed Trench Coat` or `Oilskin Harbor Cap`).
+- Minor disposable-seeding incident caught & reverted immediately: first seed command omitted `QA_TMP_DIR="$TMP_DIR"` and briefly wrote synthetic `qa-sprint3-coats.json` and `qa-sprint3-rules.json` to `.loom-data/stories/`; both were moved to `/tmp/loom-qa-s3-iiFqLA/stories/` immediately, and `.loom-data/` was verified clean at exact baseline (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B).
+
 ---
 
 ## Next Planned Task (NOT YET AUTHORIZED)
 
-**Sprint 3 · Make RPG rules explainable (tasks 3A, 3B)** — Wait for Juan's explicit approval before starting:
-- **3A · One coat, one item:** Precedence for explicit starting gear/empty slots, stable item identity, avoid duplicate coats from generated descriptions while keeping legitimate loot and identical display names.
-- **3B · Make bonuses and retries explainable:** Persistent obstacle IDs, timeline-scoped failed/spent checks, relevant clue/skill unlock conditions (no socks reopening ledger checks), explicit target NPC trust, explicit item effects, common rules path, all 36 dice pairs verified.
+**Sprint 4 · Improve active play (tasks 4A, 4B)** — Wait for Juan's explicit approval before starting:
+- **4A · Prototype two versions of one decision:** Compare full-width action rows vs. compact numbered dialogue list with separate detail area in a local harbor fixture before integrating the winner.
+- **4B · Improve sustained reading and the voice HUD:** Type/spacing/width controls, collapsible mobile art header, full voice names/portraits, Narrative/Immersive/Tactical disclosure settings.

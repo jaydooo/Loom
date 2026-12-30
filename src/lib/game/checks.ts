@@ -1,3 +1,8 @@
+import {
+  EQUIPMENT_SLOT_KEYS,
+  normalizeClueTag,
+  normalizeClueTags,
+} from "./inventory";
 import { resolveCharacterLoadout } from "./protagonist";
 import {
   CLASSIC_DEFAULT_VOICES,
@@ -11,7 +16,9 @@ import type {
   CheckRollResult,
   Choice,
   ChoiceCheck,
+  FailedWhiteCheckRecord,
   GameState,
+  OwnedItem,
   Story,
   StoryNode,
   StoryVoice,
@@ -45,6 +52,319 @@ export function normalizeStats(
 
 export function makeCheckKey(parentNodeId: string, choiceId: string): string {
   return `${parentNodeId}::${choiceId}`;
+}
+
+/**
+ * Returns the persistent check key scoped to the obstacle when `choice.check.obstacleId`
+ * is present; otherwise falls back to `${parentNodeId}::${choice.id}`.
+ */
+export function getCheckKey(
+  parentNodeId: string,
+  choice: Pick<Choice, "id" | "check">
+): string {
+  const obstacleId = choice.check?.obstacleId
+    ? normalizeClueTag(choice.check.obstacleId)
+    : "";
+  if (obstacleId) {
+    return `obstacle::${obstacleId}`;
+  }
+  return makeCheckKey(parentNodeId, choice.id);
+}
+
+function isTruthyFlagValue(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) && value !== 0;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    return lower !== "" && lower !== "false" && lower !== "0" && lower !== "no";
+  }
+  return false;
+}
+
+function humanizeTag(tag: string): string {
+  const spaced = tag.replace(/[-_]+/g, " ").trim();
+  if (!spaced) return tag;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+export interface ClueSourceEntry {
+  source: "item" | "flag";
+  label: string;
+  itemId?: string;
+}
+
+export function expandClueTagAliases(tags?: string[]): string[] {
+  const out = new Set<string>();
+  for (const tag of normalizeClueTags(tags)) {
+    out.add(tag);
+    if (tag.startsWith("clue-") && tag.length > 5) {
+      out.add(tag.slice(5));
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Collects explicit clue tags owned in the current timeline from `items[].clueTags`
+ * and truthy `state.flags` (including stripped `clue-` prefix aliases).
+ */
+export function collectStateClueTags(
+  story: Pick<Story, "title">,
+  state: GameState
+): { byTag: Map<string, ClueSourceEntry>; tags: string[] } {
+  const byTag = new Map<string, ClueSourceEntry>();
+  const loadout = resolveCharacterLoadout(story as Story, state);
+
+  for (const item of loadout.items) {
+    for (const tag of expandClueTagAliases(item.clueTags)) {
+      if (!byTag.has(tag)) {
+        byTag.set(tag, { source: "item", label: item.name, itemId: item.id });
+      }
+    }
+  }
+
+  for (const [key, val] of Object.entries(state.flags ?? {})) {
+    if (!isTruthyFlagValue(val)) continue;
+    for (const tag of expandClueTagAliases([key])) {
+      if (!byTag.has(tag)) {
+        byTag.set(tag, { source: "flag", label: humanizeTag(tag) });
+      }
+    }
+  }
+
+  return {
+    byTag,
+    tags: Array.from(byTag.keys()).sort(),
+  };
+}
+
+export function getCheckRelevantTags(
+  check: ChoiceCheck,
+  record?: FailedWhiteCheckRecord
+): string[] {
+  const obstacleTag = check.obstacleId ? [normalizeClueTag(check.obstacleId)] : [];
+  return normalizeClueTags([
+    ...(check.relevantClueTags ?? []),
+    ...(record?.expectedClueTags ?? []),
+    ...obstacleTag,
+  ]).sort();
+}
+
+function getEquippedGearBonusForStat(
+  equippedItems: Partial<Record<string, OwnedItem>>,
+  stat: string
+): { total: number; boostingItemIds: string[] } {
+  const seenIds = new Set<string>();
+  const boostingItemIds: string[] = [];
+  let total = 0;
+
+  for (const slot of EQUIPMENT_SLOT_KEYS) {
+    const item = equippedItems[slot];
+    if (!item || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    const bonus = item.statBonuses?.[stat] ?? 0;
+    if (typeof bonus === "number" && Number.isFinite(bonus) && bonus > 0) {
+      total += bonus;
+      boostingItemIds.push(item.id);
+    }
+  }
+
+  return { total: Math.min(2, total), boostingItemIds };
+}
+
+function lookupFailedWhiteRecord(
+  state: GameState,
+  checkKey: string,
+  legacyFallbackKey?: string
+): FailedWhiteCheckRecord | undefined {
+  return (
+    state.failedWhiteChecks?.[checkKey] ??
+    (legacyFallbackKey ? state.failedWhiteChecks?.[legacyFallbackKey] : undefined)
+  );
+}
+
+export function buildFailedWhiteCheckRecord(
+  story: Story,
+  parentNode: StoryNode,
+  choice: Choice,
+  check: ChoiceCheck,
+  nextTurn: number,
+  voices?: StoryVoice[]
+): FailedWhiteCheckRecord {
+  const roster = voices && voices.length > 0 ? voices : resolveStoryVoices(story);
+  const state = parentNode.stateSnapshot;
+  const stats = normalizeStats(state.stats, roster);
+  const baseStat = stats[check.stat] ?? 5;
+  const loadout = resolveCharacterLoadout(story, state);
+  const { total: gearBonus } = getEquippedGearBonusForStat(
+    loadout.equippedItems,
+    check.stat
+  );
+
+  const checkKey = getCheckKey(parentNode.id, choice);
+  const legacyKey = makeCheckKey(parentNode.id, choice.id);
+  const prevRecord = lookupFailedWhiteRecord(
+    state,
+    checkKey,
+    legacyKey !== checkKey ? legacyKey : undefined
+  );
+  const expectedClueTags = getCheckRelevantTags(check, prevRecord);
+  const { byTag } = collectStateClueTags(story, state);
+  const relevantCluesAtFail = expectedClueTags
+    .filter((tag) => byTag.has(tag))
+    .sort();
+
+  return {
+    rulesVersion: 2,
+    failedAtTurn: nextTurn,
+    attemptCount: (prevRecord?.attemptCount ?? 0) + 1,
+    statAtFail: baseStat,
+    effectiveStatAtFail: baseStat + gearBonus,
+    inventoryCountAtFail: loadout.items.length,
+    ownedItemIdsAtFail: loadout.items.map((item) => item.id).sort(),
+    relevantCluesAtFail,
+    expectedClueTags,
+  };
+}
+
+export interface WhiteCheckStatus {
+  failed: boolean;
+  locked: boolean;
+  unlockedBy: "stat" | "gear" | "clue" | "legacy-inventory" | null;
+  unlockHint: string | null;
+  record?: FailedWhiteCheckRecord;
+}
+
+/**
+ * Evaluates whether a failed white check is locked or legitimately reopened.
+ * - Unrelated items (e.g. socks) never reopen a `rulesVersion: 2` or clue-tagged check.
+ * - Swapping one item out for a relevant clue DOES reopen even with constant pack count.
+ * - Anti-cheese: equipping gear already owned when the check failed does not reopen it;
+ *   only raising base stat or equipping a newly acquired boosting item qualifies.
+ * - Legacy pre-3B records without `rulesVersion: 2` and without clue tags retain
+ *   the backward-compatible inventory-count fallback.
+ */
+export function evaluateWhiteCheckStatus(
+  story: Story | null | undefined,
+  state: GameState,
+  checkKey: string,
+  check: ChoiceCheck,
+  legacyFallbackKey?: string,
+  voices?: StoryVoice[]
+): WhiteCheckStatus {
+  if (check.kind !== "white") {
+    return { failed: false, locked: false, unlockedBy: null, unlockHint: null };
+  }
+  const record = lookupFailedWhiteRecord(state, checkKey, legacyFallbackKey);
+  if (!record) {
+    return { failed: false, locked: false, unlockedBy: null, unlockHint: null };
+  }
+
+  const stats = normalizeStats(state.stats, voices);
+  const currentBaseStat = stats[check.stat] ?? 0;
+  if (currentBaseStat > record.statAtFail) {
+    return {
+      failed: true,
+      locked: false,
+      unlockedBy: "stat",
+      unlockHint: null,
+      record,
+    };
+  }
+
+  const relevantTags = getCheckRelevantTags(check, record);
+  const hasExplicitClueRule =
+    record.rulesVersion === 2 || relevantTags.length > 0;
+
+  if (story) {
+    const loadout = resolveCharacterLoadout(story, state);
+    if (record.rulesVersion === 2) {
+      const { total: gearBonus, boostingItemIds } = getEquippedGearBonusForStat(
+        loadout.equippedItems,
+        check.stat
+      );
+      const currentEffective = currentBaseStat + gearBonus;
+      const failEffective = record.effectiveStatAtFail ?? record.statAtFail;
+      const ownedAtFail = new Set(record.ownedItemIdsAtFail ?? []);
+      const hasNewBoostingItem = boostingItemIds.some(
+        (itemId) => !ownedAtFail.has(itemId)
+      );
+      if (currentEffective > failEffective && hasNewBoostingItem) {
+        return {
+          failed: true,
+          locked: false,
+          unlockedBy: "gear",
+          unlockHint: null,
+          record,
+        };
+      }
+    }
+
+    if (hasExplicitClueRule) {
+      const { byTag } = collectStateClueTags(story, state);
+      const heldAtFail = new Set(normalizeClueTags(record.relevantCluesAtFail));
+      const foundRelevantClue = relevantTags.some(
+        (tag) => byTag.has(tag) && !heldAtFail.has(tag)
+      );
+      if (foundRelevantClue) {
+        return {
+          failed: true,
+          locked: false,
+          unlockedBy: "clue",
+          unlockHint: null,
+          record,
+        };
+      }
+
+      const obstacleSlug = check.obstacleId ? normalizeClueTag(check.obstacleId) : "";
+      const explicitTags = normalizeClueTags([
+        ...(check.relevantClueTags ?? []),
+        ...(record.expectedClueTags ?? []),
+      ]).filter((tag) => !heldAtFail.has(tag) && (!obstacleSlug || tag !== obstacleSlug));
+      const fallbackTags = relevantTags.filter((tag) => !heldAtFail.has(tag));
+      const hintTags = explicitTags.length > 0 ? explicitTags : fallbackTags;
+      const hint =
+        hintTags.length > 0
+          ? `needs relevant clue (${hintTags.slice(0, 2).map(humanizeTag).join(" / ")}) or +stat`
+          : "needs a new relevant clue or +stat";
+      return {
+        failed: true,
+        locked: true,
+        unlockedBy: null,
+        unlockHint: hint,
+        record,
+      };
+    }
+  }
+
+  if (hasExplicitClueRule) {
+    return {
+      failed: true,
+      locked: true,
+      unlockedBy: null,
+      unlockHint: "needs a relevant clue or +stat",
+      record,
+    };
+  }
+
+  // Legacy pre-3B fallback when record lacks `rulesVersion: 2` and no clue tags exist.
+  const foundNewClue = state.inventory.length > record.inventoryCountAtFail;
+  if (foundNewClue) {
+    return {
+      failed: true,
+      locked: false,
+      unlockedBy: "legacy-inventory",
+      unlockHint: null,
+      record,
+    };
+  }
+  return {
+    failed: true,
+    locked: true,
+    unlockedBy: null,
+    unlockHint: "new clue or +stat unlocks",
+    record,
+  };
 }
 
 export function getEffectiveCheck(
@@ -91,6 +411,90 @@ export interface ChoiceCheckPresentation {
   oddsPercent: number | null;
 }
 
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Resolves the target NPC for social trust modifiers:
+ * 1. Explicit `check.targetCharacterId` (`null` opts out; non-empty string always wins).
+ * 2. Legacy/omitted social check: match a unique named character in `choice.label`,
+ *    else use the scene's speaker ONLY when exactly one unique character spoke.
+ *    Never blindly assumes `dialogue[0]`.
+ */
+export function resolveSocialTargetCharacterId(
+  story: Story,
+  node: StoryNode,
+  choice: Choice,
+  check: ChoiceCheck,
+  voice?: StoryVoice
+): string | null {
+  if (check.targetCharacterId === null) {
+    return null;
+  }
+  if (typeof check.targetCharacterId === "string" && check.targetCharacterId.trim()) {
+    return check.targetCharacterId.trim();
+  }
+
+  const isSocial =
+    check.stat === "psyche" ||
+    check.stat === "clout" ||
+    isSocialAffinityVoice(voice);
+  if (!isSocial) return null;
+
+  const candidateIds = new Set<string>(Object.keys(story.characters ?? {}));
+  for (const line of node.dialogue ?? []) {
+    if (line.speakerId) candidateIds.add(line.speakerId);
+  }
+  const candidates = Array.from(candidateIds);
+  if (candidates.length === 0) return null;
+
+  const labelLower = choice.label.toLowerCase();
+  const fullNameHits = candidates.filter((id) => {
+    const name = story.characters[id]?.name?.trim().toLowerCase();
+    if (!name || name.length < 3) return false;
+    return new RegExp(`\\b${escapeRegExp(name)}\\b`, "i").test(labelLower);
+  });
+  if (fullNameHits.length === 1) return fullNameHits[0];
+
+  // Count token frequency so shared surnames/titles never falsely match the wrong NPC.
+  const tokenOwners = new Map<string, string[]>();
+  for (const id of candidates) {
+    const name = story.characters[id]?.name?.trim();
+    if (!name) continue;
+    const tokens = new Set(
+      name
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3)
+    );
+    for (const token of tokens) {
+      const owners = tokenOwners.get(token) ?? [];
+      owners.push(id);
+      tokenOwners.set(token, owners);
+    }
+  }
+  const uniqueTokenHits = new Set<string>();
+  for (const [token, owners] of tokenOwners.entries()) {
+    if (owners.length !== 1) continue;
+    if (new RegExp(`\\b${escapeRegExp(token)}\\b`, "i").test(labelLower)) {
+      uniqueTokenHits.add(owners[0]);
+    }
+  }
+  if (uniqueTokenHits.size === 1) {
+    return Array.from(uniqueTokenHits)[0];
+  }
+
+  const uniqueSpeakers = Array.from(
+    new Set((node.dialogue ?? []).map((line) => line.speakerId).filter(Boolean))
+  );
+  if (uniqueSpeakers.length === 1) {
+    return uniqueSpeakers[0];
+  }
+
+  return null;
+}
+
 export function getChoiceCheckPresentation(
   story: Story,
   node: StoryNode,
@@ -99,7 +503,10 @@ export function getChoiceCheckPresentation(
 ): ChoiceCheckPresentation {
   const storyVoices = resolveStoryVoices(story);
   const check = getEffectiveCheck(choice, storyVoices, enableSkillChecks);
-  const checkKey = makeCheckKey(node.id, choice.id);
+  const checkKey = getCheckKey(node.id, choice);
+  const legacyKey = makeCheckKey(node.id, choice.id);
+  const fallbackKey = legacyKey !== checkKey ? legacyKey : undefined;
+
   if (!check) {
     return {
       check: null,
@@ -112,13 +519,21 @@ export function getChoiceCheckPresentation(
     };
   }
 
-  const locked = isWhiteCheckLocked(
+  const whiteStatus = evaluateWhiteCheckStatus(
+    story,
     node.stateSnapshot,
     checkKey,
     check,
+    fallbackKey,
     storyVoices
   );
-  const spent = isRedCheckSpent(node.stateSnapshot, checkKey, check);
+  const locked = whiteStatus.locked;
+  const spent = isRedCheckSpent(
+    node.stateSnapshot,
+    checkKey,
+    check,
+    fallbackKey
+  );
   const modifiers = computeCheckModifiers(story, node, choice, check);
   const modSum = modifiers.reduce((s, m) => s + m.delta, 0);
   const currentStats = normalizeStats(node.stateSnapshot.stats, storyVoices);
@@ -134,6 +549,178 @@ export function getChoiceCheckPresentation(
     statValue,
     oddsPercent,
   };
+}
+
+export interface ChoiceActionGate {
+  allowed: boolean;
+  isRevisit: boolean;
+  blockReason: "not_found" | "locked_white_check" | "spent_red_check" | null;
+  unlockHint: string | null;
+  targetCharacterId: string | null;
+  relevantClueTags: string[];
+  presentation: ChoiceCheckPresentation | null;
+  committedChildId?: string;
+}
+
+function isChildNodeCommittedForGate(story: Story, node: StoryNode): boolean {
+  if (typeof node.isDraft === "boolean") {
+    return !node.isDraft;
+  }
+  return story.visitedNodeIds.includes(node.id);
+}
+
+/**
+ * Single authoritative rules gate shared by UI display, keyboard hotkeys,
+ * lookahead prefetch, and server-side prefetch/commit routes.
+ */
+export function evaluateChoiceAction(
+  story: Story,
+  parentNode: StoryNode,
+  choiceId: string,
+  enableSkillChecks = true
+): ChoiceActionGate {
+  const choice = parentNode.choices.find((c) => c.id === choiceId);
+  if (!choice) {
+    return {
+      allowed: false,
+      isRevisit: false,
+      blockReason: "not_found",
+      unlockHint: null,
+      targetCharacterId: null,
+      relevantClueTags: [],
+      presentation: null,
+    };
+  }
+
+  const committedChild = Object.values(story.nodes ?? {}).find(
+    (node) =>
+      node.parentNodeId === parentNode.id &&
+      node.fromChoiceId === choice.id &&
+      isChildNodeCommittedForGate(story, node)
+  );
+  const presentation = getChoiceCheckPresentation(
+    story,
+    parentNode,
+    choice,
+    enableSkillChecks
+  );
+  const voices = resolveStoryVoices(story);
+  const voice = presentation.check
+    ? voices.find((v) => v.id === presentation.check!.stat)
+    : undefined;
+  const legacyKey = makeCheckKey(parentNode.id, choice.id);
+  const fallbackKey =
+    legacyKey !== presentation.checkKey ? legacyKey : undefined;
+  const failedRecord = presentation.check
+    ? lookupFailedWhiteRecord(
+        parentNode.stateSnapshot,
+        presentation.checkKey,
+        fallbackKey
+      )
+    : undefined;
+  const relevantClueTags = presentation.check
+    ? getCheckRelevantTags(presentation.check, failedRecord)
+    : [];
+  const targetCharacterId = presentation.check
+    ? resolveSocialTargetCharacterId(
+        story,
+        parentNode,
+        choice,
+        presentation.check,
+        voice
+      )
+    : null;
+
+  // Revisiting an already-committed timeline node always remains allowed.
+  if (committedChild) {
+    return {
+      allowed: true,
+      isRevisit: true,
+      blockReason: null,
+      unlockHint: null,
+      targetCharacterId,
+      relevantClueTags,
+      presentation,
+      committedChildId: committedChild.id,
+    };
+  }
+
+  if (presentation.spent) {
+    return {
+      allowed: false,
+      isRevisit: false,
+      blockReason: "spent_red_check",
+      unlockHint: "one attempt already spent",
+      targetCharacterId,
+      relevantClueTags,
+      presentation,
+    };
+  }
+
+  if (presentation.locked && presentation.check) {
+    const whiteStatus = evaluateWhiteCheckStatus(
+      story,
+      parentNode.stateSnapshot,
+      presentation.checkKey,
+      presentation.check,
+      fallbackKey,
+      voices
+    );
+    return {
+      allowed: false,
+      isRevisit: false,
+      blockReason: "locked_white_check",
+      unlockHint: whiteStatus.unlockHint,
+      targetCharacterId,
+      relevantClueTags,
+      presentation,
+    };
+  }
+
+  return {
+    allowed: true,
+    isRevisit: false,
+    blockReason: null,
+    unlockHint: null,
+    targetCharacterId,
+    relevantClueTags,
+    presentation,
+  };
+}
+
+/**
+ * Pure keyboard shortcut resolver guaranteeing number keys `1`–`9` obey the
+ * exact same eligibility rules as clicking choices.
+ */
+export function resolveChoiceHotkey(
+  story: Story,
+  currentNode: StoryNode,
+  key: string,
+  options: {
+    enableSkillChecks: boolean;
+    hasHiddenBeats: boolean;
+    modalOpen: boolean;
+    busy: boolean;
+  }
+): string | null {
+  if (
+    options.modalOpen ||
+    options.hasHiddenBeats ||
+    options.busy ||
+    !/^[1-9]$/.test(key)
+  ) {
+    return null;
+  }
+  const index = Number(key) - 1;
+  const choice = currentNode.choices[index];
+  if (!choice) return null;
+  const gate = evaluateChoiceAction(
+    story,
+    currentNode,
+    choice.id,
+    options.enableSkillChecks
+  );
+  return gate.allowed ? choice.id : null;
 }
 
 export function isCachedBranchStaleForChecksMode(
@@ -196,10 +783,15 @@ export function resolvePrefetchCheckRoll(
   const modifiers = computeCheckModifiers(story, parentNode, choice, check);
   const statValue =
     normalizeStats(parentNode.stateSnapshot.stats, voices)[check.stat] ?? 5;
-  const checkKey = makeCheckKey(parentNode.id, choice.id);
-  const failedRecord = parentNode.stateSnapshot.failedWhiteChecks?.[checkKey];
+  const checkKey = getCheckKey(parentNode.id, choice);
+  const legacyKey = makeCheckKey(parentNode.id, choice.id);
+  const failedRecord = lookupFailedWhiteRecord(
+    parentNode.stateSnapshot,
+    checkKey,
+    legacyKey !== checkKey ? legacyKey : undefined
+  );
   const attemptTag = failedRecord
-    ? `retry-${failedRecord.failedAtTurn}`
+    ? `retry-${failedRecord.attemptCount ?? 1}-t${failedRecord.failedAtTurn}`
     : "attempt-1";
   const effectiveDice =
     diceOverride ??
@@ -213,31 +805,14 @@ export function resolvePrefetchCheckRoll(
   return roll2d6Check(check, statValue, modifiers, effectiveDice);
 }
 
-const ARCHETYPE_ITEM_KEYWORDS: Record<string, string[]> = {
-  analytical: ["receiver", "prism", "key", "slate", "card", "map", "chart", "lens", "loupe"],
-  emotional: ["ledger", "schedule", "letter", "note", "diary", "ring", "photo", "scarf"],
-  grit: ["pick", "fob", "coil", "bar", "crowbar", "knife", "lantern", "coat", "parka", "cap"],
-  social: ["decree", "token", "badge", "seal", "warrant", "pass", "uniform", "pin"],
-};
-
-function keywordsForVoice(voice?: StoryVoice, statId = ""): string[] {
-  const hay = `${statId} ${voice?.name ?? ""} ${voice?.persona ?? ""}`.toLowerCase();
-  const out = new Set<string>();
-  if (/(insight|logic|forensic|telemetry|eye|clock|clue|scan|tech|deduct)/.test(hay)) {
-    for (const k of ARCHETYPE_ITEM_KEYWORDS.analytical) out.add(k);
-  }
-  if (/(psyche|memory|empathy|tide|dream|cabin|fever|heart|ghost|soul)/.test(hay)) {
-    for (const k of ARCHETYPE_ITEM_KEYWORDS.emotional) out.add(k);
-  }
-  if (/(resolve|nerve|grit|half-light|hull|dread|iron|salt|blood|pain|survive)/.test(hay)) {
-    for (const k of ARCHETYPE_ITEM_KEYWORDS.grit) out.add(k);
-  }
-  if (/(clout|poise|tongue|court|backchannel|authority|charm|bluff|oath|velvet)/.test(hay)) {
-    for (const k of ARCHETYPE_ITEM_KEYWORDS.social) out.add(k);
-  }
-  return Array.from(out);
-}
-
+/**
+ * Computes strictly explainable check modifiers:
+ * 1. Explicit `statBonuses` on actively worn/held equipped items (deduped by item ID, max +2).
+ * 2. Explicit relevant clue evidence matching `relevantClueTags` / `obstacleId` (+1).
+ * 3. Target NPC relationship trust/wariness (+1 / -1) — never blindly `dialogue[0]`.
+ * 4. Reopened white-check `"Second attempt"` bonus (+1).
+ * No keyword guesswork and no arbitrary inventory-size `"Field evidence"` fallback.
+ */
 export function computeCheckModifiers(
   story: Story,
   node: StoryNode,
@@ -249,68 +824,87 @@ export function computeCheckModifiers(
   const voices = resolveStoryVoices(story);
   const voice = voices.find((v) => v.id === check.stat);
   const loadout = resolveCharacterLoadout(story, state);
-  const keywords = keywordsForVoice(voice, check.stat);
 
-  let itemBonusCount = 0;
-  const usedItems = new Set<string>();
-
-  // First award explicit bonuses from actively worn or held gear.
-  for (const [slotKey, itemName] of Object.entries(loadout.equipped)) {
-    if (itemBonusCount >= 2) break;
-    if (!itemName || usedItems.has(itemName)) continue;
-    const meta = loadout.itemCatalog[itemName];
-    const bonus = meta?.statBonuses?.[check.stat] ?? 0;
-    if (bonus > 0) {
-      const tag =
-        slotKey === "leftHand" || slotKey === "rightHand" ? "held" : "worn";
-      mods.push({ label: `${itemName} (${tag})`, delta: bonus });
-      usedItems.add(itemName);
-      itemBonusCount += 1;
+  // 1. Explicit bonuses from actively worn or held gear (deduped by item ID, capped at +2).
+  let gearBonusTotal = 0;
+  const usedItemIds = new Set<string>();
+  for (const slotKey of EQUIPMENT_SLOT_KEYS) {
+    if (gearBonusTotal >= 2) break;
+    const item = loadout.equippedItems[slotKey];
+    if (!item || usedItemIds.has(item.id)) continue;
+    const rawBonus = item.statBonuses?.[check.stat] ?? 0;
+    if (typeof rawBonus !== "number" || !Number.isFinite(rawBonus) || rawBonus <= 0) {
+      continue;
     }
+    const bonus = Math.min(rawBonus, 2 - gearBonusTotal);
+    if (bonus <= 0) continue;
+    const tag =
+      slotKey === "leftHand" || slotKey === "rightHand" ? "held" : "worn";
+    mods.push({ label: `${item.name} (${tag})`, delta: bonus });
+    usedItemIds.add(item.id);
+    gearBonusTotal += bonus;
   }
 
-  // Fall back to loose carried inventory keyword checks for any remaining bonus slot.
-  for (const item of state.inventory) {
-    if (itemBonusCount >= 2) break;
-    if (usedItems.has(item)) continue;
-    const lower = item.toLowerCase();
-    if (keywords.some((kw) => lower.includes(kw))) {
-      mods.push({ label: item, delta: 1 });
-      usedItems.add(item);
-      itemBonusCount += 1;
-    }
-  }
+  const checkKey = getCheckKey(node.id, choice);
+  const legacyKey = makeCheckKey(node.id, choice.id);
+  const fallbackKey = legacyKey !== checkKey ? legacyKey : undefined;
+  const failedRecord = lookupFailedWhiteRecord(state, checkKey, fallbackKey);
 
-  // Fallback clue advantage if the player has gathered extra items beyond Turn 1.
-  if (itemBonusCount === 0 && state.inventory.length >= 3) {
-    mods.push({ label: "Field evidence", delta: 1 });
-  }
-
-  if (
-    check.stat === "psyche" ||
-    check.stat === "clout" ||
-    isSocialAffinityVoice(voice)
-  ) {
-    const firstSpeakerId = node.dialogue[0]?.speakerId;
-    if (firstSpeakerId) {
-      const rel = state.relationships[firstSpeakerId];
-      const speakerName =
-        story.characters[firstSpeakerId]?.name.split(" ")[0] ?? "Ally";
-      if (rel && rel.score >= 1) {
-        mods.push({ label: `${speakerName}'s trust`, delta: 1 });
-      } else if (rel && rel.score <= -1) {
-        mods.push({ label: `${speakerName} wary`, delta: -1 });
+  // 2. Explicit relevant clue evidence (+1) from owned items or truthy flags.
+  const relevantTags = getCheckRelevantTags(check, failedRecord);
+  if (relevantTags.length > 0) {
+    const tagSet = new Set(relevantTags);
+    const matchingItem = loadout.items.find(
+      (item) =>
+        !usedItemIds.has(item.id) &&
+        expandClueTagAliases(item.clueTags).some((tag) => tagSet.has(tag))
+    );
+    if (matchingItem) {
+      mods.push({ label: `${matchingItem.name} (clue)`, delta: 1 });
+    } else {
+      const { byTag } = collectStateClueTags(story, state);
+      const matchingTag = relevantTags.find((tag) => {
+        const entry = byTag.get(tag);
+        return entry?.source === "flag";
+      });
+      if (matchingTag) {
+        mods.push({ label: `Clue: ${humanizeTag(matchingTag)}`, delta: 1 });
       }
     }
   }
 
-  const checkKey = makeCheckKey(node.id, choice.id);
-  if (
-    check.kind === "white" &&
-    state.failedWhiteChecks?.[checkKey] &&
-    !isWhiteCheckLocked(state, checkKey, check, voices)
-  ) {
-    mods.push({ label: "Second attempt", delta: 1 });
+  // 3. Explicit target NPC trust/wariness (never guesses `dialogue[0]` in multi-speaker scenes).
+  const targetCharacterId = resolveSocialTargetCharacterId(
+    story,
+    node,
+    choice,
+    check,
+    voice
+  );
+  if (targetCharacterId) {
+    const rel = state.relationships[targetCharacterId];
+    const speakerName =
+      story.characters[targetCharacterId]?.name.split(" ")[0] ?? "Ally";
+    if (rel && rel.score >= 1) {
+      mods.push({ label: `${speakerName}'s trust`, delta: 1 });
+    } else if (rel && rel.score <= -1) {
+      mods.push({ label: `${speakerName} wary`, delta: -1 });
+    }
+  }
+
+  // 4. Legitimately reopened white check bonus.
+  if (check.kind === "white" && failedRecord) {
+    const whiteStatus = evaluateWhiteCheckStatus(
+      story,
+      state,
+      checkKey,
+      check,
+      fallbackKey,
+      voices
+    );
+    if (!whiteStatus.locked) {
+      mods.push({ label: "Second attempt", delta: 1 });
+    }
   }
 
   return mods;
@@ -320,23 +914,31 @@ export function isWhiteCheckLocked(
   state: GameState,
   checkKey: string,
   check: ChoiceCheck,
-  voices?: StoryVoice[]
+  voices?: StoryVoice[],
+  story?: Story,
+  legacyFallbackKey?: string
 ): boolean {
-  if (check.kind !== "white") return false;
-  const record = state.failedWhiteChecks?.[checkKey];
-  if (!record) return false;
-  const stats = normalizeStats(state.stats, voices);
-  const improvedStat = (stats[check.stat] ?? 0) > record.statAtFail;
-  const foundNewClue = state.inventory.length > record.inventoryCountAtFail;
-  return !(improvedStat || foundNewClue);
+  return evaluateWhiteCheckStatus(
+    story,
+    state,
+    checkKey,
+    check,
+    legacyFallbackKey,
+    voices
+  ).locked;
 }
 
 export function isRedCheckSpent(
   state: GameState,
   checkKey: string,
-  check: ChoiceCheck
+  check: ChoiceCheck,
+  legacyFallbackKey?: string
 ): boolean {
-  return check.kind === "red" && Boolean(state.spentRedChecks?.[checkKey]);
+  if (check.kind !== "red") return false;
+  return Boolean(
+    state.spentRedChecks?.[checkKey] ||
+      (legacyFallbackKey ? state.spentRedChecks?.[legacyFallbackKey] : false)
+  );
 }
 
 /**

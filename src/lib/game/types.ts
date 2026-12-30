@@ -106,12 +106,24 @@ export type EquipmentSlot =
   | "leftHand"
   | "rightHand";
 
+export interface OwnedItem {
+  id: string;
+  name: string;
+  slot: EquipmentSlot;
+  description: string;
+  visualDetail: string;
+  statBonuses?: Partial<Record<InnerVoiceStat, number>>;
+  clueTags?: string[];
+  source?: string;
+}
+
 export interface EquippableItemMeta {
   name: string;
   slot: EquipmentSlot;
   description: string;
   visualDetail: string;
   statBonuses?: Partial<Record<InnerVoiceStat, number>>;
+  clueTags?: string[];
 }
 
 export interface EquippedLoadout {
@@ -178,6 +190,12 @@ export interface ChoiceCheck {
   stat: InnerVoiceStat;
   difficulty: number;
   difficultyLabel: CheckDifficultyLabel;
+  /** Persistent identifier shared when the same obstacle reappears in a later scene. */
+  obstacleId?: string;
+  /** Explicit NPC target for social trust modifiers (`null` = explicitly non-social). */
+  targetCharacterId?: string | null;
+  /** Explicit kebab-case clue tags that unlock a failed retry or add evidence bonus. */
+  relevantClueTags?: string[];
 }
 
 export interface CheckModifier {
@@ -205,6 +223,13 @@ export interface FailedWhiteCheckRecord {
   failedAtTurn: number;
   statAtFail: number;
   inventoryCountAtFail: number;
+  /** `2` when recorded with explicit obstacle/clue/gear provenance (Sprint 3B+). */
+  rulesVersion?: 2;
+  attemptCount?: number;
+  effectiveStatAtFail?: number;
+  ownedItemIdsAtFail?: string[];
+  relevantCluesAtFail?: string[];
+  expectedClueTags?: string[];
 }
 
 export type PrimitiveFlagValue = boolean | string | number;
@@ -294,6 +319,8 @@ export type StatDeltas = Record<string, number>;
 export interface StatePatch {
   addInventory?: string[];
   removeInventory?: string[];
+  addItems?: Array<Omit<OwnedItem, "id"> & { id?: string }>;
+  removeItemIds?: string[];
   setFlags?: Record<string, PrimitiveFlagValue>;
   relationshipDeltas?: RelationshipDelta[];
   statDeltas?: StatDeltas;
@@ -316,6 +343,11 @@ export interface GameState {
   arcNotes: string[];
   failedWhiteChecks?: Record<string, FailedWhiteCheckRecord>;
   spentRedChecks?: Record<string, boolean>;
+  /** Authoritative owned items with stable IDs (Sprint 3A+). Absent on pre-3A legacy saves. */
+  items?: OwnedItem[];
+  /** Authoritative slot -> OwnedItem.id mapping (Sprint 3A+). */
+  equippedItemIds?: EquippedLoadout;
+  /** Display-name mirror of equipped items kept for backward compatibility. */
   equipped?: EquippedLoadout;
   itemCatalog?: Record<string, EquippableItemMeta>;
   conditionNote?: string;
@@ -350,7 +382,8 @@ export type CommitConflictReason =
   | "cursor_mismatch"
   | "parent_mismatch"
   | "uncommitted_rewind_target"
-  | "stale_draft_revision";
+  | "stale_draft_revision"
+  | "check_unavailable";
 
 export type CommitNodeResult =
   | {

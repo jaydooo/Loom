@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { Loader2, Square, Volume2 } from "lucide-react";
 import type { BranchState } from "@/hooks/useLookaheadEngine";
-import { getChoiceCheckPresentation } from "@/lib/game/checks";
+import { evaluateChoiceAction } from "@/lib/game/checks";
 import { stripVoicePerformanceTags } from "@/lib/ai/voice-markup";
 import {
   getVoiceMeta,
@@ -560,19 +560,19 @@ export function DialogueTranscript({
                 const savedChild = committedChildByChoiceId.get(choice.id);
                 const isVisited = Boolean(savedChild);
 
-                const {
-                  check,
-                  locked,
-                  spent,
-                  modifiers,
-                  statValue: statVal,
-                  oddsPercent: odds,
-                } = getChoiceCheckPresentation(
+                const actionGate = evaluateChoiceAction(
                   story,
                   currentNode,
-                  choice,
+                  choice.id,
                   enableSkillChecks
                 );
+                const presentation = actionGate.presentation;
+                const check = presentation?.check ?? null;
+                const locked = presentation?.locked ?? false;
+                const spent = presentation?.spent ?? false;
+                const modifiers = presentation?.modifiers ?? [];
+                const statVal = presentation?.statValue ?? 0;
+                const odds = presentation?.oddsPercent ?? null;
                 const checkMeta = check
                   ? getVoiceMeta(storyVoices, check.stat)
                   : null;
@@ -594,7 +594,7 @@ export function DialogueTranscript({
 
                 const isRedCheck = check?.kind === "red";
                 const disabled =
-                  (!isVisited && (locked || spent)) ||
+                  !actionGate.allowed ||
                   (pendingChoiceId !== null && !isPending);
 
                 return (
@@ -661,7 +661,7 @@ export function DialogueTranscript({
                         <span>{choice.label}</span>
                         {!isVisited && locked ? (
                           <span className="ml-1.5 font-mono text-[0.66rem] uppercase tracking-[0.08em] text-[#80786d]">
-                            (new clue or +stat unlocks)
+                            ({actionGate.unlockHint ?? "new clue or +stat unlocks"})
                           </span>
                         ) : null}
                         {isPending ? (

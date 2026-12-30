@@ -346,23 +346,38 @@ export function computeDraftRevisionKey(
   const sortedStats = Object.keys(stats)
     .sort()
     .map((k) => [k, stats[k]]);
-  const canonicalEquipped = EQUIPMENT_SLOTS.map(({ slot }) => [
-    slot,
-    loadout.equipped[slot]?.trim() || null,
-  ]);
+  const canonicalEquipped = EQUIPMENT_SLOTS.map(({ slot }) => {
+    const item = loadout.equippedItems[slot];
+    if (!item) return [slot, null];
+    const bonuses = item.statBonuses
+      ? Object.keys(item.statBonuses)
+          .sort()
+          .map((stat) => [stat, item.statBonuses?.[stat] ?? 0])
+      : [];
+    return [slot, item.id, item.name, item.visualDetail ?? "", bonuses];
+  });
+  const sortedItems = [...loadout.items]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((item) => {
+      const bonuses = item.statBonuses
+        ? Object.keys(item.statBonuses)
+            .sort()
+            .map((stat) => [stat, item.statBonuses?.[stat] ?? 0])
+        : [];
+      const clueTags = [...(item.clueTags ?? [])].sort();
+      return [
+        item.id,
+        item.name,
+        item.slot,
+        item.visualDetail ?? "",
+        bonuses,
+        clueTags,
+      ];
+    });
   const sortedInventory = [...loadout.allOwnedItems]
     .map((i) => i.trim())
     .filter(Boolean)
     .sort();
-  const sortedItemEffects = sortedInventory.map((name) => {
-    const meta = loadout.itemCatalog[name];
-    const bonuses = meta?.statBonuses
-      ? Object.keys(meta.statBonuses)
-          .sort()
-          .map((stat) => [stat, meta.statBonuses?.[stat] ?? 0])
-      : [];
-    return [name, meta?.slot ?? "", meta?.visualDetail ?? "", bonuses];
-  });
   const sortedFlags = Object.keys(snapshot.flags ?? {})
     .sort()
     .map((k) => [k, snapshot.flags[k]]);
@@ -379,9 +394,15 @@ export function computeDraftRevisionKey(
       const rec = snapshot.failedWhiteChecks?.[k];
       return [
         k,
+        rec?.rulesVersion ?? 1,
         rec?.failedAtTurn ?? 0,
+        rec?.attemptCount ?? 0,
         rec?.statAtFail ?? 0,
+        rec?.effectiveStatAtFail ?? rec?.statAtFail ?? 0,
         rec?.inventoryCountAtFail ?? 0,
+        [...(rec?.ownedItemIdsAtFail ?? [])].sort(),
+        [...(rec?.relevantCluesAtFail ?? [])].sort(),
+        [...(rec?.expectedClueTags ?? [])].sort(),
       ];
     });
   const sortedSpentRed = Object.keys(snapshot.spentRedChecks ?? {})
@@ -399,8 +420,8 @@ export function computeDraftRevisionKey(
     turn: snapshot.turn,
     stats: sortedStats,
     equipped: canonicalEquipped,
+    items: sortedItems,
     inventory: sortedInventory,
-    itemEffects: sortedItemEffects,
     conditionNote: loadout.conditionNote,
     flags: sortedFlags,
     relationships: sortedRelationships,

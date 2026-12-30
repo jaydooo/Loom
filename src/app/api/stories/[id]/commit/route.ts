@@ -56,7 +56,9 @@ export async function POST(
         : result.reason === "uncommitted_rewind_target"
           ? "Cannot rewind to an uncommitted draft."
           : result.reason === "stale_draft_revision"
-            ? "Your gear or stats changed before this choice locked in. Updating this scene."
+          ? "Your gear or stats changed before this choice locked in. Updating this scene."
+          : result.reason === "check_unavailable"
+            ? "That check is locked or already spent on this timeline."
             : "This choice no longer matches the current scene.";
     return NextResponse.json(
       {

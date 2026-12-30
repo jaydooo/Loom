@@ -1,8 +1,14 @@
+import {
+  EQUIPMENT_SLOT_KEYS,
+  inferFallbackItemMeta,
+  synthesizeLegacyInventory,
+} from "./inventory";
 import type {
   EquipmentSlot,
   EquippableItemMeta,
   EquippedLoadout,
   GameState,
+  OwnedItem,
   ProtagonistProfile,
   ProtagonistTraits,
   Story,
@@ -104,6 +110,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Pocket shortwave unit taped around a split dial. Still catches tomorrow's static clearer than anyone's radio should.",
     visualDetail: "small cracked brass radio receiver with a short bent antenna",
     statBonuses: { insight: 1 },
+    clueTags: ["broadcast-signal", "radio-frequency"],
   },
   "Tide Schedule": {
     name: "Tide Schedule",
@@ -112,6 +119,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Rain-warped booklet of harbor tables, scribbled over in trembling pencil with dates that haven't arrived yet.",
     visualDetail: "folded rain-warped paper tide ledger booklet",
     statBonuses: { psyche: 1 },
+    clueTags: ["harbor-ledger", "tide-tables"],
   },
   "Salt-Glass Prism": {
     name: "Salt-Glass Prism",
@@ -120,6 +128,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Chipped wedge of Fresnel lens glass that bends pale amber light into sharp doubles even in dim rooms.",
     visualDetail: "small faintly glowing amber chipped glass prism",
     statBonuses: { insight: 1 },
+    clueTags: ["lighthouse-optics", "beacon-lens"],
   },
   "Stamped Frequency Card": {
     name: "Stamped Frequency Card",
@@ -128,6 +137,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Stiff archive card punched with banned carrier numbers and stamped in wet vermilion ink.",
     visualDetail: "stained stiff index card marked with red wax stamp",
     statBonuses: { clout: 1 },
+    clueTags: ["radio-frequency", "harbor-authority"],
   },
   "Waterlogged Cipher Key": {
     name: "Waterlogged Cipher Key",
@@ -136,6 +146,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Swollen steel keyring holding a notched brass blade machined for a tide-gate that isn't on current maps.",
     visualDetail: "heavy tarnished notched brass key hanging from a steel ring",
     statBonuses: { insight: 1 },
+    clueTags: ["cipher-key", "storm-gate"],
   },
   "Harbor Master Token": {
     name: "Harbor Master Token",
@@ -144,6 +155,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Heavy brass transit disc stamped with an anchor sigil. Opens doors politely before anyone asks for a warrant.",
     visualDetail: "tarnished brass harbor master medallion pinned to the coat",
     statBonuses: { clout: 1 },
+    clueTags: ["harbor-authority"],
   },
   "Obsidian Envoy Longcoat": {
     name: "Obsidian Envoy Longcoat",
@@ -169,6 +181,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Warm gilt crest badge worn at the lapel. Half the council bows to it; the rest keep track of who wears it.",
     visualDetail: "small tarnished gold signet pin fastened at the collar",
     statBonuses: { clout: 1 },
+    clueTags: ["court-authority"],
   },
   "Wax-Sealed Decree": {
     name: "Wax-Sealed Decree",
@@ -177,6 +190,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Folded parchment heavy with crimson sealing wax bearing your crest—fresh enough to smell of melted resin.",
     visualDetail: "folded parchment decree stamped with a bright crimson wax seal",
     statBonuses: { clout: 1 },
+    clueTags: ["decree-seal", "court-authority"],
   },
   "Brass Keyhole Pick": {
     name: "Brass Keyhole Pick",
@@ -185,6 +199,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Slender clockmaker's tensioner tucked between thumb and knuckle. Quieter than asking the Chancellor's guards.",
     visualDetail: "slender tarnished brass keyhole pick held between fingers",
     statBonuses: { insight: 1 },
+    clueTags: ["lockpick"],
   },
   "Patched Thermal Parka": {
     name: "Patched Thermal Parka",
@@ -210,6 +225,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Rugged pocket tablet with a hairline crack glowing faint amber through cold-sleep condensation.",
     visualDetail: "small rugged cracked handheld slate emitting faint amber glow",
     statBonuses: { insight: 1 },
+    clueTags: ["reactor-telemetry", "cryo-logs"],
   },
   "Override Fob": {
     name: "Override Fob",
@@ -218,6 +234,7 @@ export const DEFAULT_ITEM_CATALOG: Record<string, EquippableItemMeta> = {
       "Weighted brass bulkhead token wired for hard manual cycle overrides—legal in precisely zero corridors.",
     visualDetail: "compact brass override key fob with short worn lanyard",
     statBonuses: { resolve: 1 },
+    clueTags: ["bulkhead-override"],
   },
 };
 
@@ -472,97 +489,53 @@ export function resolveCharacterLoadout(
   story: Story,
   stateSnapshot: GameState
 ): {
+  items: OwnedItem[];
+  itemsById: Record<string, OwnedItem>;
+  equippedItemIds: EquippedLoadout;
+  equippedItems: Partial<Record<EquipmentSlot, OwnedItem>>;
   equipped: EquippedLoadout;
   itemCatalog: Record<string, EquippableItemMeta>;
   conditionNote: string;
   allOwnedItems: string[];
 } {
   const presetDefaults = buildDefaultLoadoutForPreset(story.title);
-  const itemCatalog: Record<string, EquippableItemMeta> = {
-    ...DEFAULT_ITEM_CATALOG,
-    ...presetDefaults.itemCatalog,
-    ...(stateSnapshot.itemCatalog ?? {}),
-  };
-
-  let equipped: EquippedLoadout;
-  if (stateSnapshot.equipped) {
-    equipped = {
-      head: stateSnapshot.equipped.head ?? null,
-      outerwear: stateSnapshot.equipped.outerwear ?? null,
-      outfit: stateSnapshot.equipped.outfit ?? null,
-      accessory: stateSnapshot.equipped.accessory ?? null,
-      leftHand: stateSnapshot.equipped.leftHand ?? null,
-      rightHand: stateSnapshot.equipped.rightHand ?? null,
-    };
-  } else {
-    // Legacy save synthesis: keep preset attire and auto-hold the first 1-2 holdable items.
-    const holdables = stateSnapshot.inventory.filter((item) => {
-      const meta = itemCatalog[item] ?? inferItemMeta(item);
-      return meta.slot === "rightHand" || meta.slot === "leftHand";
-    });
-    const wornFromInv: Partial<EquippedLoadout> = {};
-    for (const item of stateSnapshot.inventory) {
-      const meta = itemCatalog[item] ?? inferItemMeta(item);
-      if (
-        meta.slot === "head" ||
-        meta.slot === "outerwear" ||
-        meta.slot === "outfit" ||
-        meta.slot === "accessory"
-      ) {
-        if (!wornFromInv[meta.slot]) wornFromInv[meta.slot] = item;
-      }
-    }
-    equipped = {
-      head: wornFromInv.head ?? presetDefaults.equipped.head ?? null,
-      outerwear:
-        wornFromInv.outerwear ?? presetDefaults.equipped.outerwear ?? null,
-      outfit: wornFromInv.outfit ?? presetDefaults.equipped.outfit ?? null,
-      accessory:
-        wornFromInv.accessory ?? presetDefaults.equipped.accessory ?? null,
-      rightHand:
-        holdables[0] ?? presetDefaults.equipped.rightHand ?? null,
-      leftHand:
-        holdables[1] ??
-        (holdables[0] ? null : (presetDefaults.equipped.leftHand ?? null)),
-    };
-  }
-
-  const ownedSet = new Set<string>(stateSnapshot.inventory);
-  for (const val of Object.values(equipped)) {
-    if (val && val.trim()) {
-      ownedSet.add(val.trim());
-    }
-  }
-
-  const allOwnedItems = Array.from(ownedSet);
-  for (const name of allOwnedItems) {
-    if (!itemCatalog[name]) {
-      itemCatalog[name] = inferItemMeta(name);
-    }
-  }
+  const resolved = synthesizeLegacyInventory(stateSnapshot, {
+    equipped: presetDefaults.equipped,
+    itemCatalog: presetDefaults.itemCatalog,
+    defaultCatalog: DEFAULT_ITEM_CATALOG,
+    inferMeta: inferItemMeta,
+  });
 
   return {
-    equipped,
-    itemCatalog,
-    conditionNote: stateSnapshot.conditionNote?.trim() || presetDefaults.conditionNote,
-    allOwnedItems,
+    items: resolved.items,
+    itemsById: resolved.itemsById,
+    equippedItemIds: resolved.equippedItemIds,
+    equippedItems: resolved.equippedItems,
+    equipped: resolved.equipped,
+    itemCatalog: resolved.itemCatalog,
+    conditionNote:
+      stateSnapshot.conditionNote?.trim() || presetDefaults.conditionNote,
+    allOwnedItems: resolved.items.map((item) => item.name),
   };
 }
 
 export function computeLoadoutSignature(
   protagonist: ProtagonistProfile,
   equipped: EquippedLoadout,
-  conditionNote?: string
+  conditionNote?: string,
+  equippedItems?: Partial<Record<EquipmentSlot, OwnedItem>>
 ): string {
+  const slotTokens = EQUIPMENT_SLOT_KEYS.map((slot) => {
+    const item = equippedItems?.[slot];
+    if (item) {
+      return `${item.name.trim().toLowerCase()}#${(item.visualDetail ?? "").trim().toLowerCase()}`;
+    }
+    return (equipped[slot] ?? "").trim().toLowerCase();
+  });
   const payload = [
     protagonist.appearance.trim().toLowerCase(),
     protagonist.visualPrompt.trim().toLowerCase(),
-    equipped.head ?? "",
-    equipped.outerwear ?? "",
-    equipped.outfit ?? "",
-    equipped.accessory ?? "",
-    equipped.leftHand ?? "",
-    equipped.rightHand ?? "",
+    ...slotTokens,
     (conditionNote ?? "").trim().toLowerCase(),
   ].join("|");
   return `sig-${hashString(payload)}`;
@@ -571,25 +544,43 @@ export function computeLoadoutSignature(
 export function getGearStatBonuses(
   equipped: EquippedLoadout,
   itemCatalog: Record<string, EquippableItemMeta>,
-  voices?: StoryVoice[]
+  voices?: StoryVoice[],
+  equippedItems?: Partial<Record<EquipmentSlot, OwnedItem>>
 ): Record<string, number> {
   const list = voices && voices.length > 0 ? voices : CLASSIC_DEFAULT_VOICES;
   const totals: Record<string, number> = {};
   for (const v of list) {
     totals[v.id] = 0;
   }
-  const seen = new Set<string>();
-  for (const itemName of Object.values(equipped)) {
-    if (!itemName || seen.has(itemName)) continue;
-    seen.add(itemName);
-    const meta = itemCatalog[itemName];
-    if (!meta?.statBonuses) continue;
-    for (const [stat, delta] of Object.entries(meta.statBonuses)) {
-      if (typeof delta === "number" && Number.isFinite(delta)) {
-        totals[stat] = (totals[stat] ?? 0) + delta;
+
+  if (equippedItems) {
+    const seenIds = new Set<string>();
+    for (const slot of EQUIPMENT_SLOT_KEYS) {
+      const item = equippedItems[slot];
+      if (!item || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      if (!item.statBonuses) continue;
+      for (const [stat, delta] of Object.entries(item.statBonuses)) {
+        if (typeof delta === "number" && Number.isFinite(delta)) {
+          totals[stat] = (totals[stat] ?? 0) + delta;
+        }
+      }
+    }
+  } else {
+    const seen = new Set<string>();
+    for (const itemName of Object.values(equipped)) {
+      if (!itemName || seen.has(itemName)) continue;
+      seen.add(itemName);
+      const meta = itemCatalog[itemName];
+      if (!meta?.statBonuses) continue;
+      for (const [stat, delta] of Object.entries(meta.statBonuses)) {
+        if (typeof delta === "number" && Number.isFinite(delta)) {
+          totals[stat] = (totals[stat] ?? 0) + delta;
+        }
       }
     }
   }
+
   const capped: Record<string, number> = {};
   for (const [stat, total] of Object.entries(totals)) {
     capped[stat] = Math.min(2, total);

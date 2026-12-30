@@ -13,12 +13,13 @@ import {
 import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
 import { useLookaheadEngine } from "@/hooks/useLookaheadEngine";
 import { useVoiceNarrator } from "@/hooks/useVoiceNarrator";
-import { normalizeStats } from "@/lib/game/checks";
+import { normalizeStats, resolveChoiceHotkey } from "@/lib/game/checks";
 import {
   DEFAULT_MODEL_CONFIG,
   getVoiceProviderMeta,
 } from "@/lib/game/model-catalog";
 import {
+  computeLoadoutSignature,
   getGearStatBonuses,
   pickDemoProtagonistPortrait,
   resolveCharacterLoadout,
@@ -183,7 +184,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const gearBonuses = useMemo(
     () =>
       loadout
-        ? getGearStatBonuses(loadout.equipped, loadout.itemCatalog, storyVoices)
+        ? getGearStatBonuses(
+            loadout.equipped,
+            loadout.itemCatalog,
+            storyVoices,
+            loadout.equippedItems
+          )
         : {},
     [loadout, storyVoices]
   );
@@ -588,6 +594,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     async (patch: {
       protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
       equipped?: Partial<EquippedLoadout>;
+      equippedItemIds?: Partial<EquippedLoadout>;
       voices?: StoryVoice[];
       characterVoicePatch?: {
         characterId: string;
@@ -777,9 +784,9 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     setRevealCount(beats.length);
   }, [beats.length]);
 
-  // Keyboard: Space/Enter advances CONTINUE ▶; keys 1–9 pick choices once revealed.
+  // Keyboard: Space/Enter advances CONTINUE ▶; keys 1–9 pick eligible choices once revealed.
   useEffect(() => {
-    if (!currentNode || settingsOpen || treeOpen || stateOpen) return;
+    if (!story || !currentNode || settingsOpen || treeOpen || stateOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
@@ -796,17 +803,21 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         advanceBeat();
         return;
       }
-      if (!hasHiddenBeats && pendingChoiceId === null && pendingRollTransition === null) {
-        const num = Number(event.key);
-        if (num >= 1 && num <= currentNode.choices.length) {
-          event.preventDefault();
-          void selectChoice(currentNode.choices[num - 1].id);
-        }
+      const choiceId = resolveChoiceHotkey(story, currentNode, event.key, {
+        enableSkillChecks: story.modelConfig.enableSkillChecks ?? true,
+        hasHiddenBeats,
+        modalOpen: settingsOpen || treeOpen || stateOpen,
+        busy: pendingChoiceId !== null || pendingRollTransition !== null,
+      });
+      if (choiceId) {
+        event.preventDefault();
+        void selectChoice(choiceId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    story,
     currentNode,
     settingsOpen,
     treeOpen,
@@ -938,12 +949,21 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           }
         : null;
 
-  const protagonistThumbUrl =
-    protagonist && loadout
-      ? config.imageProvider === "mock"
-        ? pickDemoProtagonistPortrait(story.title, loadout.equipped)
-        : protagonist.bodyPortraitUrl
-      : undefined;
+  const protagonistThumbUrl = (() => {
+    if (!protagonist || !loadout) return undefined;
+    if (config.imageProvider === "mock") {
+      return pickDemoProtagonistPortrait(story.title, loadout.equipped);
+    }
+    const sig = computeLoadoutSignature(
+      protagonist,
+      loadout.equipped,
+      loadout.conditionNote,
+      loadout.equippedItems
+    );
+    return (
+      protagonist.portraitsBySignature?.[sig] ?? protagonist.bodyPortraitUrl
+    );
+  })();
   const protagonistShortName = protagonist
     ? (protagonist.name.split(/\s+/).slice(-1)[0] ?? protagonist.name)
     : "Self";

@@ -1,12 +1,23 @@
 import crypto from "node:crypto";
 import { generateText, Output, type LanguageModel } from "ai";
 import { z } from "zod";
-import { DIFFICULTY_TARGET, makeCheckKey } from "../game/checks";
 import {
+  DIFFICULTY_TARGET,
+  buildFailedWhiteCheckRecord,
+  getCheckKey,
+  getEffectiveCheck,
+} from "../game/checks";
+import {
+  DEFAULT_ITEM_CATALOG,
   buildDefaultProtagonist,
   computeLoadoutSignature,
   inferItemMeta,
+  resolveCharacterLoadout,
 } from "../game/protagonist";
+import {
+  normalizeClueTags,
+  resolveOpeningLoadout,
+} from "../game/inventory";
 import {
   LLMArtVibesReplySchema,
   LLMBlueprintSchema,
@@ -429,6 +440,9 @@ export function normalizeChoices(
     checkKind: "none" | "white" | "red";
     checkStat: InnerVoiceStat | null;
     checkDifficulty: CheckDifficultyLabel | null;
+    obstacleId?: string | null;
+    targetCharacterId?: string | null;
+    relevantClueTags?: string[] | null;
   }>,
   enableSkillChecks: boolean,
   voices: StoryVoice[]
@@ -462,6 +476,18 @@ export function normalizeChoices(
         const hasExplicitStat =
           Boolean(cleanCheckStat) &&
           !/^(null|none|n\/a)$/i.test(cleanCheckStat!);
+        const cleanObstacleId = c.obstacleId?.trim();
+        const hasObstacleId =
+          Boolean(cleanObstacleId) &&
+          !/^(null|none|n\/a)$/i.test(cleanObstacleId!);
+        const cleanTarget =
+          c.targetCharacterId === undefined
+            ? undefined
+            : c.targetCharacterId === null ||
+                /^(null|none|n\/a)$/i.test(c.targetCharacterId.trim())
+              ? null
+              : c.targetCharacterId.trim() || null;
+        const clueTags = normalizeClueTags(c.relevantClueTags ?? undefined);
         check = {
           kind: c.checkKind,
           stat: hasExplicitStat
@@ -469,6 +495,9 @@ export function normalizeChoices(
             : resolvedTone,
           difficulty: DIFFICULTY_TARGET[diffLabel],
           difficultyLabel: diffLabel,
+          ...(hasObstacleId ? { obstacleId: slugifyVoiceId(cleanObstacleId!) } : {}),
+          ...(cleanTarget !== undefined ? { targetCharacterId: cleanTarget } : {}),
+          ...(clueTags.length > 0 ? { relevantClueTags: clueTags } : {}),
         };
       }
       return {
@@ -518,23 +547,29 @@ function toStatePatch(
   }
   const itemDetails: EquippableItemMeta[] = (input.itemDetails ?? [])
     .filter((d) => d.name.trim().length > 0)
-    .map((d) => ({
-      name: d.name.trim(),
-      slot: d.slot,
-      description: d.description.trim(),
-      visualDetail: d.visualDetail.trim(),
-      ...(d.bonusStat && d.bonusDelta > 0
-        ? {
-            statBonuses: {
-              [inferVoiceForTone(d.bonusStat, voices)]: clampInt(
-                d.bonusDelta,
-                0,
-                1
-              ),
-            },
-          }
-        : {}),
-    }));
+    .map((d) => {
+      const clueTags = normalizeClueTags(
+        (d as { clueTags?: string[] }).clueTags
+      );
+      return {
+        name: d.name.trim(),
+        slot: d.slot,
+        description: d.description.trim(),
+        visualDetail: d.visualDetail.trim(),
+        ...(d.bonusStat && d.bonusDelta > 0
+          ? {
+              statBonuses: {
+                [inferVoiceForTone(d.bonusStat, voices)]: clampInt(
+                  d.bonusDelta,
+                  0,
+                  1
+                ),
+              },
+            }
+          : {}),
+        ...(clueTags.length > 0 ? { clueTags } : {}),
+      };
+    });
 
   const statDeltas: Record<string, number> = {};
   if (Array.isArray(input.statDeltas)) {
@@ -1466,57 +1501,43 @@ export async function generateOpening(
           : CLASSIC_DEFAULT_VOICES;
 
   const statePatch = toStatePatch(data.statePatch, voices);
-  const startEquipChanges: Partial<EquippedLoadout> = {
-    ...(statePatch.equipChanges ?? {}),
-  };
-  const startItemDetails: EquippableItemMeta[] = [
-    ...(statePatch.itemDetails ?? []),
-  ];
-  const startInventory = new Set<string>(statePatch.addInventory ?? []);
-  for (const gearItem of bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear ?? []) {
-    const clean = gearItem.trim();
-    if (clean) startInventory.add(clean);
-  }
-  for (const eq of data.protagonist?.startingEquipped ?? []) {
-    const cleanName = eq.itemName.trim();
-    if (!cleanName) continue;
-    startInventory.add(cleanName);
-    startEquipChanges[eq.slot] = cleanName;
-    startItemDetails.push({
-      name: cleanName,
-      slot: eq.slot,
-      description: eq.description.trim(),
-      visualDetail: eq.visualDetail.trim(),
-      ...(eq.bonusStat && eq.bonusDelta > 0
-        ? {
-            statBonuses: {
-              [inferVoiceForTone(eq.bonusStat, voices)]: clampInt(
-                eq.bonusDelta,
-                0,
-                1
-              ),
-            },
-          }
-        : {}),
-    });
-  }
   const explicitEquipped =
     bp?.protagonist.startingEquipped ?? input.protagonistSeed?.startingEquipped;
-  if (explicitEquipped) {
-    for (const [slotKey, rawName] of Object.entries(explicitEquipped) as Array<
-      [keyof EquippedLoadout, string | null | undefined]
-    >) {
-      if (rawName === undefined) continue;
-      const cleanName = rawName?.trim() || null;
-      startEquipChanges[slotKey] = cleanName;
-      if (cleanName) {
-        startInventory.add(cleanName);
-        if (!startItemDetails.some((d) => d.name === cleanName)) {
-          startItemDetails.push(inferItemMeta(cleanName));
-        }
-      }
-    }
-  }
+  const generatedEquipped = (data.protagonist?.startingEquipped ?? [])
+    .filter((eq) => eq.itemName.trim().length > 0)
+    .map((eq) => {
+      const clueTags = normalizeClueTags(
+        (eq as { clueTags?: string[] }).clueTags
+      );
+      return {
+        slot: eq.slot,
+        itemName: eq.itemName.trim(),
+        description: eq.description.trim(),
+        visualDetail: eq.visualDetail.trim(),
+        ...(eq.bonusStat && eq.bonusDelta > 0
+          ? {
+              statBonuses: {
+                [inferVoiceForTone(eq.bonusStat, voices)]: clampInt(
+                  eq.bonusDelta,
+                  0,
+                  1
+                ),
+              },
+            }
+          : {}),
+        ...(clueTags.length > 0 ? { clueTags } : {}),
+      };
+    });
+  const openingLoadout = resolveOpeningLoadout({
+    explicitEquipped,
+    explicitStartingGear:
+      bp?.protagonist.startingGear ?? input.protagonistSeed?.startingGear,
+    generatedEquipped,
+    statePatch,
+    voices,
+    defaultCatalog: DEFAULT_ITEM_CATALOG,
+    inferMeta: inferItemMeta,
+  });
   const mergedRelationshipDeltas = [
     ...(statePatch.relationshipDeltas ?? []),
   ];
@@ -1537,9 +1558,9 @@ export async function generateOpening(
 
   const mergedOpeningPatch: StatePatch = {
     ...statePatch,
-    addInventory: Array.from(startInventory),
-    equipChanges: startEquipChanges,
-    itemDetails: startItemDetails,
+    addInventory: openingLoadout.inventory,
+    equipChanges: openingLoadout.equipped,
+    itemDetails: Object.values(openingLoadout.itemCatalog),
     relationshipDeltas: mergedRelationshipDeltas,
     conditionNote:
       bp?.protagonist.conditionNote?.trim() ||
@@ -1548,14 +1569,29 @@ export async function generateOpening(
       statePatch.conditionNote,
   };
 
-  const stateSnapshot = applyStatePatch(
-    createInitialGameState(voices),
-    mergedOpeningPatch,
+  // Seed initial state directly from `resolveOpeningLoadout` so opening echoes are never double-added.
+  const baseInitial = createInitialGameState(voices);
+  const openingState = applyStatePatch(
+    {
+      ...baseInitial,
+      items: openingLoadout.items,
+      inventory: openingLoadout.inventory,
+      equippedItemIds: openingLoadout.equippedItemIds,
+      equipped: openingLoadout.equipped,
+      itemCatalog: openingLoadout.itemCatalog,
+    },
+    {
+      setFlags: statePatch.setFlags,
+      relationshipDeltas: mergedRelationshipDeltas,
+      statDeltas: statePatch.statDeltas,
+      conditionNote: mergedOpeningPatch.conditionNote,
+    },
     data.memorySummary,
     1,
     undefined,
     voices
   );
+  const stateSnapshot = openingState;
   const effectiveToneDials = bp?.toneDials ?? input.toneDials;
   const effectiveDirectorNotes =
     bp?.directorNotes?.trim() || input.directorNotes?.trim();
@@ -1601,10 +1637,32 @@ export async function generateOpening(
       protagonist_pronouns: effectiveTraits.pronouns.trim(),
     };
   }
+  const createdAt = new Date().toISOString();
+  const openingEquippedItems = resolveCharacterLoadout(
+    {
+      id: "opening-sig",
+      title: input.title,
+      genre: input.genre,
+      premise: input.premise,
+      artStyle: input.artStyle,
+      createdAt,
+      updatedAt: createdAt,
+      currentNodeId: "root",
+      rootNodeId: "root",
+      modelConfig,
+      protagonist,
+      characters,
+      locations,
+      nodes: {},
+      visitedNodeIds: [],
+    },
+    stateSnapshot
+  ).equippedItems;
   protagonist.bodyPortraitSignature = computeLoadoutSignature(
     protagonist,
     stateSnapshot.equipped ?? {},
-    stateSnapshot.conditionNote
+    stateSnapshot.conditionNote,
+    openingEquippedItems
   );
 
   const firstCharId =
@@ -1623,7 +1681,6 @@ export async function generateOpening(
       text: v.text.trim(),
     }));
 
-  const createdAt = new Date().toISOString();
   const rootNode: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
     parentNodeId: null,
@@ -1824,8 +1881,30 @@ export async function generateBeat(
 
   const statePatch = toStatePatch(data.statePatch, allVoices);
   const nextDepth = parentNode.depth + 1;
+  const checkKey = getCheckKey(parentNode.id, choice);
+  const effectiveCheck = getEffectiveCheck(choice, allVoices, enableSkillChecks);
   const checkOutcome = checkResult
-    ? { checkKey: makeCheckKey(parentNode.id, choice.id), result: checkResult }
+    ? {
+        checkKey,
+        result: checkResult,
+        ...(checkResult.kind === "white" && !checkResult.passed && effectiveCheck
+          ? {
+              failedWhiteRecord: buildFailedWhiteCheckRecord(
+                {
+                  ...story,
+                  characters: knownCharacters,
+                  locations: knownLocations,
+                  voices: allVoices,
+                },
+                parentNode,
+                choice,
+                effectiveCheck,
+                nextDepth + 1,
+                allVoices
+              ),
+            }
+          : {}),
+      }
     : undefined;
   const stateSnapshot = applyStatePatch(
     parentNode.stateSnapshot,

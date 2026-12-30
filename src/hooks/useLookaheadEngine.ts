@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import { evaluateChoiceAction } from "@/lib/game/checks";
 import {
   computeDraftRevisionKey,
   isNodeCommitted,
@@ -316,6 +317,20 @@ export function useLookaheadEngine({
         continue;
       }
 
+      const gate = evaluateChoiceAction(
+        story,
+        currentNode,
+        choice.id,
+        modelConfig.enableSkillChecks ?? true
+      );
+      if (!gate.allowed) {
+        initial[choice.id] = {
+          status: "idle",
+          parentStateRevision: activeRevision,
+        };
+        continue;
+      }
+
       const cachedForRev = revisionCacheRef.current.get(
         makeRevisionCacheKey(currentNode.id, choice.id, activeRevision)
       );
@@ -354,6 +369,15 @@ export function useLookaheadEngine({
       if (!story || !currentNode || committingRef.current) return;
 
       const parentNodeId = currentNode.id;
+      const gate = evaluateChoiceAction(
+        story,
+        currentNode,
+        choiceId,
+        modelConfig?.enableSkillChecks ?? true
+      );
+      if (!gate.allowed) {
+        return;
+      }
 
       // Revisiting an already-committed child replays the saved timeline cleanly with no revision check.
       const committedInStory = findCommittedChild(story, parentNodeId, choiceId);
@@ -439,12 +463,15 @@ export function useLookaheadEngine({
         setPendingChoiceId(null);
       }
     },
-    [story, currentNode, abortAllExcept, onCommitChoice, startPrefetch]
+    [story, currentNode, modelConfig, abortAllExcept, onCommitChoice, startPrefetch]
   );
 
   const retryFailed = useCallback(() => {
-    if (!currentNode || !activeRevisionRef.current) return;
+    if (!story || !currentNode || !activeRevisionRef.current) return;
+    const checksEnabled = modelConfig?.enableSkillChecks ?? true;
     for (const choice of currentNode.choices) {
+      const gate = evaluateChoiceAction(story, currentNode, choice.id, checksEnabled);
+      if (!gate.allowed) continue;
       const state = branchMapRef.current[choice.id];
       if (!state || state.status === "error" || state.status === "idle") {
         void startPrefetch(choice.id, currentNode.id, {
@@ -452,16 +479,23 @@ export function useLookaheadEngine({
         });
       }
     }
-  }, [currentNode, startPrefetch]);
+  }, [story, currentNode, modelConfig, startPrefetch]);
 
   const retryChoice = useCallback(
     (choiceId: string) => {
-      if (!currentNode || !activeRevisionRef.current) return;
+      if (!story || !currentNode || !activeRevisionRef.current) return;
+      const gate = evaluateChoiceAction(
+        story,
+        currentNode,
+        choiceId,
+        modelConfig?.enableSkillChecks ?? true
+      );
+      if (!gate.allowed) return;
       void startPrefetch(choiceId, currentNode.id, {
         revisionOverride: activeRevisionRef.current,
       });
     },
-    [currentNode, startPrefetch]
+    [story, currentNode, modelConfig, startPrefetch]
   );
 
   const regenerateBranches = useCallback(
@@ -471,6 +505,8 @@ export function useLookaheadEngine({
       setPendingChoiceId(null);
       committingRef.current = false;
 
+      const effectiveConfig = configOverride ?? modelConfig;
+      const checksEnabled = effectiveConfig?.enableSkillChecks ?? true;
       const targetRevision = configOverride
         ? computeDraftRevisionKey(story, currentNode, configOverride)
         : activeRevisionRef.current;
@@ -490,6 +526,14 @@ export function useLookaheadEngine({
             cached: true,
           };
         } else {
+          const gate = evaluateChoiceAction(story, currentNode, choice.id, checksEnabled);
+          if (!gate.allowed) {
+            nextState[choice.id] = {
+              status: "idle",
+              parentStateRevision: targetRevision,
+            };
+            continue;
+          }
           revisionCacheRef.current.delete(
             makeRevisionCacheKey(currentNode.id, choice.id, targetRevision)
           );
@@ -510,7 +554,7 @@ export function useLookaheadEngine({
         });
       }
     },
-    [story, currentNode, abortAllExcept, startPrefetch]
+    [story, currentNode, modelConfig, abortAllExcept, startPrefetch]
   );
 
   return {

@@ -15,6 +15,7 @@ import {
   composeAppearanceFromTraits,
   pickDemoProtagonistPortrait,
 } from "@/lib/game/protagonist";
+import { buildExplicitEquippedPayload } from "@/lib/game/inventory";
 import { DEFAULT_WORLD_TONE_DIALS } from "@/lib/game/state-engine";
 import {
   VOICE_PALETTE,
@@ -282,13 +283,11 @@ function equippedToRecord(eq?: Partial<EquippedLoadout>): Record<EquipmentSlot, 
   };
 }
 
-function cleanEquippedPayload(eq: Record<EquipmentSlot, string>): Partial<EquippedLoadout> {
-  const out: Partial<EquippedLoadout> = {};
-  for (const meta of EQUIPMENT_SLOTS) {
-    const val = eq[meta.slot]?.trim() ?? "";
-    if (val) out[meta.slot] = val;
-  }
-  return out;
+function cleanEquippedPayload(
+  eq: Record<EquipmentSlot, string>,
+  includeEmpty = false
+): Partial<EquippedLoadout> {
+  return buildExplicitEquippedPayload(eq, includeEmpty);
 }
 
 function SlotIcon({ slot }: { slot: EquipmentSlot }) {
@@ -488,6 +487,7 @@ export function NewStoryModal({
   const [protSecret, setProtSecret] = useState("");
   const [protCondition, setProtCondition] = useState("");
   const [equipped, setEquipped] = useState<Record<EquipmentSlot, string>>(emptyEquipped);
+  const [gearTouched, setGearTouched] = useState(false);
   const [voices, setVoices] = useState<StoryVoice[]>(() => buildStarterVoices());
   const [castMode, setCastMode] = useState<CastMode>("gm-auto");
   const [castList, setCastList] = useState<CastDraftItem[]>([]);
@@ -648,6 +648,7 @@ export function NewStoryModal({
     setProtSecret("");
     setProtCondition("");
     setEquipped(emptyEquipped());
+    setGearTouched(false);
     setVoices(buildStarterVoices());
     setCastMode("gm-auto");
     setCastList([]);
@@ -988,6 +989,7 @@ export function NewStoryModal({
       setProtCondition(selectedCharacter.conditionNote);
       setProtSecret(selectedCharacter.goalOrSecret);
       setEquipped(equippedToRecord(selectedCharacter.startingEquipped));
+      setGearTouched(true);
       if (selectedCharacter.voices.length > 0) {
         setVoices(selectedCharacter.voices.map((v) => ({ ...v })));
       }
@@ -1104,13 +1106,15 @@ export function NewStoryModal({
   }, [autoRepaint, step, atelierTab, currentLookSignature]);
 
   const buildCurrentBlueprint = (): StoryBlueprint => {
-    const cleanedEq = cleanEquippedPayload(equipped);
+    const cleanedEq = cleanEquippedPayload(equipped, gearTouched || equippedCount > 0);
     const clampedEq: Partial<EquippedLoadout> = {};
     for (const [k, v] of Object.entries(cleanedEq) as Array<
       [keyof EquippedLoadout, string | null | undefined]
     >) {
       if (typeof v === "string" && v.trim()) {
         clampedEq[k] = clampClient(v, 150);
+      } else if (v === null) {
+        clampedEq[k] = null;
       }
     }
     const gearItems = Object.values(clampedEq).filter(
@@ -1243,7 +1247,10 @@ export function NewStoryModal({
     if (p.appearance) setProtAppearanceManual(p.appearance);
     setProtCondition(p.conditionNote);
     if (p.goalOrSecret !== undefined) setProtSecret(p.goalOrSecret);
-    if (p.startingEquipped) setEquipped(equippedToRecord(p.startingEquipped));
+    if (p.startingEquipped) {
+      setEquipped(equippedToRecord(p.startingEquipped));
+      setGearTouched(true);
+    }
     if (bp.voices && bp.voices.length > 0) setVoices(bp.voices);
     if (bp.castMode === "custom" && bp.cast.length > 0) {
       setCastMode("custom");
@@ -3011,19 +3018,21 @@ export function NewStoryModal({
                               type="text"
                               value={val}
                               placeholder={slotMeta.emptyText}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                setGearTouched(true);
                                 setEquipped((prev) => ({
                                   ...prev,
                                   [slotMeta.slot]: e.target.value,
-                                }))
-                              }
+                                }));
+                              }}
                               aria-label={slotMeta.label}
                               className="loom-ink-input min-w-0 flex-1 py-1 font-serif text-[0.94rem] text-[#f2ebdc]"
                             />
                             <div className="flex shrink-0 items-center gap-3 font-mono text-[0.58rem] uppercase tracking-[0.12em]">
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  setGearTouched(true);
                                   setEquipped((prev) => ({
                                     ...prev,
                                     [slotMeta.slot]: cycleList(
@@ -3031,8 +3040,8 @@ export function NewStoryModal({
                                       prev[slotMeta.slot],
                                       1
                                     ),
-                                  }))
-                                }
+                                  }));
+                                }}
                                 className="text-[#d9a952] hover:text-[#faf4e8]"
                               >
                                 Cycle &#8635;
@@ -3040,12 +3049,13 @@ export function NewStoryModal({
                               {val ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    setGearTouched(true);
                                     setEquipped((prev) => ({
                                       ...prev,
                                       [slotMeta.slot]: "",
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   className="text-[#7f7668] hover:text-[#e06a61]"
                                 >
                                   Clear

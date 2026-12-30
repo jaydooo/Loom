@@ -54,6 +54,7 @@ interface CharacterSheetModalProps {
   onUpdateCharacter: (patch: {
     protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
     equipped?: Partial<EquippedLoadout>;
+    equippedItemIds?: Partial<EquippedLoadout>;
     voices?: StoryVoice[];
     characterVoicePatch?: {
       characterId: string;
@@ -140,6 +141,15 @@ function SegmentedPips({
       })}
     </div>
   );
+}
+
+function formatDuplicateHint(detail: string, maxLen = 40): string {
+  const clean = detail.trim().replace(/\s+/g, " ");
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const trimmed = lastSpace > 12 ? sliced.slice(0, lastSpace) : sliced;
+  return `${trimmed.replace(/[,:;.\-]+$/, "")}…`;
 }
 
 function formatBonusBadges(
@@ -326,13 +336,26 @@ export function CharacterSheetModal({
   const autoPaintedRef = useRef<string | null>(null);
 
   const protagonist = useMemo(() => resolveProtagonist(story), [story]);
-  const { equipped, itemCatalog, conditionNote, allOwnedItems } = useMemo(
+  const {
+    items,
+    equippedItemIds,
+    equippedItems,
+    equipped,
+    itemCatalog,
+    conditionNote,
+  } = useMemo(
     () => resolveCharacterLoadout(story, currentNode.stateSnapshot),
     [story, currentNode.stateSnapshot]
   );
   const currentSignature = useMemo(
-    () => computeLoadoutSignature(protagonist, equipped, conditionNote),
-    [protagonist, equipped, conditionNote]
+    () =>
+      computeLoadoutSignature(
+        protagonist,
+        equipped,
+        conditionNote,
+        equippedItems
+      ),
+    [protagonist, equipped, conditionNote, equippedItems]
   );
   const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
   const [draftVoices, setDraftVoices] = useState<StoryVoice[]>(storyVoices);
@@ -346,8 +369,8 @@ export function CharacterSheetModal({
     [currentNode.stateSnapshot.stats, storyVoices]
   );
   const gearBonuses = useMemo(
-    () => getGearStatBonuses(equipped, itemCatalog, storyVoices),
-    [equipped, itemCatalog, storyVoices]
+    () => getGearStatBonuses(equipped, itemCatalog, storyVoices, equippedItems),
+    [equipped, itemCatalog, storyVoices, equippedItems]
   );
 
   const [draftName, setDraftName] = useState(protagonist.name);
@@ -417,35 +440,46 @@ export function CharacterSheetModal({
   const characters = Object.values(story.characters);
   const flags = Object.entries(currentNode.stateSnapshot.flags);
 
-  const equippedSlotByItem = useMemo(() => {
+  const equippedSlotByItemId = useMemo(() => {
     const map = new Map<string, EquipmentSlotMeta>();
     for (const slotMeta of EQUIPMENT_SLOTS) {
-      const itemName = equipped[slotMeta.slot];
-      if (itemName) map.set(itemName, slotMeta);
+      const itemId = equippedItemIds[slotMeta.slot];
+      if (itemId) map.set(itemId, slotMeta);
     }
     return map;
-  }, [equipped]);
+  }, [equippedItemIds]);
+
+  const itemNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      const key = item.name.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [items]);
 
   const selectedSlotMeta =
     EQUIPMENT_SLOTS.find((s) => s.slot === selectedSlot) ?? EQUIPMENT_SLOTS[1];
-  const selectedItemName = equipped[selectedSlot] ?? null;
-  const selectedItemMeta = selectedItemName
-    ? (itemCatalog[selectedItemName] ?? inferItemMeta(selectedItemName))
-    : null;
+  const selectedItem = equippedItems[selectedSlot] ?? null;
+  const selectedItemName = selectedItem?.name ?? equipped[selectedSlot] ?? null;
+  const selectedItemMeta =
+    selectedItem ??
+    (selectedItemName
+      ? (itemCatalog[selectedItemName] ?? inferItemMeta(selectedItemName))
+      : null);
 
   const compatibleItems = useMemo(() => {
-    return allOwnedItems.filter((name) => {
-      if (name === selectedItemName) return false;
-      const meta = itemCatalog[name] ?? inferItemMeta(name);
-      return canEquipInSlot(meta, selectedSlot);
+    return items.filter((item) => {
+      if (selectedItem && item.id === selectedItem.id) return false;
+      return canEquipInSlot(item, selectedSlot);
     });
-  }, [allOwnedItems, itemCatalog, selectedItemName, selectedSlot]);
+  }, [items, selectedItem, selectedSlot]);
 
   const runEquipUpdate = async (patch: Partial<EquippedLoadout>) => {
     setSaving(true);
     setActionError(null);
     try {
-      await onUpdateCharacter({ equipped: patch });
+      await onUpdateCharacter({ equippedItemIds: patch });
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Could not update equipped gear."
@@ -520,10 +554,11 @@ export function CharacterSheetModal({
     meta: EquipmentSlotMeta,
     alignLeader: "right" | "left" | "none" = "none"
   ) => {
-    const itemName = equipped[meta.slot];
-    const itemMeta = itemName
-      ? (itemCatalog[itemName] ?? inferItemMeta(itemName))
-      : null;
+    const item = equippedItems[meta.slot];
+    const itemName = item?.name ?? equipped[meta.slot];
+    const itemMeta =
+      item ??
+      (itemName ? (itemCatalog[itemName] ?? inferItemMeta(itemName)) : null);
     const isSelected = selectedSlot === meta.slot;
     const bonuses = enableSkillChecks
       ? formatBonusBadges(itemMeta?.statBonuses, storyVoices)
@@ -628,7 +663,7 @@ export function CharacterSheetModal({
         onKeyDown={(e) => handleTabKeyDown(e, "pack")}
         className="relative flex-none px-3 py-2 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8f8679] transition-colors hover:text-[#ebe4d6] aria-selected:text-[#faf4e8] after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-[#d9a952] after:opacity-0 aria-selected:after:opacity-100 sm:text-[0.8rem]"
       >
-        Pack &amp; Cast ({allOwnedItems.length})
+        Pack &amp; Cast ({items.length})
       </button>
     </div>
   );
@@ -1224,14 +1259,14 @@ export function CharacterSheetModal({
                   <div className="flex flex-wrap items-center gap-5">
                     {(selectedSlot === "leftHand" ||
                       selectedSlot === "rightHand") &&
-                    (equipped.leftHand || equipped.rightHand) ? (
+                    (equippedItemIds.leftHand || equippedItemIds.rightHand) ? (
                       <button
                         type="button"
                         disabled={saving}
                         onClick={() =>
                           void runEquipUpdate({
-                            leftHand: equipped.rightHand ?? null,
-                            rightHand: equipped.leftHand ?? null,
+                            leftHand: equippedItemIds.rightHand ?? null,
+                            rightHand: equippedItemIds.leftHand ?? null,
                           })
                         }
                         className="inline-flex min-h-[40px] items-center gap-1.5 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#d9d0bf] hover:text-[#d9a952] disabled:opacity-60"
@@ -1302,23 +1337,34 @@ export function CharacterSheetModal({
                         ? "Wear from Pack:"
                         : `Hold in ${selectedSlotMeta.label}:`}
                     </span>
-                    {compatibleItems.map((name) => {
-                      const already = equippedSlotByItem.get(name);
+                    {compatibleItems.map((item) => {
+                      const already = equippedSlotByItemId.get(item.id);
+                      const isDupName =
+                        (itemNameCounts.get(item.name.trim().toLowerCase()) ??
+                          0) > 1;
+                      const dupTag = isDupName
+                        ? formatDuplicateHint(item.visualDetail, 34)
+                        : null;
                       return (
                         <button
-                          key={name}
+                          key={item.id}
                           type="button"
                           disabled={saving}
                           onClick={() =>
-                            void runEquipUpdate({ [selectedSlot]: name })
+                            void runEquipUpdate({ [selectedSlot]: item.id })
                           }
                           className="inline-flex min-h-[40px] items-center gap-1.5 font-serif text-sm text-[#e8d5ae] underline decoration-[#d9a952]/40 underline-offset-4 transition-colors hover:text-[#faf4e8] hover:decoration-[#d9a952] disabled:opacity-60"
                         >
                           <span>
                             {selectedSlotMeta.group === "worn"
-                              ? `Wear ${name}`
-                              : `Hold ${name}`}
+                              ? `Wear ${item.name}`
+                              : `Hold ${item.name}`}
                           </span>
+                          {dupTag ? (
+                            <span className="font-mono text-[0.62rem] text-[#a99e90]">
+                              ({dupTag})
+                            </span>
+                          ) : null}
                           {already ? (
                             <span className="font-mono text-[0.64rem] uppercase text-[#9c9486]">
                               ({already.shortLabel})
@@ -1384,30 +1430,36 @@ export function CharacterSheetModal({
                 {/* Left: Unboxed Hairline Inventory Ledger */}
                 <section className="min-w-0 space-y-3">
                   <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
-                    Inventory ({allOwnedItems.length})
+                    Inventory ({items.length})
                   </h2>
-                  {allOwnedItems.length > 0 ? (
+                  {items.length > 0 ? (
                     <ul className="divide-y divide-[#2b251f] border-t border-b border-[#2b251f]">
-                      {allOwnedItems.map((itemName) => {
-                        const meta =
-                          itemCatalog[itemName] ?? inferItemMeta(itemName);
-                        const equippedMeta = equippedSlotByItem.get(itemName);
+                      {items.map((item) => {
+                        const equippedMeta = equippedSlotByItemId.get(item.id);
                         const isHandItem =
-                          meta.slot === "leftHand" || meta.slot === "rightHand";
+                          item.slot === "leftHand" || item.slot === "rightHand";
                         const bonuses = enableSkillChecks
-                          ? formatBonusBadges(meta.statBonuses, storyVoices)
+                          ? formatBonusBadges(item.statBonuses, storyVoices)
                           : [];
+                        const isDupName =
+                          (itemNameCounts.get(item.name.trim().toLowerCase()) ??
+                            0) > 1;
 
                         return (
                           <li
-                            key={itemName}
+                            key={item.id}
                             className="flex flex-col gap-2 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-5"
                           >
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-baseline gap-2.5">
                                 <span className="font-display text-base font-medium uppercase tracking-[0.06em] text-[#f2ebdc]">
-                                  {itemName}
+                                  {item.name}
                                 </span>
+                                {isDupName ? (
+                                  <span className="font-mono text-[0.62rem] text-[#8f8679]">
+                                    [{formatDuplicateHint(item.visualDetail, 40)}]
+                                  </span>
+                                ) : null}
                                 <span
                                   className={`font-mono text-[0.64rem] uppercase tracking-[0.12em] ${
                                     equippedMeta
@@ -1430,7 +1482,7 @@ export function CharacterSheetModal({
                                 ))}
                               </div>
                               <p className="loom-prose font-serif text-xs leading-relaxed text-[#a99e90]">
-                                {meta.description}
+                                {item.description}
                               </p>
                             </div>
 
@@ -1455,7 +1507,7 @@ export function CharacterSheetModal({
                                     disabled={saving}
                                     onClick={() =>
                                       void runEquipUpdate({
-                                        rightHand: itemName,
+                                        rightHand: item.id,
                                       })
                                     }
                                     className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"
@@ -1467,7 +1519,7 @@ export function CharacterSheetModal({
                                     disabled={saving}
                                     onClick={() =>
                                       void runEquipUpdate({
-                                        leftHand: itemName,
+                                        leftHand: item.id,
                                       })
                                     }
                                     className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"
@@ -1481,7 +1533,7 @@ export function CharacterSheetModal({
                                   disabled={saving}
                                   onClick={() =>
                                     void runEquipUpdate({
-                                      [meta.slot]: itemName,
+                                      [item.slot]: item.id,
                                     })
                                   }
                                   className="min-h-[38px] font-display text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-[#e8d5ae] hover:text-[#faf4e8]"

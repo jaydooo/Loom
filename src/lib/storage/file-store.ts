@@ -6,6 +6,7 @@ import {
   encryptApiKeys,
   mergeApiKeyBag,
 } from "../crypto/vault";
+import { evaluateChoiceAction } from "../game/checks";
 import { resolveProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
 import {
@@ -25,6 +26,7 @@ import type {
   EquippableItemMeta,
   GameState,
   ModelConfig,
+  OwnedItem,
   ProtagonistProfile,
   Story,
   StoryNode,
@@ -395,6 +397,37 @@ export class LocalFileStoryStore implements StoryStore {
             }
           }
         }
+        if (node.parentNodeId && node.fromChoiceId) {
+          const parentNode = story.nodes[node.parentNodeId];
+          if (parentNode) {
+            const parentWorld = resolveActiveWorld(story, parentNode.id);
+            const gate = evaluateChoiceAction(
+              {
+                ...story,
+                characters: parentWorld.characters,
+                locations: parentWorld.locations,
+                voices: parentWorld.voices,
+              },
+              parentNode,
+              node.fromChoiceId,
+              story.modelConfig.enableSkillChecks ?? true
+            );
+            if (
+              !gate.allowed &&
+              !gate.isRevisit &&
+              (gate.blockReason === "locked_white_check" ||
+                gate.blockReason === "spent_red_check")
+            ) {
+              return {
+                status: "conflict",
+                reason: "check_unavailable",
+                currentNodeId: story.currentNodeId,
+                visitedNodeIds: story.visitedNodeIds,
+                updatedAt: story.updatedAt,
+              };
+            }
+          }
+        }
       }
 
       const now = new Date().toISOString();
@@ -524,6 +557,8 @@ export class LocalFileStoryStore implements StoryStore {
     patch: {
       protagonist?: ProtagonistProfile;
       nodeId?: string;
+      items?: OwnedItem[];
+      equippedItemIds?: EquippedLoadout;
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
@@ -607,17 +642,31 @@ export class LocalFileStoryStore implements StoryStore {
       }
 
       let updatedSnapshot: GameState | undefined;
-      if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
+      if (
+        patch.items ||
+        patch.equippedItemIds ||
+        patch.equipped ||
+        patch.itemCatalog ||
+        patch.addInventory ||
+        patch.voices
+      ) {
         const node = story.nodes[targetId];
         if (node) {
-          const invSet = new Set(node.stateSnapshot.inventory);
-          for (const item of patch.addInventory ?? []) {
-            if (item.trim()) invSet.add(item.trim());
-          }
-          if (patch.equipped) {
-            for (const val of Object.values(patch.equipped)) {
-              if (val && val.trim()) invSet.add(val.trim());
+          let nextInventory: string[];
+          if (patch.items) {
+            // Preserve exact owned items (including intentionally distinct duplicate names).
+            nextInventory = patch.items.map((item) => item.name);
+          } else {
+            const invSet = new Set(node.stateSnapshot.inventory);
+            for (const item of patch.addInventory ?? []) {
+              if (item.trim()) invSet.add(item.trim());
             }
+            if (patch.equipped) {
+              for (const val of Object.values(patch.equipped)) {
+                if (val && val.trim()) invSet.add(val.trim());
+              }
+            }
+            nextInventory = Array.from(invSet);
           }
           const nextStats: Record<string, number> = {
             ...(node.stateSnapshot.stats ?? {}),
@@ -632,7 +681,11 @@ export class LocalFileStoryStore implements StoryStore {
           node.stateSnapshot = {
             ...node.stateSnapshot,
             stats: nextStats,
-            inventory: Array.from(invSet),
+            inventory: nextInventory,
+            ...(patch.items ? { items: patch.items } : {}),
+            ...(patch.equippedItemIds
+              ? { equippedItemIds: patch.equippedItemIds }
+              : {}),
             ...(patch.equipped ? { equipped: patch.equipped } : {}),
             ...(patch.itemCatalog
               ? {

@@ -189,7 +189,8 @@ export async function POST(
     const signature = computeLoadoutSignature(
       protagonist,
       loadout.equipped,
-      loadout.conditionNote
+      loadout.conditionNote,
+      loadout.equippedItems
     );
     const cachedUrl = protagonist.portraitsBySignature?.[signature];
     if (cachedUrl && !force && modelConfig.imageProvider !== "mock") {
@@ -210,6 +211,7 @@ export async function POST(
         kind: "protagonist",
         protagonist,
         equipped: loadout.equipped,
+        equippedItems: loadout.equippedItems,
         itemCatalog: loadout.itemCatalog,
         conditionNote: loadout.conditionNote,
         modelConfig,

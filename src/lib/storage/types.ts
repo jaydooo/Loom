@@ -11,6 +11,7 @@ import type {
   GameState,
   LocationProfile,
   ModelConfig,
+  OwnedItem,
   ProtagonistProfile,
   Story,
   StoryNode,
@@ -65,6 +66,8 @@ export interface StoryStore {
     patch: {
       protagonist?: ProtagonistProfile;
       nodeId?: string;
+      items?: OwnedItem[];
+      equippedItemIds?: EquippedLoadout;
       equipped?: EquippedLoadout;
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];

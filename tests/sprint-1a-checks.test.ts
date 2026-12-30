@@ -140,6 +140,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
         checkKind: "none" as const,
         checkStat: null,
         checkDifficulty: null,
+        obstacleId: null,
+        targetCharacterId: null,
+        relevantClueTags: [],
       },
       {
         id: "pocket-ledger",
@@ -150,6 +153,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
         checkKind: "none" as const,
         checkStat: null,
         checkDifficulty: null,
+        obstacleId: null,
+        targetCharacterId: null,
+        relevantClueTags: [],
       },
       {
         id: "burn-letter",
@@ -160,6 +166,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
         checkKind: "none" as const,
         checkStat: null,
         checkDifficulty: null,
+        obstacleId: null,
+        targetCharacterId: null,
+        relevantClueTags: [],
       },
     ];
 
@@ -248,6 +257,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "none",
           checkStat: null,
           checkDifficulty: null,
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
         LLMChoiceSchema.parse({
           id: "leave-it",
@@ -258,6 +270,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "none",
           checkStat: null,
           checkDifficulty: null,
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
       ],
       true,
@@ -307,6 +322,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "red",
           checkStat: "iron-nerve",
           checkDifficulty: "Hard",
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
         LLMChoiceSchema.parse({
           id: "high-risk-white",
@@ -317,6 +335,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "white",
           checkStat: "sharp-eye",
           checkDifficulty: "Easy",
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
       ],
       true,
@@ -328,12 +349,14 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
       stat: "iron-nerve",
       difficulty: 14,
       difficultyLabel: "Hard",
+      targetCharacterId: null,
     });
     assert.deepEqual(getEffectiveCheck(normalized[1], TEST_VOICES, true), {
       kind: "white",
       stat: "sharp-eye",
       difficulty: 8,
       difficultyLabel: "Easy",
+      targetCharacterId: null,
     });
 
     const story = makeTestStory(normalized);
@@ -494,6 +517,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "none",
           checkStat: null,
           checkDifficulty: null,
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
         LLMChoiceSchema.parse({
           id: "keep-letter",
@@ -504,6 +530,9 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
           checkKind: "none",
           checkStat: null,
           checkDifficulty: null,
+          obstacleId: null,
+          targetCharacterId: null,
+          relevantClueTags: [],
         }),
       ],
       true,

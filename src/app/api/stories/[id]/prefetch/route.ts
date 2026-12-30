@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { resolvePrefetchCheckRoll } from "@/lib/game/checks";
+import {
+  evaluateChoiceAction,
+  resolvePrefetchCheckRoll,
+} from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
 import {
   computeDraftRevisionKey,
@@ -112,6 +115,33 @@ export async function POST(
     });
   }
 
+  const parentWorld = resolveActiveWorld(story, parentNode.id);
+  const parentStoryView = {
+    ...story,
+    characters: parentWorld.characters,
+    locations: parentWorld.locations,
+    voices: parentWorld.voices,
+  };
+
+  const gate = evaluateChoiceAction(
+    parentStoryView,
+    parentNode,
+    choiceId,
+    enableSkillChecks
+  );
+  if (!gate.allowed && !gate.isRevisit) {
+    return NextResponse.json(
+      {
+        error:
+          gate.blockReason === "spent_red_check"
+            ? "This one-attempt check has already been spent."
+            : "This check is locked until you find a relevant clue or improve the stat.",
+        code: gate.blockReason ?? "check_unavailable",
+      },
+      { status: 409 }
+    );
+  }
+
   const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
   const profile =
     modelConfig.textProvider !== "mock" && !headerTextKey
@@ -122,14 +152,6 @@ export async function POST(
     (modelConfig.textProvider !== "mock"
       ? profile?.apiKeys[modelConfig.textProvider]
       : undefined);
-
-  const parentWorld = resolveActiveWorld(story, parentNode.id);
-  const parentStoryView = {
-    ...story,
-    characters: parentWorld.characters,
-    locations: parentWorld.locations,
-    voices: parentWorld.voices,
-  };
 
   const checkResult = resolvePrefetchCheckRoll(
     parentStoryView,

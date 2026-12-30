@@ -15,11 +15,13 @@ import {
 } from "../game/voices";
 import type {
   CharacterProfile,
+  EquipmentSlot,
   EquippedLoadout,
   EquippableItemMeta,
   Expression,
   LocationProfile,
   ModelConfig,
+  OwnedItem,
   ProtagonistProfile,
   SceneMood,
   StoryVoice,
@@ -445,15 +447,21 @@ function buildPortraitPrompt(
   ].join(" ");
 }
 
-function buildProtagonistBodyPrompt(
+export function buildProtagonistBodyPrompt(
   artStyle: string,
   protagonist: ProtagonistProfile,
   equipped: EquippedLoadout,
   itemCatalog: Record<string, EquippableItemMeta>,
-  conditionNote?: string
+  conditionNote?: string,
+  equippedItems?: Partial<Record<EquipmentSlot, OwnedItem>>
 ): string {
   const effectiveStyle = artStyle.trim() || FALLBACK_ART_STYLE;
-  const describe = (name?: string | null, emptyText = "none") => {
+  const describe = (slot: EquipmentSlot, emptyText = "none") => {
+    const owned = equippedItems?.[slot];
+    if (owned) {
+      return `${owned.name} (${owned.visualDetail})`;
+    }
+    const name = equipped[slot];
     if (!name) return emptyText;
     const meta = itemCatalog[name] ?? inferItemMeta(name);
     return `${name} (${meta.visualDetail})`;
@@ -463,12 +471,12 @@ function buildProtagonistBodyPrompt(
     `Art style & medium (follow faithfully): ${effectiveStyle}.`,
     `Full-body head-to-toe 3:4 character portrait. Entire silhouette from top of head down to boots clearly visible with dark breathing room at top and bottom. Abstract dark smeared neutral backdrop matching the art style (no room scenery, no text, no letters, no border, no frame, no UI).`,
     `Protagonist: ${protagonist.name}, ${protagonist.archetype}. ${protagonist.visualPrompt}.`,
-    `Headwear: ${describe(equipped.head, "bareheaded, no hat")}.`,
-    `Outerwear: ${describe(equipped.outerwear, "NO outer coat or jacket")}.`,
-    `Outfit & Footwear: ${describe(equipped.outfit, "simple dark worn travel clothing and leather boots")}.`,
-    `Accessory: ${describe(equipped.accessory, "no scarf or pinned trinket")}.`,
-    `Right hand holding: ${describe(equipped.rightHand, "empty relaxed right hand")}.`,
-    `Left hand holding: ${describe(equipped.leftHand, "empty relaxed left hand")}.`,
+    `Headwear: ${describe("head", "bareheaded, no hat")}.`,
+    `Outerwear: ${describe("outerwear", "NO outer coat or jacket")}.`,
+    `Outfit & Footwear: ${describe("outfit", "simple dark worn travel clothing and leather boots")}.`,
+    `Accessory: ${describe("accessory", "no scarf or pinned trinket")}.`,
+    `Right hand holding: ${describe("rightHand", "empty relaxed right hand")}.`,
+    `Left hand holding: ${describe("leftHand", "empty relaxed left hand")}.`,
     conditionNote ? `Physical condition & bearing: ${conditionNote}.` : "",
   ]
     .filter(Boolean)
@@ -546,6 +554,7 @@ export interface GenerateAssetParams {
   expression?: Expression;
   protagonist?: ProtagonistProfile;
   equipped?: EquippedLoadout;
+  equippedItems?: Partial<Record<EquipmentSlot, OwnedItem>>;
   itemCatalog?: Record<string, EquippableItemMeta>;
   conditionNote?: string;
   voice?: StoryVoice;
@@ -577,6 +586,7 @@ export async function generateAndStoreAsset(
     expression = "neutral",
     protagonist,
     equipped,
+    equippedItems,
     itemCatalog,
     conditionNote,
     voice,
@@ -639,7 +649,8 @@ export async function generateAndStoreAsset(
               protagonist,
               equipped ?? {},
               itemCatalog ?? {},
-              conditionNote
+              conditionNote,
+              equippedItems
             )
           : character
             ? buildPortraitPrompt(artStyle, character, expression, transparent)

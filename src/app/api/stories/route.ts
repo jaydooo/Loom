@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { CreateStorySchema } from "@/lib/game/schema";
-import { computeLoadoutSignature } from "@/lib/game/protagonist";
+import {
+  computeLoadoutSignature,
+  resolveCharacterLoadout,
+} from "@/lib/game/protagonist";
 import {
   computeVisualPromptHash,
   computeVoicePromptHash,
@@ -200,13 +203,36 @@ export async function POST(request: Request) {
       );
     }
 
-    const startEquipped = opening.rootNode.stateSnapshot.equipped ?? {};
-    const startCatalog = opening.rootNode.stateSnapshot.itemCatalog ?? {};
-    const startCondition = opening.rootNode.stateSnapshot.conditionNote;
+    const openingLoadoutView = resolveCharacterLoadout(
+      {
+        id: storyId,
+        title,
+        genre,
+        premise,
+        artStyle,
+        createdAt: now,
+        updatedAt: now,
+        currentNodeId: opening.rootNode.id,
+        rootNodeId: opening.rootNode.id,
+        modelConfig,
+        voices: opening.voices,
+        protagonist: opening.protagonist,
+        characters: opening.characters,
+        locations: opening.locations,
+        nodes: { [opening.rootNode.id]: opening.rootNode },
+        visitedNodeIds: [opening.rootNode.id],
+      },
+      opening.rootNode.stateSnapshot
+    );
+    const startEquipped = openingLoadoutView.equipped;
+    const startEquippedItems = openingLoadoutView.equippedItems;
+    const startCatalog = openingLoadoutView.itemCatalog;
+    const startCondition = openingLoadoutView.conditionNote;
     const protagonistSig = computeLoadoutSignature(
       opening.protagonist,
       startEquipped,
-      startCondition
+      startCondition,
+      startEquippedItems
     );
     if (isSafeAssetUrl(blueprint?.previewProtagonistUrl)) {
       const reusedUrl = blueprint.previewProtagonistUrl.trim();
@@ -226,6 +252,7 @@ export async function POST(request: Request) {
           kind: "protagonist",
           protagonist: opening.protagonist,
           equipped: startEquipped,
+          equippedItems: startEquippedItems,
           itemCatalog: startCatalog,
           conditionNote: startCondition,
           modelConfig,
