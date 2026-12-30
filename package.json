@@ -6,7 +6,8 @@
     "dev": "next dev --webpack",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:live": "node scripts/live-smoke.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.129",

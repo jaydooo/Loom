@@ -63,6 +63,30 @@ interface ModelSettingsModalProps {
 
 type Category = SettingsCategory;
 
+type PipelineStepStatus = "pending" | "running" | "pass" | "fail";
+
+interface PipelineStepResult {
+  id: string;
+  label: string;
+  status: PipelineStepStatus;
+  durationMs?: number;
+  detail?: string;
+}
+
+const INITIAL_PIPELINE_STEPS: PipelineStepResult[] = [
+  { id: "world", label: "01 World Pitch", status: "pending" },
+  { id: "vibes", label: "02 Art Vibes", status: "pending" },
+  { id: "character", label: "03 Character Pitch", status: "pending" },
+  { id: "folio", label: "04 GM Folio", status: "pending" },
+  { id: "opening", label: "05 Turn 1 Opening", status: "pending" },
+  { id: "prefetch", label: "06 Turn 2 Prefetch", status: "pending" },
+  { id: "cleanup", label: "07 Cleanup", status: "pending" },
+];
+
+function formatPipelineDuration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
 const DEFAULT_CUSTOM_URL = "https://api.refuseless.com/v1";
 const DEFAULT_CUSTOM_VOICE_URL = "http://127.0.0.1:8880/v1";
 
@@ -260,9 +284,20 @@ export function ModelSettingsModal({
   );
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const [pipelineRunning, setPipelineRunning] = useState(false);
+  const [pipelineSteps, setPipelineSteps] = useState<PipelineStepResult[]>([]);
+  const pipelineAbortRef = useRef<AbortController | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummaryResponse | null>(
     null
   );
+
+  const stopPipelineTest = useCallback(() => {
+    if (pipelineAbortRef.current) {
+      pipelineAbortRef.current.abort();
+      pipelineAbortRef.current = null;
+    }
+    setPipelineRunning(false);
+  }, []);
 
   const stopVoicePreview = useCallback(() => {
     const audio = previewAudioRef.current;
@@ -283,8 +318,9 @@ export function ModelSettingsModal({
   useEffect(() => {
     return () => {
       stopVoicePreview();
+      stopPipelineTest();
     };
-  }, [stopVoicePreview]);
+  }, [stopVoicePreview, stopPipelineTest]);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [confirmClearUsage, setConfirmClearUsage] = useState(false);
@@ -481,6 +517,7 @@ export function ModelSettingsModal({
       wasOpenRef.current = false;
       autoScanRanRef.current = false;
       stopVoicePreview();
+      stopPipelineTest();
       setVoiceFilter("");
       setVoicePreviewError(null);
       return;
@@ -529,7 +566,7 @@ export function ModelSettingsModal({
         });
       }
     }
-  }, [open, initialCategory, modelConfig, serverStatus, runDiscovery, stopVoicePreview]);
+  }, [open, initialCategory, modelConfig, serverStatus, runDiscovery, stopVoicePreview, stopPipelineTest]);
 
   const textMeta = getTextProviderMeta(draft.textProvider);
   const imageMeta = getImageProviderMeta(draft.imageProvider);
@@ -573,6 +610,8 @@ export function ModelSettingsModal({
   };
 
   const cycleTextProvider = (dir: 1 | -1) => {
+    stopPipelineTest();
+    setPipelineSteps([]);
     const idx = TEXT_PROVIDERS.findIndex((p) => p.id === draft.textProvider);
     const next =
       TEXT_PROVIDERS[(idx + dir + TEXT_PROVIDERS.length) % TEXT_PROVIDERS.length];
@@ -842,6 +881,352 @@ export function ModelSettingsModal({
       );
     } finally {
       setVoicePreviewBusy(false);
+    }
+  };
+
+  const handleRunPipelineTest = async () => {
+    if (pipelineRunning) {
+      stopPipelineTest();
+      return;
+    }
+
+    const controller = new AbortController();
+    pipelineAbortRef.current = controller;
+    setPipelineRunning(true);
+    setPipelineSteps(INITIAL_PIPELINE_STEPS.map((s) => ({ ...s })));
+
+    const updateStep = (
+      id: string,
+      patch: Partial<PipelineStepResult>
+    ) => {
+      setPipelineSteps((prev) =>
+        prev.map((step) => (step.id === id ? { ...step, ...patch } : step))
+      );
+    };
+
+    const runStep = async (
+      id: string,
+      fn: () => Promise<string>
+    ): Promise<boolean> => {
+      const started = performance.now();
+      updateStep(id, { status: "running", detail: undefined, durationMs: undefined });
+      try {
+        const detail = await fn();
+        updateStep(id, {
+          status: "pass",
+          durationMs: Math.round(performance.now() - started),
+          detail,
+        });
+        return true;
+      } catch (err) {
+        const aborted =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError");
+        updateStep(id, {
+          status: "fail",
+          durationMs: Math.round(performance.now() - started),
+          detail: aborted
+            ? "Aborted by user"
+            : err instanceof Error
+              ? err.message
+              : "Step failed.",
+        });
+        return false;
+      }
+    };
+
+    const testProvider = draft.textProvider;
+    const testConfig: ModelConfig = {
+      ...draft,
+      imageProvider: "mock",
+      imageModel: "loom-oil-demo-v1",
+      voiceProvider: "off",
+      enableVoiceNarration: false,
+      mockLatencyMs: 120,
+    };
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (testProvider !== "mock") {
+      const apiKeyProvider = testProvider as ApiKeyProvider;
+      const pending = syncedKeyInputs[apiKeyProvider]?.trim();
+      const local = keys[apiKeyProvider]?.trim();
+      const headerKey =
+        pending ||
+        (!serverStatus?.profileKeys?.[apiKeyProvider] &&
+        !serverStatus?.configuredProviders[apiKeyProvider]
+          ? local
+          : undefined);
+      if (headerKey) headers["x-loom-text-key"] = headerKey;
+    }
+
+    const postJson = async (url: string, body: unknown) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!res.ok) {
+        const msg =
+          typeof json.error === "string" && json.error.trim()
+            ? json.error.trim()
+            : `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return json;
+    };
+
+    const state: {
+      selectedSeed: Record<string, unknown> | null;
+      selectedVibe: Record<string, unknown> | null;
+      selectedChar: Record<string, unknown> | null;
+      patchedBlueprint: Record<string, unknown> | null;
+      createdStoryId: string | null;
+      rootNode: { id: string; choices?: Array<{ id: string }> } | null;
+    } = {
+      selectedSeed: null,
+      selectedVibe: null,
+      selectedChar: null,
+      patchedBlueprint: null,
+      createdStoryId: null,
+      rootNode: null,
+    };
+
+    try {
+      const ok1 = await runStep("world", async () => {
+        const json = await postJson("/api/stories/session-zero/pitch", {
+          stage: "world",
+          prompt: "rainy coastal noir mystery with an impossible radio signal",
+          surpriseMe: false,
+          messages: [],
+          modelConfig: testConfig,
+        });
+        const seeds = Array.isArray(json.seeds)
+          ? (json.seeds as Array<Record<string, unknown>>)
+          : [];
+        if (!json.gmReply || seeds.length === 0) {
+          throw new Error("Missing gmReply or seeds.");
+        }
+        state.selectedSeed = seeds[0];
+        return `${seeds.length} seeds ("${String(state.selectedSeed.title ?? "")}")`;
+      });
+      if (!ok1 || !state.selectedSeed || controller.signal.aborted) return;
+      const seed = state.selectedSeed;
+
+      await runStep("vibes", async () => {
+        const json = await postJson("/api/stories/session-zero/art-vibes", {
+          title: seed.title,
+          genre: seed.genre,
+          premise: seed.pitch,
+          locationName: seed.locationName,
+          locationDescription: seed.locationDescription,
+          modelConfig: testConfig,
+        });
+        const candidates = Array.isArray(json.candidates)
+          ? (json.candidates as Array<Record<string, unknown>>)
+          : [];
+        if (candidates.length === 0) {
+          throw new Error("Missing art vibe candidates.");
+        }
+        state.selectedVibe = candidates[0];
+        return `${candidates.length} vibes ("${String(state.selectedVibe.name ?? "")}")`;
+      });
+      if (controller.signal.aborted) return;
+      const vibe = state.selectedVibe;
+
+      const ok3 = await runStep("character", async () => {
+        const json = await postJson("/api/stories/session-zero/pitch", {
+          stage: "character",
+          selectedWorld: seed,
+          prompt: "",
+          surpriseMe: true,
+          messages: [],
+          modelConfig: testConfig,
+        });
+        const chars = Array.isArray(json.characters)
+          ? (json.characters as Array<Record<string, unknown>>)
+          : [];
+        const firstVoices = Array.isArray(chars[0]?.voices)
+          ? (chars[0].voices as unknown[])
+          : [];
+        if (chars.length === 0 || firstVoices.length === 0) {
+          throw new Error("Missing characters or inner voices.");
+        }
+        state.selectedChar = chars[0];
+        return `${chars.length} chars ("${String(state.selectedChar.name ?? "")}", ${firstVoices.length} voices)`;
+      });
+      if (!ok3 || !state.selectedChar || controller.signal.aborted) return;
+      const char = state.selectedChar;
+
+      const equippedObj = (char.startingEquipped ?? {}) as Record<
+        string,
+        string | null | undefined
+      >;
+      const baseBlueprint: Record<string, unknown> = {
+        openingHook: seed.openingHook,
+        ...(seed.directorNotes ? { directorNotes: seed.directorNotes } : {}),
+        toneDials: seed.toneDials,
+        castMode: "gm-auto",
+        location: {
+          id: seed.id || "opening-scene",
+          name: seed.locationName,
+          description: seed.locationDescription,
+          visualPrompt: seed.locationVisualPrompt,
+          moodColor: seed.moodColor,
+        },
+        protagonist: {
+          name: char.name,
+          archetype: char.archetype,
+          flaw: char.flaw,
+          appearance: char.appearance,
+          visualPrompt: char.visualPrompt,
+          conditionNote: char.conditionNote,
+          goalOrSecret: char.goalOrSecret,
+          startingGear: Object.values(equippedObj).filter(Boolean),
+          startingEquipped: equippedObj,
+        },
+        cast: [],
+        voices: char.voices,
+        gmQuestions: [],
+      };
+
+      const ok4 = await runStep("folio", async () => {
+        const json = await postJson("/api/stories/session-zero", {
+          messages: [
+            {
+              role: "user",
+              text: "Sharpen the opening hook with an unexpected witness.",
+            },
+          ],
+          title: seed.title,
+          genre: seed.genre,
+          premise: seed.pitch,
+          artStyle: vibe?.artStyle || seed.artStyle,
+          openingHook: seed.openingHook,
+          toneDials: seed.toneDials,
+          castMode: "gm-auto",
+          existingBlueprint: baseBlueprint,
+          modelConfig: testConfig,
+        });
+        if (!json.blueprint || !json.gmReply) {
+          throw new Error("Missing patched blueprint.");
+        }
+        state.patchedBlueprint = json.blueprint as Record<string, unknown>;
+        return typeof json.patchSummary === "string" && json.patchSummary.trim()
+          ? json.patchSummary.trim()
+          : "Folio patched";
+      });
+      const bp = ok4 && state.patchedBlueprint ? state.patchedBlueprint : baseBlueprint;
+      if (controller.signal.aborted) return;
+
+      const ok5 = await runStep("opening", async () => {
+        const prot = bp.protagonist as Record<string, unknown>;
+        const voicesArr = Array.isArray(bp.voices)
+          ? (bp.voices as Array<Record<string, unknown>>)
+          : [];
+        const json = await postJson("/api/stories", {
+          title: seed.title,
+          genre: seed.genre,
+          premise: seed.pitch,
+          artStyle: vibe?.artStyle || seed.artStyle,
+          openingHook: bp.openingHook,
+          toneDials: bp.toneDials || seed.toneDials,
+          castMode: "gm-auto",
+          modelConfig: testConfig,
+          protagonistSeed: {
+            name: prot.name,
+            archetype: prot.archetype,
+            flaw: prot.flaw,
+            appearance: prot.appearance,
+            visualPrompt: prot.visualPrompt,
+            startingEquipped: prot.startingEquipped,
+          },
+          customVoices: voicesArr.map((v) => ({
+            name: v.name,
+            persona: v.persona,
+            color: v.color,
+            startingLevel: v.startingLevel,
+            ...(v.visualPrompt ? { visualPrompt: v.visualPrompt } : {}),
+          })),
+          blueprint: bp,
+        });
+        const story = json.story as {
+          id?: string;
+          rootNodeId?: string;
+          nodes?: Record<
+            string,
+            { id: string; narration?: string; choices?: Array<{ id: string }> }
+          >;
+        };
+        if (!story?.id || !story.rootNodeId) {
+          throw new Error("Missing story ID in response.");
+        }
+        state.createdStoryId = story.id;
+        const rn = story.nodes?.[story.rootNodeId];
+        if (!rn?.narration || !Array.isArray(rn.choices) || rn.choices.length < 2) {
+          throw new Error("Opening beat missing narration or choices.");
+        }
+        state.rootNode = rn;
+        return `${story.id} (${rn.choices.length} choices)`;
+      });
+      if (!ok5 || !state.createdStoryId || !state.rootNode || controller.signal.aborted) return;
+
+      const capturedStoryId = state.createdStoryId;
+      const capturedRoot = state.rootNode;
+      await runStep("prefetch", async () => {
+        const firstChoiceId = capturedRoot.choices?.[0]?.id;
+        if (!firstChoiceId) throw new Error("No opening choice found.");
+        const json = await postJson(`/api/stories/${capturedStoryId}/prefetch`, {
+          parentNodeId: capturedRoot.id,
+          choiceId: firstChoiceId,
+          modelConfig: testConfig,
+        });
+        const node = json.node as {
+          depth?: number;
+          sceneTitle?: string;
+          narration?: string;
+          choices?: unknown[];
+        };
+        if (!node?.narration || !Array.isArray(node.choices) || node.choices.length < 2) {
+          throw new Error("Turn 2 beat missing narration or choices.");
+        }
+        return `Turn 2 ready ("${String(node.sceneTitle ?? "Scene")}")`;
+      });
+    } finally {
+      if (state.createdStoryId) {
+        const cleanupId = state.createdStoryId;
+        const cleanupStarted = performance.now();
+        updateStep("cleanup", { status: "running", detail: undefined, durationMs: undefined });
+        try {
+          const res = await fetch(`/api/stories/${cleanupId}`, {
+            method: "DELETE",
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          updateStep("cleanup", {
+            status: "pass",
+            durationMs: Math.round(performance.now() - cleanupStarted),
+            detail: `Deleted ${cleanupId}`,
+          });
+        } catch (err) {
+          updateStep("cleanup", {
+            status: "fail",
+            durationMs: Math.round(performance.now() - cleanupStarted),
+            detail: err instanceof Error ? err.message : "Cleanup failed",
+          });
+        }
+      }
+      if (pipelineAbortRef.current === controller) {
+        pipelineAbortRef.current = null;
+      }
+      setPipelineRunning(false);
     }
   };
 
@@ -1763,6 +2148,88 @@ export function ModelSettingsModal({
                     </div>
                   </div>
                 )}
+
+                <div className="space-y-3 py-5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                    <div className="min-w-0">
+                      <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                        Live Story Pipeline Test
+                      </div>
+                      <p className="mt-1 font-serif text-xs italic leading-relaxed text-[#999080]">
+                        Runs World &rarr; Art Vibes &rarr; Character &rarr; GM Folio &rarr; Turn 1 &rarr; Turn 2 using {textMeta.label} and your synced/unsaved key (demo oil art, auto-deletes test story).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunPipelineTest()}
+                      className="shrink-0 self-start font-display text-xs font-semibold uppercase tracking-[0.16em] text-[#d9a952] transition-colors hover:text-[#f7dba0] sm:self-center"
+                    >
+                      {pipelineRunning ? "Abort Test" : "Run Pipeline Test"}
+                    </button>
+                  </div>
+
+                  {pipelineSteps.length > 0 ? (
+                    <ul className="divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                      {pipelineSteps.map((step) => {
+                        const marker =
+                          step.status === "pass"
+                            ? "◆"
+                            : step.status === "fail"
+                              ? "✕"
+                              : step.status === "running"
+                                ? "◌"
+                                : "·";
+                        const markerColor =
+                          step.status === "pass"
+                            ? "text-[#7f9468]"
+                            : step.status === "fail"
+                              ? "text-[#e06a61]"
+                              : step.status === "running"
+                                ? "text-[#e9c476]"
+                                : "text-[#5c5347]";
+                        return (
+                          <li
+                            key={step.id}
+                            className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
+                          >
+                            <div className="flex min-w-0 items-baseline gap-2.5">
+                              <span
+                                aria-hidden="true"
+                                className={`font-mono text-xs ${markerColor}`}
+                              >
+                                {marker}
+                              </span>
+                              <span className="font-mono text-[0.72rem] uppercase tracking-[0.1em] text-[#e5dccb]">
+                                {step.label}
+                              </span>
+                            </div>
+                            <div className="flex min-w-0 flex-wrap items-baseline justify-end gap-3 text-right">
+                              {step.detail ? (
+                                <span
+                                  className={`max-w-[340px] truncate font-serif text-xs ${
+                                    step.status === "fail"
+                                      ? "text-[#f0bdb8]"
+                                      : "italic text-[#9c9486]"
+                                  }`}
+                                  title={step.detail}
+                                >
+                                  {step.detail}
+                                </span>
+                              ) : null}
+                              <span className="min-w-[48px] font-mono text-[0.66rem] uppercase tracking-[0.1em] text-[#786f63]">
+                                {step.durationMs !== undefined
+                                  ? formatPipelineDuration(step.durationMs)
+                                  : step.status === "running"
+                                    ? "RUN..."
+                                    : ""}
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                </div>
               </>
             ) : null}
 
