@@ -117,11 +117,43 @@ export function estimateImageCostUsd(input: {
   if (m.includes("muse")) {
     return { costUsd: 0.01 * count, costSource: "estimated" };
   }
-  if (
-    m.includes("nano-banana") ||
-    m.includes("gemini-3.1-flash-image") ||
-    m.includes("imagen")
-  ) {
+  if (m.includes("3.1-flash-lite-image")) {
+    if (outTokens > 0) {
+      return {
+        costUsd: (outTokens * 30) / 1_000_000,
+        costSource: "estimated",
+      };
+    }
+    return { costUsd: 0.034 * count, costSource: "estimated" };
+  }
+  if (m.includes("2.5-flash-image")) {
+    if (outTokens > 0) {
+      return {
+        costUsd: (outTokens * 30) / 1_000_000,
+        costSource: "estimated",
+      };
+    }
+    return { costUsd: 0.039 * count, costSource: "estimated" };
+  }
+  if (m.includes("3-pro-image")) {
+    if (outTokens > 0) {
+      return {
+        costUsd: (outTokens * 120) / 1_000_000,
+        costSource: "estimated",
+      };
+    }
+    return { costUsd: 0.134 * count, costSource: "estimated" };
+  }
+  if (m.includes("3.1-flash-image")) {
+    if (outTokens > 0) {
+      return {
+        costUsd: (outTokens * 60) / 1_000_000,
+        costSource: "estimated",
+      };
+    }
+    return { costUsd: 0.067 * count, costSource: "estimated" };
+  }
+  if (m.includes("nano-banana") || m.includes("imagen")) {
     if (outTokens > 0) {
       return {
         costUsd: (outTokens * 30) / 1_000_000,

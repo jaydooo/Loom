@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
  * Live end-to-end HTTP smoke harness for Loom.
- * Runs the real 7-step story pipeline against a local server or Vercel Preview/Production URL,
- * supports optional Fish Audio s3-pro-free voice & live art checks, and deletes temporary
- * test stories automatically unless --keep-story is passed.
+ * Runs the real multi-turn story pipeline (plus optional live image generation and
+ * Fish Audio s3-pro-free narration/cache checks) against a local server or Vercel URL,
+ * snapshots Usage & Spend deltas, and deletes temporary test stories automatically
+ * unless --keep-story is passed.
  *
  * Usage:
  *   npm run test:live
  *   npm run test:live -- --providers mock
- *   npm run test:live -- --providers custom,google --base-url https://your-preview.vercel.app
- *   npm run test:live -- --model custom=deepseek-v4.1-flash-abliterated --with-voice --with-art
+ *   npm run test:precommit
+ *   npm run test:live -- --providers google --model google=gemini-3.1-flash-lite --turns 3 --with-art --with-voice
  */
 
 import fs from "node:fs";
@@ -29,6 +30,16 @@ const DEFAULT_MODELS = {
   runware: "openai:gpt-4.1-mini",
 };
 
+const DEFAULT_IMAGE_MODELS = {
+  google: "gemini-3.1-flash-lite-image",
+  runware: "meta:muse@image-2",
+  openrouter: "google/gemini-2.5-flash-image",
+  openai: "gpt-image-1",
+  fal: "fal-ai/flux/schnell",
+};
+
+const FISH_STOCK_VOICE_ID = "933563129e564b19a115bedd57b7406a";
+
 const ENV_KEY_NAMES = {
   custom: ["CUSTOM_OPENAI_API_KEY", "REFUSELESS_API_KEY"],
   google: ["GOOGLE_GENERATIVE_AI_API_KEY"],
@@ -36,7 +47,10 @@ const ENV_KEY_NAMES = {
   openai: ["OPENAI_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
   runware: ["RUNWARE_API_KEY"],
+  fal: ["FAL_KEY", "FAL_API_KEY"],
   fish: ["FISH_AUDIO_API_KEY"],
+  elevenlabs: ["ELEVENLABS_API_KEY"],
+  deepinfra: ["DEEPINFRA_API_KEY"],
 };
 
 const LIVE_TEXT_PROVIDERS = [
@@ -47,6 +61,8 @@ const LIVE_TEXT_PROVIDERS = [
   "anthropic",
   "runware",
 ];
+
+const LIVE_IMAGE_PRIORITY = ["google", "runware", "openrouter", "openai", "fal"];
 
 function loadDotEnvLocal() {
   const envPath = path.join(PROJECT_ROOT, ".env.local");
@@ -78,7 +94,14 @@ function parseArgs(argv) {
     customBaseUrl:
       process.env.CUSTOM_OPENAI_BASE_URL?.trim() ||
       "https://api.refuseless.com/v1",
+    turns: 3,
+    imageProvider: "",
+    imageModel: "",
+    voiceProvider: "",
+    voiceModel: "",
+    voiceId: "",
     withArt: false,
+    fullArt: false,
     withVoice: false,
     keepStory: false,
   };
@@ -97,8 +120,26 @@ function parseArgs(argv) {
       }
     } else if (arg === "--custom-base-url" && argv[i + 1]) {
       opts.customBaseUrl = argv[++i].trim();
+    } else if (arg === "--turns" && argv[i + 1]) {
+      const parsed = Number.parseInt(argv[++i].trim(), 10);
+      if (Number.isFinite(parsed)) {
+        opts.turns = Math.min(Math.max(parsed, 2), 6);
+      }
+    } else if (arg === "--image-provider" && argv[i + 1]) {
+      opts.imageProvider = argv[++i].trim();
+    } else if (arg === "--image-model" && argv[i + 1]) {
+      opts.imageModel = argv[++i].trim();
+    } else if (arg === "--voice-provider" && argv[i + 1]) {
+      opts.voiceProvider = argv[++i].trim();
+    } else if (arg === "--voice-model" && argv[i + 1]) {
+      opts.voiceModel = argv[++i].trim();
+    } else if (arg === "--voice-id" && argv[i + 1]) {
+      opts.voiceId = argv[++i].trim();
     } else if (arg === "--with-art") {
       opts.withArt = true;
+    } else if (arg === "--full-art") {
+      opts.withArt = true;
+      opts.fullArt = true;
     } else if (arg === "--with-voice") {
       opts.withVoice = true;
     } else if (arg === "--keep-story") {
@@ -106,11 +147,18 @@ function parseArgs(argv) {
     } else if (arg === "--help" || arg === "-h") {
       console.log(`Usage: npm run test:live -- [options]
   --base-url <url>           Target Loom server (default: http://127.0.0.1:3000)
-  --providers <csv|auto>     Providers to test (default: auto; accepts mock,custom,google,openrouter,openai,anthropic,runware)
-  --model <provider>=<id>    Override model ID for a provider (repeatable)
+  --providers <csv|auto>     Text providers to test (default: auto; accepts mock,custom,google,openrouter,openai,anthropic,runware)
+  --model <provider>=<id>    Override text model ID for a provider (repeatable)
   --custom-base-url <url>    Override custom OpenAI-compatible base URL
-  --with-art                 Also run a live preview-art check
-  --with-voice               Also run Fish Audio s3-pro-free preview check
+  --turns <n>                Total story turns to verify, 2-6 (default: 3)
+  --image-provider <id>      Image provider for --with-art (default: auto, preferring google)
+  --image-model <id>         Image model ID override for --with-art
+  --voice-provider <id>      Voice provider for --with-voice (default: fish when configured)
+  --voice-model <id>         Voice model ID override (default: s3-pro-free for fish)
+  --voice-id <id>            Voice ID override (defaults to saved narrator voice or Fish stock voice)
+  --with-art                 Generate & verify 1 live uncached location image (minimal cost)
+  --full-art                 Generate & verify all 3 live uncached images (location, protagonist, inner voice)
+  --with-voice               Generate & verify live narration, cache hit, and Turn 2 voice audio
   --keep-story               Do not delete temporary test stories`);
       process.exit(0);
     }
@@ -129,8 +177,22 @@ function getEnvKeyForProvider(provider) {
   return undefined;
 }
 
+function hasProviderKey(provider, status) {
+  if (!provider || provider === "mock" || provider === "off") return false;
+  return (
+    Boolean(getEnvKeyForProvider(provider)) ||
+    Boolean(status.configuredProviders?.[provider]) ||
+    Boolean(status.profileKeys?.[provider])
+  );
+}
+
 function formatDuration(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
+function formatUsd(amount) {
+  const n = typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
+  return `$${n.toFixed(4)}`;
 }
 
 function buildCookieJar() {
@@ -189,6 +251,40 @@ async function fetchJson(baseUrl, jar, route, init = {}) {
   return { res, json, text };
 }
 
+async function fetchAssetBytes(baseUrl, jar, assetUrl, expectedPrefix, minBytes) {
+  const resolved = /^https?:\/\//i.test(assetUrl)
+    ? assetUrl
+    : `${baseUrl}${assetUrl.startsWith("/") ? assetUrl : `/${assetUrl}`}`;
+  const res = await fetch(resolved, {
+    method: "GET",
+    headers: buildBaseHeaders(jar),
+  });
+  jar.ingest(res);
+  if (!res.ok) {
+    throw new Error(`Asset fetch failed (${res.status}) for ${assetUrl}.`);
+  }
+  const contentType = (res.headers.get("content-type") || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (!contentType.startsWith(expectedPrefix)) {
+    throw new Error(
+      `Expected ${expectedPrefix}* content-type for ${assetUrl}, got "${contentType || "empty"}".`
+    );
+  }
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength < minBytes) {
+    throw new Error(
+      `Asset payload too small (${buf.byteLength} bytes < ${minBytes}) for ${assetUrl}.`
+    );
+  }
+  const sizeKb =
+    buf.byteLength >= 1024
+      ? `${Math.round(buf.byteLength / 1024)} KB`
+      : `${buf.byteLength} B`;
+  return { contentType, sizeKb, bytes: buf.byteLength };
+}
+
 function buildClientError(res, json, text) {
   if (json && typeof json.error === "string" && json.error.trim()) {
     return `HTTP ${res.status} — ${json.error.trim()}`;
@@ -197,13 +293,49 @@ function buildClientError(res, json, text) {
   return `HTTP ${res.status}${snippet ? ` — ${snippet}` : ""}`;
 }
 
-function makeModelConfig(provider, opts) {
+function resolveMediaConfig(opts, status) {
+  const imageProvider =
+    opts.imageProvider ||
+    LIVE_IMAGE_PRIORITY.find((p) => hasProviderKey(p, status)) ||
+    "";
+  const imageModel =
+    opts.imageModel ||
+    (imageProvider ? DEFAULT_IMAGE_MODELS[imageProvider] || "" : "");
+
+  const voiceProvider =
+    opts.voiceProvider || (hasProviderKey("fish", status) ? "fish" : "off");
+  const voiceModel =
+    opts.voiceModel || (voiceProvider === "fish" ? "s3-pro-free" : "");
+  const savedVoiceId =
+    voiceProvider !== "off" &&
+    voiceProvider === status.defaultModelConfig?.voiceProvider
+      ? status.defaultModelConfig?.narratorVoiceId?.trim() || ""
+      : "";
+  const voiceId =
+    opts.voiceId ||
+    savedVoiceId ||
+    (voiceProvider === "fish" ? FISH_STOCK_VOICE_ID : "");
+
+  return { imageProvider, imageModel, voiceProvider, voiceModel, voiceId };
+}
+
+function makeModelConfig(provider, opts, mediaConfig) {
+  const useLiveArt =
+    Boolean(opts.withArt) &&
+    provider !== "mock" &&
+    Boolean(mediaConfig?.imageProvider);
+  const useLiveVoice =
+    Boolean(opts.withVoice) &&
+    provider !== "mock" &&
+    Boolean(mediaConfig?.voiceProvider) &&
+    mediaConfig.voiceProvider !== "off";
+
   return {
     textProvider: provider,
     textModel: opts.models[provider] || DEFAULT_MODELS[provider] || "",
     ...(provider === "custom" ? { customBaseUrl: opts.customBaseUrl } : {}),
-    imageProvider: "mock",
-    imageModel: "loom-oil-demo-v1",
+    imageProvider: useLiveArt ? mediaConfig.imageProvider : "mock",
+    imageModel: useLiveArt ? mediaConfig.imageModel : "loom-oil-demo-v1",
     presentationMode: "framed-card",
     dialogueLayout: "disco-tape",
     visualTheme: "disco-noir",
@@ -212,9 +344,12 @@ function makeModelConfig(provider, opts) {
     stepReveal: true,
     showLookaheadPips: true,
     mockLatencyMs: 120,
-    enableVoiceNarration: false,
-    voiceProvider: "off",
-    voiceModel: "",
+    enableVoiceNarration: useLiveVoice,
+    voiceProvider: useLiveVoice ? mediaConfig.voiceProvider : "off",
+    voiceModel: useLiveVoice ? mediaConfig.voiceModel : "",
+    ...(useLiveVoice && mediaConfig.voiceId
+      ? { narratorVoiceId: mediaConfig.voiceId }
+      : {}),
     voiceScope: "all",
     voiceAutoPlay: true,
     innerVoicesUseNarrator: true,
@@ -280,6 +415,18 @@ async function ensureAuth(baseUrl, jar) {
   return json;
 }
 
+async function fetchUsageAllTime(baseUrl, jar) {
+  try {
+    const { res, json } = await fetchJson(baseUrl, jar, "/api/usage", {
+      method: "GET",
+    });
+    if (!res.ok || !json?.allTime) return null;
+    return json.allTime;
+  } catch {
+    return null;
+  }
+}
+
 async function runStep(label, fn) {
   const started = Date.now();
   try {
@@ -299,18 +446,61 @@ async function runStep(label, fn) {
   }
 }
 
-async function runProviderPipeline(baseUrl, jar, provider, opts) {
-  const modelConfig = makeModelConfig(provider, opts);
-  const envKey = provider !== "mock" ? getEnvKeyForProvider(provider) : undefined;
-  const keyHeaders = envKey ? { "x-loom-text-key": envKey } : {};
-  console.log(`\n▶ Provider: ${provider} / ${modelConfig.textModel}`);
+async function runProviderPipeline(baseUrl, jar, provider, opts, status) {
+  const mediaConfig = resolveMediaConfig(opts, status);
+  const useLiveArt = opts.withArt && provider !== "mock";
+  const useLiveVoice = opts.withVoice && provider !== "mock";
+  const modelConfig = makeModelConfig(provider, opts, mediaConfig);
+
+  const envTextKey = provider !== "mock" ? getEnvKeyForProvider(provider) : undefined;
+  const envImageKey =
+    useLiveArt && mediaConfig.imageProvider
+      ? getEnvKeyForProvider(mediaConfig.imageProvider)
+      : undefined;
+  const envVoiceKey =
+    useLiveVoice && mediaConfig.voiceProvider !== "off"
+      ? getEnvKeyForProvider(mediaConfig.voiceProvider)
+      : undefined;
+
+  const textHeaders = envTextKey ? { "x-loom-text-key": envTextKey } : {};
+  const imageHeaders = envImageKey ? { "x-loom-image-key": envImageKey } : {};
+  const voiceHeaders = envVoiceKey ? { "x-loom-voice-key": envVoiceKey } : {};
+
+  const bannerParts = [`Provider: ${provider} / ${modelConfig.textModel}`];
+  if (useLiveArt) {
+    bannerParts.push(
+      `Art: ${mediaConfig.imageProvider || "none"} / ${mediaConfig.imageModel || "none"} (${opts.fullArt ? "full: 3" : "minimal: 1"})`
+    );
+  }
+  if (useLiveVoice) {
+    bannerParts.push(
+      `Voice: ${mediaConfig.voiceProvider} / ${mediaConfig.voiceModel || "default"}`
+    );
+  }
+  bannerParts.push(`Turns: ${opts.turns}`);
+  console.log(`\n▶ ${bannerParts.join(" | ")}`);
+
+  if (useLiveArt && !mediaConfig.imageProvider) {
+    console.error(
+      "  FAIL  art-config              0ms  · No live image provider key detected."
+    );
+    return false;
+  }
+  if (useLiveVoice && mediaConfig.voiceProvider === "off") {
+    console.error(
+      "  FAIL  voice-config            0ms  · No live voice provider key detected."
+    );
+    return false;
+  }
 
   let selectedSeed = null;
   let selectedVibe = null;
   let selectedChar = null;
   let patchedBlueprint = null;
+  let createdStory = null;
   let createdStoryId = null;
   let rootNode = null;
+  let currentNode = null;
   let allOk = true;
 
   try {
@@ -322,7 +512,7 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
         "/api/stories/session-zero/pitch",
         {
           method: "POST",
-          headers: keyHeaders,
+          headers: textHeaders,
           body: JSON.stringify({
             stage: "world",
             prompt: "rainy coastal noir mystery with an impossible radio signal",
@@ -349,7 +539,7 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
         "/api/stories/session-zero/art-vibes",
         {
           method: "POST",
-          headers: keyHeaders,
+          headers: textHeaders,
           body: JSON.stringify({
             title: selectedSeed.title,
             genre: selectedSeed.genre,
@@ -377,7 +567,7 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
         "/api/stories/session-zero/pitch",
         {
           method: "POST",
-          headers: keyHeaders,
+          headers: textHeaders,
           body: JSON.stringify({
             stage: "character",
             selectedWorld: selectedSeed,
@@ -442,7 +632,7 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
         "/api/stories/session-zero",
         {
           method: "POST",
-          headers: keyHeaders,
+          headers: textHeaders,
           body: JSON.stringify({
             messages: [
               {
@@ -474,11 +664,14 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
       patchedBlueprint = baseBlueprint;
     }
 
-    // 05 create-story
+    // 05 create-story (defer live image painting to 06a/06b/06c so those test uncached generate-asset)
+    const createModelConfig = useLiveArt
+      ? { ...modelConfig, imageProvider: "mock", imageModel: "loom-oil-demo-v1" }
+      : modelConfig;
     const s5 = await runStep("05 create-story", async () => {
       const { res, json, text } = await fetchJson(baseUrl, jar, "/api/stories", {
         method: "POST",
-        headers: keyHeaders,
+        headers: textHeaders,
         body: JSON.stringify({
           title: selectedSeed.title,
           genre: selectedSeed.genre,
@@ -487,7 +680,7 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
           openingHook: patchedBlueprint.openingHook,
           toneDials: patchedBlueprint.toneDials || selectedSeed.toneDials,
           castMode: "gm-auto",
-          modelConfig,
+          modelConfig: createModelConfig,
           protagonistSeed: {
             name: patchedBlueprint.protagonist.name,
             archetype: patchedBlueprint.protagonist.archetype,
@@ -509,46 +702,323 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
       if (!res.ok) throw new Error(buildClientError(res, json, text));
       const story = json?.story;
       if (!story?.id) throw new Error("Missing story.id in response.");
+      createdStory = story;
       createdStoryId = story.id;
       rootNode = story.nodes?.[story.rootNodeId];
-      if (!rootNode?.narration || !Array.isArray(rootNode.choices) || rootNode.choices.length < 2) {
+      currentNode = rootNode;
+      if (
+        !rootNode?.narration ||
+        !Array.isArray(rootNode.choices) ||
+        rootNode.choices.length < 2
+      ) {
         throw new Error("Root node missing narration or at least 2 choices.");
       }
       return `${story.id} (${rootNode.choices.length} choices, ${(story.voices || []).length} voices)`;
     });
     if (!s5.ok) return false;
 
-    // 06 prefetch-turn2
-    const s6 = await runStep("06 prefetch-turn2", async () => {
-      const choiceId = rootNode.choices[0].id;
+    // 06 live in-story image checks
+    if (useLiveArt) {
+      const s6a = await runStep("06a art-location", async () => {
+        if (!rootNode.locationId) {
+          throw new Error("Root node missing locationId.");
+        }
+        const { res, json, text } = await fetchJson(
+          baseUrl,
+          jar,
+          `/api/stories/${createdStoryId}/generate-asset`,
+          {
+            method: "POST",
+            headers: imageHeaders,
+            body: JSON.stringify({
+              kind: "location",
+              targetId: rootNode.locationId,
+              force: true,
+              modelConfig,
+            }),
+          }
+        );
+        if (!res.ok) throw new Error(buildClientError(res, json, text));
+        if (!json?.url) throw new Error("Missing location image url.");
+        if (json.cached !== false) {
+          throw new Error(`Expected cached=false on location art, got ${json.cached}.`);
+        }
+        if (!String(json.url).startsWith("/api/assets/")) {
+          throw new Error(`Expected live /api/assets/ URL for location art, got ${json.url}.`);
+        }
+        const asset = await fetchAssetBytes(baseUrl, jar, json.url, "image/", 4096);
+        return `${asset.contentType}, ${asset.sizeKb} (${rootNode.locationId})`;
+      });
+      if (!s6a.ok) allOk = false;
+
+      if (opts.fullArt) {
+        const s6b = await runStep("06b art-protagonist", async () => {
+          const { res, json, text } = await fetchJson(
+            baseUrl,
+            jar,
+            `/api/stories/${createdStoryId}/generate-asset`,
+            {
+              method: "POST",
+              headers: imageHeaders,
+              body: JSON.stringify({
+                kind: "protagonist",
+                targetId: "protagonist",
+                nodeId: rootNode.id,
+                force: true,
+                modelConfig,
+              }),
+            }
+          );
+          if (!res.ok) throw new Error(buildClientError(res, json, text));
+          if (!json?.url) throw new Error("Missing protagonist image url.");
+          if (json.cached !== false) {
+            throw new Error(`Expected cached=false on protagonist art, got ${json.cached}.`);
+          }
+          if (!String(json.url).startsWith("/api/assets/")) {
+            throw new Error(`Expected live /api/assets/ URL for protagonist art, got ${json.url}.`);
+          }
+          const asset = await fetchAssetBytes(baseUrl, jar, json.url, "image/", 4096);
+          return `${asset.contentType}, ${asset.sizeKb}`;
+        });
+        if (!s6b.ok) allOk = false;
+
+        const s6c = await runStep("06c art-voice", async () => {
+          const firstVoice = createdStory.voices?.[0];
+          if (!firstVoice?.id) {
+            throw new Error("Story missing inner voices.");
+          }
+          const { res, json, text } = await fetchJson(
+            baseUrl,
+            jar,
+            `/api/stories/${createdStoryId}/generate-asset`,
+            {
+              method: "POST",
+              headers: imageHeaders,
+              body: JSON.stringify({
+                kind: "voice",
+                targetId: firstVoice.id,
+                force: true,
+                modelConfig,
+              }),
+            }
+          );
+          if (!res.ok) throw new Error(buildClientError(res, json, text));
+          if (!json?.url) throw new Error("Missing inner voice image url.");
+          if (json.cached !== false) {
+            throw new Error(`Expected cached=false on voice art, got ${json.cached}.`);
+          }
+          if (!String(json.url).startsWith("/api/assets/")) {
+            throw new Error(`Expected live /api/assets/ URL for voice art, got ${json.url}.`);
+          }
+          const asset = await fetchAssetBytes(baseUrl, jar, json.url, "image/", 4096);
+          return `${asset.contentType}, ${asset.sizeKb} ("${firstVoice.name}")`;
+        });
+        if (!s6c.ok) allOk = false;
+      }
+    }
+
+    // 07 live in-story Turn 1 narration + cache hit
+    if (useLiveVoice) {
+      const t1Payload = {
+        nodeId: rootNode.id,
+        beatKey: "narration",
+        speakerType: "narration",
+        text: rootNode.narration.slice(0, 180).trim(),
+        modelConfig,
+      };
+      const s7a = await runStep("07a narrate-t1", async () => {
+        const { res, json, text } = await fetchJson(
+          baseUrl,
+          jar,
+          `/api/stories/${createdStoryId}/narrate`,
+          {
+            method: "POST",
+            headers: voiceHeaders,
+            body: JSON.stringify(t1Payload),
+          }
+        );
+        if (!res.ok) throw new Error(buildClientError(res, json, text));
+        if (!json?.url) throw new Error("Missing audio url.");
+        if (json.cached !== false) {
+          throw new Error(`Expected cached=false on first synthesis, got ${json.cached}.`);
+        }
+        const asset = await fetchAssetBytes(baseUrl, jar, json.url, "audio/", 500);
+        return `model=${json.model || modelConfig.voiceModel}, ${asset.contentType}, ${asset.sizeKb}, ${t1Payload.text.length} chars`;
+      });
+      if (!s7a.ok) allOk = false;
+
+      if (s7a.ok) {
+        const s7b = await runStep("07b narrate-cache", async () => {
+          const { res, json, text } = await fetchJson(
+            baseUrl,
+            jar,
+            `/api/stories/${createdStoryId}/narrate`,
+            {
+              method: "POST",
+              headers: voiceHeaders,
+              body: JSON.stringify(t1Payload),
+            }
+          );
+          if (!res.ok) throw new Error(buildClientError(res, json, text));
+          if (json?.cached !== true) {
+            throw new Error(`Expected cached=true on repeat request, got ${json?.cached}.`);
+          }
+          return "cache hit";
+        });
+        if (!s7b.ok) allOk = false;
+      }
+    }
+
+    // 08 multi-turn prefetch + commit loop (+ Turn 2 voice check)
+    for (let turn = 2; turn <= opts.turns; turn += 1) {
+      let nextNode = null;
+      const sp = await runStep(`08 prefetch-t${turn}`, async () => {
+        const choiceId = currentNode.choices?.[0]?.id;
+        if (!choiceId) {
+          throw new Error(`Node ${currentNode.id} missing choices.`);
+        }
+        const { res, json, text } = await fetchJson(
+          baseUrl,
+          jar,
+          `/api/stories/${createdStoryId}/prefetch`,
+          {
+            method: "POST",
+            headers: textHeaders,
+            body: JSON.stringify({
+              parentNodeId: currentNode.id,
+              choiceId,
+              modelConfig,
+            }),
+          }
+        );
+        if (!res.ok) throw new Error(buildClientError(res, json, text));
+        const node = json?.node;
+        if (!node?.narration || !Array.isArray(node.choices) || node.choices.length < 2) {
+          throw new Error(`Turn ${turn} node missing narration or choices.`);
+        }
+        const expectedDepth = turn - 1;
+        if (node.depth !== expectedDepth) {
+          throw new Error(`Expected depth ${expectedDepth}, received ${node.depth}.`);
+        }
+        nextNode = node;
+        return `depth ${node.depth} ("${node.sceneTitle}", ${node.choices.length} choices)`;
+      });
+      if (!sp.ok || !nextNode) {
+        allOk = false;
+        break;
+      }
+
+      const sc = await runStep(`08 commit-t${turn}`, async () => {
+        const { res, json, text } = await fetchJson(
+          baseUrl,
+          jar,
+          `/api/stories/${createdStoryId}/commit`,
+          {
+            method: "POST",
+            body: JSON.stringify({ nodeId: nextNode.id }),
+          }
+        );
+        if (!res.ok) throw new Error(buildClientError(res, json, text));
+        if (json?.currentNodeId !== nextNode.id) {
+          throw new Error(
+            `Expected currentNodeId=${nextNode.id}, received ${json?.currentNodeId}.`
+          );
+        }
+        if (
+          !Array.isArray(json?.visitedNodeIds) ||
+          !json.visitedNodeIds.includes(nextNode.id)
+        ) {
+          throw new Error(`visitedNodeIds missing committed node ${nextNode.id}.`);
+        }
+        return `visited=${json.visitedNodeIds.length}`;
+      });
+      if (!sc.ok) {
+        allOk = false;
+        break;
+      }
+
+      currentNode = nextNode;
+
+      if (turn === 2 && useLiveVoice) {
+        const sn2 = await runStep("08 narrate-t2", async () => {
+          const firstLine =
+            Array.isArray(currentNode.dialogue) && currentNode.dialogue[0]?.text?.trim()
+              ? currentNode.dialogue[0]
+              : null;
+          const payload = firstLine
+            ? {
+                nodeId: currentNode.id,
+                beatKey: "dialogue-0",
+                speakerType: "dialogue",
+                ...(firstLine.characterId ? { speakerId: firstLine.characterId } : {}),
+                text: firstLine.text.slice(0, 160).trim(),
+                modelConfig,
+              }
+            : {
+                nodeId: currentNode.id,
+                beatKey: "narration",
+                speakerType: "narration",
+                text: currentNode.narration.slice(0, 160).trim(),
+                modelConfig,
+              };
+          const { res, json, text } = await fetchJson(
+            baseUrl,
+            jar,
+            `/api/stories/${createdStoryId}/narrate`,
+            {
+              method: "POST",
+              headers: voiceHeaders,
+              body: JSON.stringify(payload),
+            }
+          );
+          if (!res.ok) throw new Error(buildClientError(res, json, text));
+          if (!json?.url) throw new Error("Missing Turn 2 audio url.");
+          const asset = await fetchAssetBytes(baseUrl, jar, json.url, "audio/", 500);
+          return `${payload.speakerType}, model=${json.model || modelConfig.voiceModel}, ${asset.contentType}, ${asset.sizeKb}, ${payload.text.length} chars`;
+        });
+        if (!sn2.ok) allOk = false;
+      }
+    }
+
+    // 09 verify-story persistence
+    const s9 = await runStep("09 verify-story", async () => {
       const { res, json, text } = await fetchJson(
         baseUrl,
         jar,
-        `/api/stories/${createdStoryId}/prefetch`,
-        {
-          method: "POST",
-          headers: keyHeaders,
-          body: JSON.stringify({
-            parentNodeId: rootNode.id,
-            choiceId,
-            modelConfig,
-          }),
-        }
+        `/api/stories/${createdStoryId}`,
+        { method: "GET" }
       );
       if (!res.ok) throw new Error(buildClientError(res, json, text));
-      const node = json?.node;
-      if (!node?.narration || !Array.isArray(node.choices) || node.choices.length < 2) {
-        throw new Error("Turn 2 node missing narration or choices.");
+      const story = json?.story;
+      if (!story) throw new Error("Missing story object in GET response.");
+      if (story.currentNodeId !== currentNode.id) {
+        throw new Error(
+          `Persisted currentNodeId=${story.currentNodeId}, expected ${currentNode.id}.`
+        );
       }
-      if (node.depth !== 1) {
-        throw new Error(`Expected depth 1, received ${node.depth}.`);
+      if (!Array.isArray(story.visitedNodeIds) || story.visitedNodeIds.length < opts.turns) {
+        throw new Error(
+          `Expected at least ${opts.turns} visited nodes, got ${story.visitedNodeIds?.length ?? 0}.`
+        );
       }
-      return `depth ${node.depth} ("${node.sceneTitle}", ${node.choices.length} choices)`;
+      if (useLiveArt) {
+        const locUrl = story.locations?.[rootNode.locationId]?.imageUrl;
+        if (!locUrl || !String(locUrl).startsWith("/api/assets/")) {
+          throw new Error("Persisted story missing live location imageUrl.");
+        }
+        if (opts.fullArt) {
+          const protUrl = story.protagonist?.bodyPortraitUrl;
+          const voiceUrl = story.voices?.[0]?.portraitUrl;
+          if (!protUrl) throw new Error("Persisted story missing protagonist bodyPortraitUrl.");
+          if (!voiceUrl) throw new Error("Persisted story missing inner voice portraitUrl.");
+        }
+      }
+      return `nodes=${Object.keys(story.nodes || {}).length}, visited=${story.visitedNodeIds.length}${useLiveArt ? (opts.fullArt ? ", 3 art URLs persisted" : ", 1 live art URL persisted") : ""}`;
     });
-    if (!s6.ok) allOk = false;
+    if (!s9.ok) allOk = false;
   } finally {
     if (createdStoryId && !opts.keepStory) {
-      const s7 = await runStep("07 cleanup", async () => {
+      const s10 = await runStep("10 cleanup", async () => {
         const { res, json, text } = await fetchJson(
           baseUrl,
           jar,
@@ -556,36 +1026,39 @@ async function runProviderPipeline(baseUrl, jar, provider, opts) {
           { method: "DELETE" }
         );
         if (!res.ok) throw new Error(buildClientError(res, json, text));
+        const listRes = await fetchJson(baseUrl, jar, "/api/stories", {
+          method: "GET",
+        });
+        if (!listRes.res.ok) {
+          throw new Error(
+            `Cleanup list check failed (${buildClientError(listRes.res, listRes.json, listRes.text)}).`
+          );
+        }
+        const stories = Array.isArray(listRes.json?.stories)
+          ? listRes.json.stories
+          : [];
+        if (stories.some((s) => s.id === createdStoryId)) {
+          throw new Error(`Story ${createdStoryId} still appears in GET /api/stories.`);
+        }
         return `deleted ${createdStoryId}`;
       });
-      if (!s7.ok) allOk = false;
+      if (!s10.ok) allOk = false;
     }
   }
 
   return allOk;
 }
 
-async function runOptionalArtCheck(baseUrl, jar, status) {
-  const imageCandidates = ["runware", "google", "openrouter", "openai", "fal"];
-  const picked = imageCandidates.find(
-    (p) =>
-      Boolean(getEnvKeyForProvider(p)) ||
-      Boolean(status.configuredProviders?.[p]) ||
-      Boolean(status.profileKeys?.[p])
-  );
+async function runOptionalArtCheck(baseUrl, jar, opts, status) {
+  const mediaConfig = resolveMediaConfig(opts, status);
+  const picked = mediaConfig.imageProvider;
   if (!picked) {
     console.log("\n▶ Art preview: skipped (no live image provider key detected)");
     return true;
   }
-  const modelMap = {
-    runware: "google:4@1",
-    google: "gemini-3.1-flash-image-preview",
-    openrouter: "google/gemini-2.5-flash-image",
-    openai: "gpt-image-1",
-    fal: "fal-ai/flux/schnell",
-  };
+  const model = mediaConfig.imageModel;
   const envKey = getEnvKeyForProvider(picked);
-  console.log(`\n▶ Art preview: ${picked} / ${modelMap[picked]}`);
+  console.log(`\n▶ Art preview: ${picked} / ${model}`);
   const result = await runStep("preview-art", async () => {
     const { res, json, text } = await fetchJson(
       baseUrl,
@@ -608,23 +1081,30 @@ async function runOptionalArtCheck(baseUrl, jar, status) {
             mood: "mysterious",
           },
           modelConfig: {
-            ...makeModelConfig("mock", { models: DEFAULT_MODELS }),
+            ...makeModelConfig("mock", { ...opts, withArt: false, withVoice: false }),
             imageProvider: picked,
-            imageModel: modelMap[picked],
+            imageModel: model,
           },
         }),
       }
     );
     if (!res.ok) throw new Error(buildClientError(res, json, text));
     if (!json?.url) throw new Error("Missing image url.");
-    return "image returned";
+    const asset = await fetchAssetBytes(baseUrl, jar, json.url, "image/", 4096);
+    return `${asset.contentType}, ${asset.sizeKb}`;
   });
   return result.ok;
 }
 
-async function runOptionalVoiceCheck(baseUrl, jar) {
-  const envKey = getEnvKeyForProvider("fish");
-  console.log("\n▶ Voice preview: fish / s3-pro-free ($0 dev tier)");
+async function runOptionalVoiceCheck(baseUrl, jar, opts, status) {
+  const mediaConfig = resolveMediaConfig(opts, status);
+  const provider = mediaConfig.voiceProvider;
+  if (!provider || provider === "off") {
+    console.log("\n▶ Voice preview: skipped (no live voice provider key detected)");
+    return true;
+  }
+  const envKey = getEnvKeyForProvider(provider);
+  console.log(`\n▶ Voice preview: ${provider} / ${mediaConfig.voiceModel || "default"}`);
   const result = await runStep("voice-preview", async () => {
     const res = await fetch(`${baseUrl}/api/voice/preview`, {
       method: "POST",
@@ -633,9 +1113,9 @@ async function runOptionalVoiceCheck(baseUrl, jar) {
         ...(envKey ? { "x-loom-voice-key": envKey } : {}),
       }),
       body: JSON.stringify({
-        voiceProvider: "fish",
-        voiceModel: "s3-pro-free",
-        voiceId: "",
+        voiceProvider: provider,
+        voiceModel: mediaConfig.voiceModel || "s3-pro-free",
+        voiceId: mediaConfig.voiceId || "",
       }),
     });
     jar.ingest(res);
@@ -662,6 +1142,28 @@ async function runOptionalVoiceCheck(baseUrl, jar) {
   return result.ok;
 }
 
+function printUsageDelta(before, after) {
+  if (!after) return;
+  const base = before || {
+    calls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    images: 0,
+    characters: 0,
+    costUsd: 0,
+  };
+  const dCalls = (after.calls ?? 0) - (base.calls ?? 0);
+  const dIn = (after.inputTokens ?? 0) - (base.inputTokens ?? 0);
+  const dOut = (after.outputTokens ?? 0) - (base.outputTokens ?? 0);
+  const dImages = (after.images ?? 0) - (base.images ?? 0);
+  const dChars = (after.characters ?? 0) - (base.characters ?? 0);
+  const dCost = (after.costUsd ?? 0) - (base.costUsd ?? 0);
+  console.log("\n▶ Usage & Spend Delta");
+  console.log(
+    `  calls=+${dCalls}  in=+${dIn} tok  out=+${dOut} tok  images=+${dImages}  voice=+${dChars} chars  estCost=+${formatUsd(dCost)}`
+  );
+}
+
 async function main() {
   loadDotEnvLocal();
   const opts = parseArgs(process.argv.slice(2));
@@ -672,18 +1174,13 @@ async function main() {
 
   let targetProviders;
   if (opts.providers === "auto") {
-    targetProviders = LIVE_TEXT_PROVIDERS.filter(
-      (p) =>
-        Boolean(getEnvKeyForProvider(p)) ||
-        Boolean(status.configuredProviders?.[p]) ||
-        Boolean(status.profileKeys?.[p])
-    );
+    targetProviders = LIVE_TEXT_PROVIDERS.filter((p) => hasProviderKey(p, status));
     if (targetProviders.length === 0) {
       console.error(
         "\nNo live text provider keys detected under --providers auto."
       );
       console.error(
-        "Either run with --providers mock, add keys to .env.local (e.g. GOOGLE_GENERATIVE_AI_API_KEY / CUSTOM_OPENAI_API_KEY), or set LOOM_TEST_EMAIL + LOOM_TEST_PASSWORD against a cloud deployment."
+        "Either run with --providers mock, save keys in local Settings -> API Keys, add keys to .env.local, or set LOOM_TEST_EMAIL + LOOM_TEST_PASSWORD against a cloud deployment."
       );
       process.exit(1);
     }
@@ -694,26 +1191,27 @@ async function main() {
       .filter(Boolean);
   }
 
+  const beforeUsage = await fetchUsageAllTime(opts.baseUrl, jar);
+  const usingLiveText = targetProviders.some((p) => p !== "mock");
+
   let overallOk = true;
   for (const provider of targetProviders) {
-    const ok = await runProviderPipeline(opts.baseUrl, jar, provider, opts);
+    const ok = await runProviderPipeline(opts.baseUrl, jar, provider, opts, status);
     if (!ok) overallOk = false;
   }
 
-  if (opts.withArt) {
-    const artOk = await runOptionalArtCheck(opts.baseUrl, jar, status);
+  if (opts.withArt && !usingLiveText) {
+    const artOk = await runOptionalArtCheck(opts.baseUrl, jar, opts, status);
     if (!artOk) overallOk = false;
   }
 
-  const hasFishKey =
-    Boolean(getEnvKeyForProvider("fish")) ||
-    Boolean(status.configuredProviders?.fish) ||
-    Boolean(status.profileKeys?.fish);
-  const usingLiveText = targetProviders.some((p) => p !== "mock");
-  if (opts.withVoice || (usingLiveText && hasFishKey)) {
-    const voiceOk = await runOptionalVoiceCheck(opts.baseUrl, jar);
+  if (opts.withVoice && !usingLiveText) {
+    const voiceOk = await runOptionalVoiceCheck(opts.baseUrl, jar, opts, status);
     if (!voiceOk) overallOk = false;
   }
+
+  const afterUsage = await fetchUsageAllTime(opts.baseUrl, jar);
+  printUsageDelta(beforeUsage, afterUsage);
 
   console.log(
     overallOk

@@ -364,6 +364,11 @@ export const IMAGE_PROVIDERS: ImageProviderMeta[] = [
         note: "Fast, cost-effective scene art",
       },
       {
+        id: "gemini-3.1-flash-lite-image",
+        label: "Nano Banana 2 Lite",
+        note: "Cheapest active Google image ($0.034 / 1K image)",
+      },
+      {
         id: "gemini-3.1-flash-image-preview",
         label: "Gemini 3.1 Flash Image",
         note: "Flash-tier native image generation",

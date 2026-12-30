@@ -96,6 +96,7 @@ export async function POST(
         return NextResponse.json({
           url: `/api/assets/${id}/${candidateKey}`,
           voiceId,
+          model: effectiveConfig.voiceModel || "",
           cached: true,
         });
       }
@@ -103,7 +104,7 @@ export async function POST(
   }
 
   try {
-    const { bytes, contentType, ext, usage } = await synthesizeSpeech({
+    const { bytes, contentType, ext, modelUsed, usage } = await synthesizeSpeech({
       provider,
       model: effectiveConfig.voiceModel || "",
       voiceId,
@@ -115,11 +116,12 @@ export async function POST(
 
     const fileKey = `audio_${hash}.${ext}`;
     const url = await store.saveAsset(id, fileKey, bytes, contentType);
+    const recordedModel = modelUsed || effectiveConfig.voiceModel || "";
 
     try {
       const { costUsd, costSource } = estimateVoiceCostUsd({
         provider,
-        model: effectiveConfig.voiceModel || "",
+        model: recordedModel,
         characters: parsed.data.text.length,
         inputTokens: usage?.inputTokens,
         outputTokens: usage?.outputTokens,
@@ -131,7 +133,7 @@ export async function POST(
         kind: "voice",
         operation: parsed.data.speakerType,
         provider,
-        model: effectiveConfig.voiceModel || "",
+        model: recordedModel,
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,
         cachedInputTokens: 0,
@@ -145,7 +147,7 @@ export async function POST(
       // Telemetry failures must never block audio playback.
     }
 
-    return NextResponse.json({ url, voiceId, cached: false });
+    return NextResponse.json({ url, voiceId, model: recordedModel, cached: false });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {
       return NextResponse.json({ error: err.message }, { status: 400 });

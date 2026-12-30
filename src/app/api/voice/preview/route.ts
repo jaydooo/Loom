@@ -46,7 +46,7 @@ export async function POST(request: Request) {
   const sampleText = parsed.data.text?.trim() || DEFAULT_PREVIEW_LINE;
 
   try {
-    const { bytes, contentType, usage } = await synthesizeSpeech({
+    const { bytes, contentType, modelUsed, usage } = await synthesizeSpeech({
       provider,
       model: effectiveModel,
       voiceId: parsed.data.voiceId?.trim() ?? "",
@@ -54,11 +54,12 @@ export async function POST(request: Request) {
       apiKey: apiKeyOverride,
       customBaseUrl: parsed.data.voiceBaseUrl,
     });
+    const recordedModel = modelUsed || effectiveModel;
 
     try {
       const { costUsd, costSource } = estimateVoiceCostUsd({
         provider,
-        model: effectiveModel,
+        model: recordedModel,
         characters: sampleText.length,
         inputTokens: usage?.inputTokens,
         outputTokens: usage?.outputTokens,
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
         kind: "voice",
         operation: "preview",
         provider,
-        model: effectiveModel,
+        model: recordedModel,
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,
         cachedInputTokens: 0,
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
       headers: {
         "Content-Type": contentType,
         "Cache-Control": "no-store",
+        "x-loom-voice-model": recordedModel,
       },
     });
   } catch (err) {

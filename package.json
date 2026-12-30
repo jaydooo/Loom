@@ -7,7 +7,9 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "tsc --noEmit",
-    "test:live": "node scripts/live-smoke.mjs"
+    "test:live": "node scripts/live-smoke.mjs",
+    "test:precommit": "node scripts/live-smoke.mjs --providers google --model google=gemini-3.1-flash-lite --image-provider google --image-model gemini-3.1-flash-lite-image --voice-provider fish --voice-model s3-pro-free --turns 3 --with-art --with-voice",
+    "test:precommit:full-art": "node scripts/live-smoke.mjs --providers google --model google=gemini-3.1-flash-lite --image-provider google --image-model gemini-3.1-flash-lite-image --voice-provider fish --voice-model s3-pro-free --turns 3 --full-art --with-voice"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.129",

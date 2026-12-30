@@ -11,6 +11,68 @@ import {
 } from "./providers";
 
 const VOICE_TIMEOUT_MS = 25_000;
+const FISH_FREE_PRIMARY_TIMEOUT_MS = 10_000;
+
+async function requestFishTts(
+  key: string,
+  effectiveModel: string,
+  voiceId: string,
+  text: string,
+  timeoutMs: number
+): Promise<{ bytes: Buffer; contentType: string; ext: string }> {
+  const res = await fetch("https://api.fish.audio/v1/tts", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      model: effectiveModel,
+    },
+    body: JSON.stringify({
+      text,
+      format: "mp3",
+      ...(voiceId ? { reference_id: voiceId } : {}),
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const upstream = await readUpstreamError(res, key);
+    let detail = upstream;
+    if (res.status === 429 && /-free\b/i.test(effectiveModel)) {
+      detail +=
+        " (Fish Audio free-tier fair-use rate limit — wait a moment or switch model to s3-pro)";
+    } else if (res.status === 401 || res.status === 403) {
+      detail += " (Check your FISH_AUDIO_API_KEY in Settings)";
+    }
+    const err = new Error(`Fish Audio TTS failed: ${detail}`) as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = res.status;
+    throw err;
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length === 0) {
+    throw new Error("Fish Audio TTS returned empty audio.");
+  }
+  return { bytes, ...detectAudioMimeAndExt(bytes, res.headers.get("content-type")) };
+}
+
+function isTransientFishError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const status = (err as { statusCode?: number }).statusCode;
+  if (status === 401 || status === 403) return false;
+  if (status === 429 || (typeof status === "number" && status >= 500)) {
+    return true;
+  }
+  if (typeof status === "number") return false;
+  return (
+    err.name === "TimeoutError" ||
+    err.name === "AbortError" ||
+    err.name === "TypeError" ||
+    /\b(timeout|aborted|fetch failed|network|econnreset|etimedout)\b/i.test(
+      err.message
+    )
+  );
+}
 
 function redactSecret(message: string, secret?: string): string {
   const trimmed = secret?.trim();
@@ -211,6 +273,7 @@ export async function synthesizeSpeech(params: {
   bytes: Buffer;
   contentType: string;
   ext: string;
+  modelUsed: string;
   usage?: { inputTokens?: number; outputTokens?: number };
 }> {
   const { provider, text } = params;
@@ -241,42 +304,54 @@ export async function synthesizeSpeech(params: {
       throw new Error(`ElevenLabs TTS failed: ${await readUpstreamError(res, key)}`);
     }
     const bytes = Buffer.from(await res.arrayBuffer());
-    return { bytes, contentType: "audio/mpeg", ext: "mp3" };
+    return {
+      bytes,
+      contentType: "audio/mpeg",
+      ext: "mp3",
+      modelUsed: model || "eleven_flash_v2_5",
+    };
   }
 
   if (provider === "fish") {
     const key = getFishAudioApiKey(params.apiKey);
     const effectiveModel = model || "s3-pro-free";
-    const res = await fetch("https://api.fish.audio/v1/tts", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        model: effectiveModel,
-      },
-      body: JSON.stringify({
-        text,
-        format: "mp3",
-        ...(voiceId ? { reference_id: voiceId } : {}),
-      }),
-      signal: AbortSignal.timeout(VOICE_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      const upstream = await readUpstreamError(res, key);
-      let detail = upstream;
-      if (res.status === 429 && /-free\b/i.test(effectiveModel)) {
-        detail +=
-          " (Fish Audio free-tier fair-use rate limit — wait a moment or switch model to s3-pro)";
-      } else if (res.status === 401 || res.status === 403) {
-        detail += " (Check your FISH_AUDIO_API_KEY in Settings)";
+    if (effectiveModel === "s3-pro-free") {
+      try {
+        const audio = await requestFishTts(
+          key,
+          "s3-pro-free",
+          voiceId,
+          text,
+          FISH_FREE_PRIMARY_TIMEOUT_MS
+        );
+        return { ...audio, modelUsed: "s3-pro-free" };
+      } catch (err) {
+        if (!isTransientFishError(err)) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          "[voice] Fish s3-pro-free failed/timed out; falling back to free s2.1-pro-free:",
+          msg
+        );
+        const fallbackAudio = await requestFishTts(
+          key,
+          "s2.1-pro-free",
+          voiceId,
+          text,
+          VOICE_TIMEOUT_MS
+        );
+        return { ...fallbackAudio, modelUsed: "s2.1-pro-free" };
       }
-      throw new Error(`Fish Audio TTS failed: ${detail}`);
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length === 0) {
-      throw new Error("Fish Audio TTS returned empty audio.");
-    }
-    return { bytes, ...detectAudioMimeAndExt(bytes, res.headers.get("content-type")) };
+    const audio = await requestFishTts(
+      key,
+      effectiveModel,
+      voiceId,
+      text,
+      VOICE_TIMEOUT_MS
+    );
+    return { ...audio, modelUsed: effectiveModel };
   }
 
   if (provider === "google") {
@@ -353,6 +428,7 @@ export async function synthesizeSpeech(params: {
       bytes: wavBytes,
       contentType: "audio/wav",
       ext: "wav",
+      modelUsed: effectiveModel,
       ...(usage ? { usage } : {}),
     };
   }
@@ -378,7 +454,7 @@ export async function synthesizeSpeech(params: {
     }
     const bytes = Buffer.from(await res.arrayBuffer());
     const detected = detectAudioMimeAndExt(bytes, res.headers.get("content-type"));
-    return { bytes, ...detected };
+    return { bytes, ...detected, modelUsed: model || "hexgrad/Kokoro-82M" };
   }
 
   // Custom OpenAI-compatible /audio/speech endpoint
@@ -403,5 +479,5 @@ export async function synthesizeSpeech(params: {
   }
   const bytes = Buffer.from(await res.arrayBuffer());
   const detected = detectAudioMimeAndExt(bytes, res.headers.get("content-type"));
-  return { bytes, ...detected };
+  return { bytes, ...detected, modelUsed: model || "kokoro" };
 }
