@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { resolveNodeLocationLabel } from "@/lib/game/world-lineage";
 import type {
   Story,
   StoryNode,
@@ -94,7 +95,7 @@ export function StoryTreeModal({
         {allNodes.map((node) => {
           const isCurrent = node.id === story.currentNodeId;
           const isVisited = visitedSet.has(node.id);
-          const loc = story.locations[node.locationId];
+          const locLabel = resolveNodeLocationLabel(story, node);
           const indentPx = Math.min(node.depth, 4) * 14;
 
           return (
@@ -125,7 +126,7 @@ export function StoryTreeModal({
                       T{String(node.depth + 1).padStart(2, "0")}
                     </span>
                     <span
-                      className={`font-display text-lg uppercase tracking-[0.06em] ${
+                      className={`break-words font-display text-lg uppercase tracking-[0.06em] ${
                         isCurrent
                           ? "font-semibold text-[#faf4e8]"
                           : isVisited
@@ -147,13 +148,13 @@ export function StoryTreeModal({
                   </div>
 
                   {node.fromChoiceLabel ? (
-                    <p className="loom-prose font-serif text-sm italic text-[#d9c7a4]/90">
+                    <p className="loom-prose break-words font-serif text-sm italic text-[#d9c7a4]/90">
                       &ldquo;{node.fromChoiceLabel}&rdquo;
                     </p>
                   ) : null}
 
-                  <p className="font-mono text-[0.66rem] uppercase tracking-[0.1em] text-[#8a8174]">
-                    {loc?.name ?? node.locationId} · {node.generatedBy}
+                  <p className="break-words font-mono text-[0.66rem] uppercase tracking-[0.1em] text-[#8a8174]">
+                    {locLabel} · {node.generatedBy}
                   </p>
                 </div>
 

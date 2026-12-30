@@ -3,7 +3,11 @@ import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { CreateStorySchema } from "@/lib/game/schema";
 import { computeLoadoutSignature } from "@/lib/game/protagonist";
-import type { Story } from "@/lib/game/types";
+import {
+  computeVisualPromptHash,
+  computeVoicePromptHash,
+} from "@/lib/game/world-lineage";
+import type { Story, StoryArtCache } from "@/lib/game/types";
 import { generateOpening } from "@/lib/ai/story-generator";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
@@ -310,6 +314,36 @@ export async function POST(request: Request) {
           })
         : opening.characters;
 
+    const artCache: StoryArtCache = {};
+    if (startLoc?.imageUrl) {
+      artCache.locations = {
+        [startLoc.id]: {
+          url: startLoc.imageUrl,
+          promptHash: computeVisualPromptHash(startLoc.visualPrompt),
+        },
+      };
+    }
+    if (firstChar && firstChar.portraits[firstExpr]) {
+      artCache.portraits = {
+        [firstChar.id]: {
+          [firstExpr]: {
+            url: firstChar.portraits[firstExpr]!,
+            promptHash: computeVisualPromptHash(firstChar.visualPrompt),
+          },
+        },
+      };
+    }
+    for (const voice of opening.voices) {
+      if (!voice.portraitUrl) continue;
+      artCache.voices = {
+        ...(artCache.voices ?? {}),
+        [voice.id]: {
+          url: voice.portraitUrl,
+          promptHash: computeVoicePromptHash(voice),
+        },
+      };
+    }
+
     const story: Story = {
       id: storyId,
       title,
@@ -326,9 +360,15 @@ export async function POST(request: Request) {
       characters: castCharacters,
       locations: opening.locations,
       nodes: {
-        [opening.rootNode.id]: opening.rootNode,
+        [opening.rootNode.id]: {
+          ...opening.rootNode,
+          isDraft: false,
+          committedAt: now,
+        },
       },
       visitedNodeIds: [opening.rootNode.id],
+      branchProvenanceVersion: 2,
+      artCache,
     };
 
     const created = await store.createStory(story, auth.user.id);

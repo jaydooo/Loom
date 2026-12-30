@@ -43,11 +43,12 @@ import {
   VOICE_PALETTE,
   inferVoiceForTone,
   normalizeStoryVoices,
-  resolveStoryVoices,
   slugifyVoiceId,
 } from "../game/voices";
+import { resolveActiveWorld } from "../game/world-lineage";
 import type {
   ArtVibeCandidate,
+  BranchDiscoveries,
   CharacterConceptOption,
   CharacterProfile,
   CheckDifficultyLabel,
@@ -1622,6 +1623,7 @@ export async function generateOpening(
       text: v.text.trim(),
     }));
 
+  const createdAt = new Date().toISOString();
   const rootNode: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
     parentNodeId: null,
@@ -1638,8 +1640,10 @@ export async function generateOpening(
     statePatch: mergedOpeningPatch,
     stateSnapshot,
     memorySummary: data.memorySummary,
-    createdAt: new Date().toISOString(),
+    createdAt,
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
+    isDraft: false,
+    committedAt: createdAt,
   };
 
   return { voices, protagonist, characters, locations, rootNode, usage };
@@ -1651,6 +1655,83 @@ export interface GeneratedBeatResult {
   newLocations: Record<string, LocationProfile>;
   newVoices?: StoryVoice[];
   usage?: TextUsageMetrics;
+}
+
+export interface RawDiscoveryCharacter {
+  id: string;
+  name: string;
+  role: string;
+  bio: string;
+  visualPrompt: string;
+  accentColor: string;
+  voiceGender: "female" | "male" | "androgynous";
+  voiceAge: "young" | "adult" | "middle" | "older";
+  voiceTimbre: string;
+}
+
+export interface RawDiscoveryLocation {
+  id: string;
+  name: string;
+  description: string;
+  visualPrompt: string;
+  moodColor: string;
+}
+
+export function sanitizeBranchDiscoveries(
+  parentWorld: {
+    characters: Record<string, CharacterProfile>;
+    locations: Record<string, LocationProfile>;
+  },
+  rawCharacters: RawDiscoveryCharacter[] = [],
+  rawLocations: RawDiscoveryLocation[] = []
+): {
+  newCharacters: Record<string, CharacterProfile>;
+  newLocations: Record<string, LocationProfile>;
+} {
+  const newCharacters: Record<string, CharacterProfile> = {};
+  for (const c of rawCharacters) {
+    const trimmedId = (c.id ?? "").trim();
+    const trimmedName = (c.name ?? "").trim();
+    const cleanId =
+      trimmedId || (trimmedName ? slugifyVoiceId(trimmedName) : "");
+    if (!cleanId) continue;
+    if (parentWorld.characters[cleanId] || newCharacters[cleanId]) continue;
+
+    newCharacters[cleanId] = {
+      id: cleanId,
+      name: clampText(trimmedName, 120, cleanId),
+      role: clampText(c.role, 160, "Contact"),
+      bio: clampText(c.bio, 800, ""),
+      visualPrompt: clampText(c.visualPrompt, 1200, trimmedName || cleanId),
+      accentColor: normalizeHexColor(c.accentColor),
+      portraits: {},
+      voiceProfile: {
+        gender: c.voiceGender,
+        age: c.voiceAge,
+        timbre: clampText(c.voiceTimbre, 120, "clear measured"),
+      },
+    };
+  }
+
+  const newLocations: Record<string, LocationProfile> = {};
+  for (const loc of rawLocations) {
+    const trimmedId = (loc.id ?? "").trim();
+    const trimmedName = (loc.name ?? "").trim();
+    const cleanId =
+      trimmedId || (trimmedName ? slugifyVoiceId(trimmedName) : "");
+    if (!cleanId) continue;
+    if (parentWorld.locations[cleanId] || newLocations[cleanId]) continue;
+
+    newLocations[cleanId] = {
+      id: cleanId,
+      name: clampText(trimmedName, 120, cleanId),
+      description: clampText(loc.description, 1000, ""),
+      visualPrompt: clampText(loc.visualPrompt, 1200, trimmedName || cleanId),
+      moodColor: normalizeHexColor(loc.moodColor),
+    };
+  }
+
+  return { newCharacters, newLocations };
 }
 
 export async function generateBeat(
@@ -1706,52 +1787,31 @@ export async function generateBeat(
     abortSignal,
   });
 
-  const newCharacters: Record<string, CharacterProfile> = {};
-  for (const c of data.newCharacters ?? []) {
-    if (!story.characters[c.id]) {
-      newCharacters[c.id] = {
-        id: c.id,
-        name: c.name,
-        role: c.role,
-        bio: c.bio,
-        visualPrompt: c.visualPrompt,
-        accentColor: normalizeHexColor(c.accentColor),
-        portraits: {},
-        voiceProfile: {
-          gender: c.voiceGender,
-          age: c.voiceAge,
-          timbre: clampText(c.voiceTimbre, 120, "clear measured"),
-        },
-      };
-    }
-  }
+  const parentWorld = resolveActiveWorld(story, parentNode.id);
 
-  const newLocations: Record<string, LocationProfile> = {};
-  for (const loc of data.newLocations ?? []) {
-    if (!story.locations[loc.id]) {
-      newLocations[loc.id] = {
-        id: loc.id,
-        name: loc.name,
-        description: loc.description,
-        visualPrompt: loc.visualPrompt,
-        moodColor: normalizeHexColor(loc.moodColor),
-      };
-    }
-  }
+  const { newCharacters, newLocations } = sanitizeBranchDiscoveries(
+    parentWorld,
+    data.newCharacters ?? [],
+    data.newLocations ?? []
+  );
 
-  const knownCharacters = { ...story.characters, ...newCharacters };
-  const knownLocations = { ...story.locations, ...newLocations };
+  const knownCharacters = { ...parentWorld.characters, ...newCharacters };
+  const knownLocations = { ...parentWorld.locations, ...newLocations };
   const fallbackCharId = Object.keys(knownCharacters)[0] ?? "narrator";
-  const resolvedLocationId = knownLocations[data.locationId]
-    ? data.locationId
+  const requestedLocId = (data.locationId ?? "").trim();
+  const resolvedLocationId = knownLocations[requestedLocId]
+    ? requestedLocId
     : parentNode.locationId;
 
-  const dialogue = data.dialogue.map((line) => ({
-    ...line,
-    speakerId: knownCharacters[line.speakerId] ? line.speakerId : fallbackCharId,
-  }));
+  const dialogue = data.dialogue.map((line) => {
+    const speakerId = (line.speakerId ?? "").trim();
+    return {
+      ...line,
+      speakerId: knownCharacters[speakerId] ? speakerId : fallbackCharId,
+    };
+  });
 
-  const existingVoices = resolveStoryVoices(story);
+  const existingVoices = parentWorld.voices;
   const existingVoiceIds = new Set(existingVoices.map((v) => v.id));
   const rawNewVoices =
     existingVoices.length < 10
@@ -1785,6 +1845,17 @@ export async function generateBeat(
       text: v.text.trim(),
     }));
 
+  const discoveries: BranchDiscoveries = {};
+  if (Object.keys(newCharacters).length > 0) {
+    discoveries.characters = newCharacters;
+  }
+  if (Object.keys(newLocations).length > 0) {
+    discoveries.locations = newLocations;
+  }
+  if (newVoices.length > 0) {
+    discoveries.voices = newVoices;
+  }
+
   const node: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
     parentNodeId: parentNode.id,
@@ -1804,6 +1875,9 @@ export async function generateBeat(
     memorySummary: data.memorySummary,
     createdAt: new Date().toISOString(),
     generatedBy: `${modelConfig.textProvider}/${modelConfig.textModel}`,
+    isDraft: true,
+    committedAt: null,
+    ...(Object.keys(discoveries).length > 0 ? { discoveries } : {}),
   };
 
   return {

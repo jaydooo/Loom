@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { PatchStorySchema } from "@/lib/game/schema";
+import { projectStoryForClient } from "@/lib/game/world-lineage";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +22,10 @@ export async function GET(
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
 
-  return NextResponse.json({ backend: store.backend, story });
+  return NextResponse.json({
+    backend: store.backend,
+    story: projectStoryForClient(story),
+  });
 }
 
 export async function PATCH(

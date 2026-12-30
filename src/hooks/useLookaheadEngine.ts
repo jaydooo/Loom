@@ -3,33 +3,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
 import { isCachedBranchStaleForChecksMode } from "@/lib/game/checks";
+import { isNodeCommitted } from "@/lib/game/world-lineage";
 import type {
-  CharacterProfile,
-  LocationProfile,
+  CheckRollResult,
+  CommitMode,
   ModelConfig,
   Story,
   StoryNode,
-  StoryVoice,
 } from "@/lib/game/types";
 
 export type BranchStatus = "idle" | "generating" | "ready" | "error";
 
 export interface BranchState {
   status: BranchStatus;
-  node?: StoryNode;
-  newCharacters?: Record<string, CharacterProfile>;
-  newLocations?: Record<string, LocationProfile>;
-  newVoices?: StoryVoice[];
+  nodeId?: string;
+  checkResult?: CheckRollResult;
   error?: string;
   durationMs?: number;
   cached?: boolean;
 }
 
 interface PrefetchPayload {
-  node: StoryNode;
-  newCharacters?: Record<string, CharacterProfile>;
-  newLocations?: Record<string, LocationProfile>;
-  newVoices?: StoryVoice[];
+  nodeId?: string;
+  parentNodeId?: string;
+  choiceId?: string;
+  checkResult?: CheckRollResult;
   cached?: boolean;
   error?: string;
 }
@@ -38,15 +36,14 @@ interface UseLookaheadEngineOptions {
   story: Story | null;
   currentNode: StoryNode | null;
   modelConfig: ModelConfig | null;
-  onAdvance: (
-    nextNode: StoryNode,
-    newCharacters?: Record<string, CharacterProfile>,
-    newLocations?: Record<string, LocationProfile>,
-    newVoices?: StoryVoice[]
-  ) => void;
+  onCommitChoice: (params: {
+    nodeId: string;
+    mode: CommitMode;
+    expectedParentNodeId: string;
+  }) => Promise<void>;
 }
 
-function findCachedChild(
+function findCommittedChild(
   story: Story,
   parentNodeId: string,
   choiceId: string,
@@ -54,7 +51,9 @@ function findCachedChild(
 ): StoryNode | undefined {
   const existing = Object.values(story.nodes).find(
     (node) =>
-      node.parentNodeId === parentNodeId && node.fromChoiceId === choiceId
+      node.parentNodeId === parentNodeId &&
+      node.fromChoiceId === choiceId &&
+      isNodeCommitted(story, node)
   );
   if (!existing) return undefined;
   if (
@@ -73,7 +72,7 @@ export function useLookaheadEngine({
   story,
   currentNode,
   modelConfig,
-  onAdvance,
+  onCommitChoice,
 }: UseLookaheadEngineOptions) {
   const [branchMap, setBranchMap] = useState<Record<string, BranchState>>({});
   const [pendingChoiceId, setPendingChoiceId] = useState<string | null>(null);
@@ -84,6 +83,7 @@ export function useLookaheadEngine({
     new Map()
   );
   const pendingChoiceRef = useRef<string | null>(null);
+  const committingRef = useRef(false);
   const activeNodeIdRef = useRef<string | null>(null);
   const branchMapRef = useRef<Record<string, BranchState>>({});
 
@@ -147,7 +147,7 @@ export function useLookaheadEngine({
           });
 
           const data = (await response.json()) as PrefetchPayload;
-          if (!response.ok) {
+          if (!response.ok || !data.nodeId) {
             throw new Error(data.error || `Request failed (${response.status})`);
           }
 
@@ -161,10 +161,8 @@ export function useLookaheadEngine({
             ...prev,
             [choiceId]: {
               status: "ready",
-              node: data.node,
-              newCharacters: data.newCharacters,
-              newLocations: data.newLocations,
-              newVoices: data.newVoices,
+              nodeId: data.nodeId,
+              checkResult: data.checkResult,
               durationMs,
               cached: data.cached,
             },
@@ -214,6 +212,7 @@ export function useLookaheadEngine({
   useEffect(() => {
     abortAllExcept();
     setPendingChoiceId(null);
+    committingRef.current = false;
 
     if (!story || !currentNode || !modelConfig) {
       setBranchMap({});
@@ -225,7 +224,7 @@ export function useLookaheadEngine({
 
     const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
     for (const choice of currentNode.choices) {
-      const existing = findCachedChild(
+      const existing = findCommittedChild(
         story,
         currentNode.id,
         choice.id,
@@ -234,7 +233,8 @@ export function useLookaheadEngine({
       if (existing) {
         initial[choice.id] = {
           status: "ready",
-          node: existing,
+          nodeId: existing.id,
+          checkResult: existing.checkResult,
           durationMs: 0,
           cached: true,
         };
@@ -253,58 +253,65 @@ export function useLookaheadEngine({
     return () => {
       abortAllExcept();
     };
-    // Intentionally keyed on currentNode.id so story node insertions from prefetch don't restart loops.
+    // Intentionally keyed on currentNode.id so state updates don't restart lookahead loops.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [story?.id, currentNode?.id]);
 
   const selectChoice = useCallback(
     async (choiceId: string) => {
-      if (!story || !currentNode) return;
+      if (!story || !currentNode || committingRef.current) return;
 
       // Cancel all sibling branches immediately to save tokens & latency.
       abortAllExcept(choiceId);
 
+      const parentNodeId = currentNode.id;
+      let targetNodeId: string | undefined;
+
       const currentState = branchMapRef.current[choiceId];
-      if (currentState?.status === "ready" && currentState.node) {
-        setPendingChoiceId(null);
-        onAdvance(
-          currentState.node,
-          currentState.newCharacters,
-          currentState.newLocations,
-          currentState.newVoices
+      if (currentState?.status === "ready" && currentState.nodeId) {
+        targetNodeId = currentState.nodeId;
+      } else {
+        const committedInStory = findCommittedChild(
+          story,
+          parentNodeId,
+          choiceId,
+          modelConfig?.enableSkillChecks ?? true
         );
-        return;
+        if (committedInStory) {
+          targetNodeId = committedInStory.id;
+        }
       }
 
-      const cachedInStory = findCachedChild(
-        story,
-        currentNode.id,
-        choiceId,
-        modelConfig?.enableSkillChecks ?? true
-      );
-      if (cachedInStory) {
-        setPendingChoiceId(null);
-        onAdvance(cachedInStory);
-        return;
-      }
-
+      committingRef.current = true;
       setPendingChoiceId(choiceId);
-      const inFlight =
-        promisesRef.current.get(choiceId) ??
-        startPrefetch(choiceId, currentNode.id);
+      try {
+        if (!targetNodeId) {
+          const inFlight =
+            promisesRef.current.get(choiceId) ??
+            startPrefetch(choiceId, parentNodeId);
+          const result = await inFlight;
+          if (
+            !result?.nodeId ||
+            activeNodeIdRef.current !== parentNodeId
+          ) {
+            return;
+          }
+          targetNodeId = result.nodeId;
+        }
 
-      const result = await inFlight;
-      if (result && result.node && activeNodeIdRef.current === currentNode.id) {
+        if (activeNodeIdRef.current !== parentNodeId) return;
+
+        await onCommitChoice({
+          nodeId: targetNodeId,
+          mode: "advance",
+          expectedParentNodeId: parentNodeId,
+        });
+      } finally {
+        committingRef.current = false;
         setPendingChoiceId(null);
-        onAdvance(
-          result.node,
-          result.newCharacters,
-          result.newLocations,
-          result.newVoices
-        );
       }
     },
-    [story, currentNode, abortAllExcept, onAdvance, startPrefetch]
+    [story, currentNode, modelConfig, abortAllExcept, onCommitChoice, startPrefetch]
   );
 
   const retryFailed = useCallback(() => {
@@ -327,24 +334,48 @@ export function useLookaheadEngine({
 
   const regenerateBranches = useCallback(
     (configOverride?: ModelConfig) => {
-      if (!currentNode) return;
+      if (!story || !currentNode) return;
       abortAllExcept();
       setPendingChoiceId(null);
+      committingRef.current = false;
 
+      const effectiveEnableChecks =
+        configOverride?.enableSkillChecks ??
+        modelConfig?.enableSkillChecks ??
+        true;
       const nextState: Record<string, BranchState> = {};
+      const toFetch: string[] = [];
+
       for (const choice of currentNode.choices) {
-        nextState[choice.id] = { status: "generating" };
+        const existing = findCommittedChild(
+          story,
+          currentNode.id,
+          choice.id,
+          effectiveEnableChecks
+        );
+        if (existing) {
+          nextState[choice.id] = {
+            status: "ready",
+            nodeId: existing.id,
+            checkResult: existing.checkResult,
+            durationMs: 0,
+            cached: true,
+          };
+        } else {
+          nextState[choice.id] = { status: "generating" };
+          toFetch.push(choice.id);
+        }
       }
       setBranchMap(nextState);
 
-      for (const choice of currentNode.choices) {
-        void startPrefetch(choice.id, currentNode.id, {
+      for (const choiceId of toFetch) {
+        void startPrefetch(choiceId, currentNode.id, {
           force: true,
           configOverride,
         });
       }
     },
-    [currentNode, abortAllExcept, startPrefetch]
+    [story, currentNode, modelConfig, abortAllExcept, startPrefetch]
   );
 
   return {

@@ -4,6 +4,8 @@ import type {
   AssetTarget,
   CharacterProfile,
   CharacterVoiceProfile,
+  CommitMode,
+  CommitNodeResult,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
@@ -31,20 +33,21 @@ export interface StoryStore {
   listStories(userId?: string): Promise<StorySummary[]>;
   getStory(id: string, userId?: string): Promise<Story | null>;
   createStory(story: Story, userId?: string): Promise<Story>;
-  upsertNodeAndRegistries(
+  saveDraftNode(
     storyId: string,
     node: StoryNode,
-    newCharacters?: Record<string, CharacterProfile>,
-    newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    userId?: string,
-    newVoices?: StoryVoice[]
-  ): Promise<StoryNode | null>;
-  updateCursor(
-    storyId: string,
-    nodeId: string,
     userId?: string
-  ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null>;
+  ): Promise<StoryNode | null>;
+  commitNode(
+    storyId: string,
+    params: {
+      nodeId: string;
+      mode: CommitMode;
+      expectedParentNodeId?: string;
+    },
+    userId?: string
+  ): Promise<CommitNodeResult>;
   updateModelConfig(
     storyId: string,
     modelConfig: ModelConfig,

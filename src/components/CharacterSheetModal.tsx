@@ -1380,9 +1380,9 @@ export function CharacterSheetModal({
                 </section>
               ) : null}
 
-              <div className="grid gap-12 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-12 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
                 {/* Left: Unboxed Hairline Inventory Ledger */}
-                <section className="space-y-3">
+                <section className="min-w-0 space-y-3">
                   <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
                     Inventory ({allOwnedItems.length})
                   </h2>
@@ -1502,7 +1502,7 @@ export function CharacterSheetModal({
                 </section>
 
                 {/* Right: Open Cast Gallery & Story Flags */}
-                <div className="space-y-8">
+                <div className="min-w-0 space-y-8">
                   <section className="space-y-3">
                     <h2 className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-[#a99e90]">
                       Known Faces ({characters.length})

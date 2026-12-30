@@ -321,6 +321,57 @@ export interface GameState {
   conditionNote?: string;
 }
 
+export interface BranchDiscoveries {
+  characters?: Record<string, CharacterProfile>;
+  locations?: Record<string, LocationProfile>;
+  voices?: StoryVoice[];
+}
+
+export interface ArtCacheEntry {
+  url: string;
+  promptHash?: string;
+}
+
+export interface StoryArtCache {
+  locations?: Record<string, ArtCacheEntry>;
+  portraits?: Record<string, Partial<Record<Expression, ArtCacheEntry>>>;
+  voices?: Record<string, ArtCacheEntry>;
+}
+
+export interface ActiveWorldView {
+  characters: Record<string, CharacterProfile>;
+  locations: Record<string, LocationProfile>;
+  voices: StoryVoice[];
+}
+
+export type CommitMode = "advance" | "rewind";
+
+export type CommitConflictReason =
+  | "cursor_mismatch"
+  | "parent_mismatch"
+  | "uncommitted_rewind_target";
+
+export type CommitNodeResult =
+  | {
+      status: "committed";
+      wasDraft: boolean;
+      currentNodeId: string;
+      visitedNodeIds: string[];
+      updatedAt: string;
+      node: StoryNode;
+      activeWorld: ActiveWorldView;
+    }
+  | {
+      status: "conflict";
+      reason: CommitConflictReason;
+      currentNodeId: string;
+      visitedNodeIds: string[];
+      updatedAt: string;
+    }
+  | {
+      status: "not_found";
+    };
+
 export interface StoryNode {
   id: string;
   parentNodeId: string | null;
@@ -340,6 +391,11 @@ export interface StoryNode {
   memorySummary: string;
   createdAt: string;
   generatedBy: string;
+  /** `true` while speculative; `false` once committed. Absent on legacy pre-2A nodes. */
+  isDraft?: boolean;
+  committedAt?: string | null;
+  /** Characters, locations, and voices introduced on this branch node only. */
+  discoveries?: BranchDiscoveries;
 }
 
 export interface Story {
@@ -359,6 +415,10 @@ export interface Story {
   locations: Record<string, LocationProfile>;
   nodes: Record<string, StoryNode>;
   visitedNodeIds: string[];
+  /** `2` when speculative branch discoveries are stored per node; absent/`1` on legacy saves. */
+  branchProvenanceVersion?: number;
+  /** Reusable painted art URLs indexed independently of story-knowledge visibility. */
+  artCache?: StoryArtCache;
 }
 
 export interface StorySummary {
@@ -382,6 +442,7 @@ export interface AssetTarget {
   targetId: string;
   expression?: Expression;
   signature?: string;
+  promptHash?: string;
 }
 
 export type AuthMode = "supabase-auth" | "passcode" | "none";

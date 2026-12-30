@@ -5,7 +5,8 @@ import {
   resolveCharacterLoadout,
   resolveProtagonist,
 } from "./protagonist";
-import { CLASSIC_DEFAULT_VOICES, resolveStoryVoices } from "./voices";
+import { CLASSIC_DEFAULT_VOICES } from "./voices";
+import { getNodeLineage, resolveActiveWorld } from "./world-lineage";
 import type {
   ArtVibeCandidate,
   CastMode,
@@ -186,19 +187,7 @@ export function getLineageNodes(
   story: Story,
   targetNodeId: string
 ): StoryNode[] {
-  const path: StoryNode[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = targetNodeId;
-
-  while (cursor && !seen.has(cursor)) {
-    seen.add(cursor);
-    const node: StoryNode | undefined = story.nodes[cursor];
-    if (!node) break;
-    path.push(node);
-    cursor = node.parentNodeId;
-  }
-
-  return path.reverse();
+  return getNodeLineage(story, targetNodeId);
 }
 
 export const NARRATIVE_SYSTEM_PROMPT = `You are the Story Director for "Loom", a sharp, literary CYOA / semi-visual novel inspired by Disco Elysium and Citizen Sleeper.
@@ -825,11 +814,12 @@ export function buildContinuationPrefix(
   story: Story,
   parentNode: StoryNode
 ): string {
-  const castLines = Object.values(story.characters).map(
+  const activeWorld = resolveActiveWorld(story, parentNode.id);
+  const castLines = Object.values(activeWorld.characters).map(
     (char) =>
       `- ${char.id}: ${char.name} (${char.role}) — ${char.bio}`
   );
-  const locationLines = Object.values(story.locations).map(
+  const locationLines = Object.values(activeWorld.locations).map(
     (loc) => `- ${loc.id}: ${loc.name} — ${loc.description}`
   );
   const lineage = getLineageNodes(story, parentNode.id).slice(-5);
@@ -839,7 +829,7 @@ export function buildContinuationPrefix(
   );
 
   const protagonist = resolveProtagonist(story);
-  const voices = resolveStoryVoices(story);
+  const voices = activeWorld.voices;
   const stats = normalizeStats(parentNode.stateSnapshot.stats, voices);
   const voiceLines = voices.map(
     (v) =>

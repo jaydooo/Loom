@@ -7,10 +7,20 @@ import {
 } from "../crypto/vault";
 import { buildDefaultProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
+import {
+  applyVoicesPatchToStory,
+  findIntroducingNodeIdForEntity,
+  getCachedLocationArtUrl,
+  isNodeCommitted,
+  resolveActiveWorld,
+} from "../game/world-lineage";
 import type {
   AssetTarget,
+  BranchDiscoveries,
   CharacterProfile,
   CharacterVoiceProfile,
+  CommitMode,
+  CommitNodeResult,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
@@ -18,6 +28,7 @@ import type {
   ModelConfig,
   ProtagonistProfile,
   Story,
+  StoryArtCache,
   StoryNode,
   StorySummary,
   StoryVoice,
@@ -44,6 +55,8 @@ interface StoryRow {
   characters: Record<string, CharacterProfile>;
   locations: Record<string, LocationProfile>;
   visited_node_ids: string[];
+  branch_provenance_version?: number | null;
+  art_cache?: StoryArtCache | null;
   created_at: string;
   updated_at: string;
 }
@@ -67,6 +80,9 @@ interface NodeRow {
   state_snapshot: StoryNode["stateSnapshot"];
   memory_summary: string;
   generated_by: string;
+  is_draft?: boolean | null;
+  committed_at?: string | null;
+  discoveries?: BranchDiscoveries | null;
   created_at: string;
 }
 
@@ -89,6 +105,9 @@ function rowToNode(row: NodeRow): StoryNode {
     stateSnapshot: row.state_snapshot,
     memorySummary: row.memory_summary,
     generatedBy: row.generated_by,
+    ...(typeof row.is_draft === "boolean" ? { isDraft: row.is_draft } : {}),
+    ...(row.committed_at !== undefined ? { committedAt: row.committed_at } : {}),
+    ...(row.discoveries ? { discoveries: row.discoveries } : {}),
     createdAt: row.created_at,
   };
 }
@@ -113,6 +132,9 @@ function nodeToRow(storyId: string, node: StoryNode): NodeRow {
     state_snapshot: node.stateSnapshot,
     memory_summary: node.memorySummary,
     generated_by: node.generatedBy,
+    is_draft: typeof node.isDraft === "boolean" ? node.isDraft : null,
+    committed_at: node.committedAt ?? null,
+    discoveries: node.discoveries ?? null,
     created_at: node.createdAt,
   };
 }
@@ -121,10 +143,12 @@ export class SupabaseStoryStore implements StoryStore {
   readonly backend = "supabase" as const;
   private client: SupabaseClient;
 
-  constructor(url: string, key: string) {
-    this.client = createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+  constructor(url: string, key: string, clientOverride?: SupabaseClient) {
+    this.client =
+      clientOverride ??
+      createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
   }
 
   private async verifyStoryOwner(
@@ -158,17 +182,68 @@ export class SupabaseStoryStore implements StoryStore {
     for (const row of rows) {
       const { data: currentNodeRow } = await this.client
         .from("story_nodes")
-        .select("scene_title, depth, location_id")
+        .select("scene_title, depth, location_id, discoveries")
         .eq("id", row.current_node_id)
         .maybeSingle();
 
-      const { count } = await this.client
+      const { data: nodeFlags } = await this.client
         .from("story_nodes")
-        .select("id", { count: "exact", head: true })
+        .select("id, parent_node_id, is_draft, discoveries")
         .eq("story_id", row.id);
 
-      const locId = (currentNodeRow as { location_id?: string } | null)?.location_id;
-      const loc = locId ? row.locations?.[locId] : undefined;
+      const visited = row.visited_node_ids ?? [];
+      const typedNodes = Array.isArray(nodeFlags)
+        ? (nodeFlags as Array<{
+            id: string;
+            parent_node_id?: string | null;
+            is_draft?: boolean | null;
+            discoveries?: BranchDiscoveries | null;
+          }>)
+        : [];
+      const committedCount =
+        typedNodes.length > 0
+          ? typedNodes.filter((n) =>
+              typeof n.is_draft === "boolean"
+                ? !n.is_draft
+                : visited.includes(n.id)
+            ).length
+          : visited.length;
+
+      const typedCurrent = currentNodeRow as {
+        scene_title?: string;
+        depth?: number;
+        location_id?: string;
+        discoveries?: BranchDiscoveries | null;
+      } | null;
+      const locId = typedCurrent?.location_id;
+      let coverImageUrl: string | undefined;
+      if (locId) {
+        const nodeMap = new Map(typedNodes.map((n) => [n.id, n]));
+        let activeLoc = typedCurrent?.discoveries?.locations?.[locId];
+        if (!activeLoc) {
+          const seen = new Set<string>();
+          let cursor: string | null | undefined = row.current_node_id;
+          while (cursor && !seen.has(cursor)) {
+            seen.add(cursor);
+            const node = nodeMap.get(cursor);
+            if (!node) break;
+            if (node.discoveries?.locations?.[locId]) {
+              activeLoc = node.discoveries.locations[locId];
+              break;
+            }
+            cursor = node.parent_node_id;
+          }
+        }
+        if (!activeLoc) {
+          activeLoc = row.locations?.[locId];
+        }
+        coverImageUrl = activeLoc
+          ? getCachedLocationArtUrl(
+              { artCache: row.art_cache ?? undefined },
+              activeLoc
+            )
+          : undefined;
+      }
 
       summaries.push({
         id: row.id,
@@ -179,12 +254,10 @@ export class SupabaseStoryStore implements StoryStore {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         currentNodeId: row.current_node_id,
-        currentSceneTitle:
-          (currentNodeRow as { scene_title?: string } | null)?.scene_title ?? "Prologue",
-        currentTurn:
-          ((currentNodeRow as { depth?: number } | null)?.depth ?? 0) + 1,
-        nodeCount: count ?? 1,
-        coverImageUrl: loc?.imageUrl,
+        currentSceneTitle: typedCurrent?.scene_title ?? "Prologue",
+        currentTurn: (typedCurrent?.depth ?? 0) + 1,
+        nodeCount: Math.max(1, committedCount),
+        coverImageUrl,
         modelConfig: row.model_config,
       });
     }
@@ -234,6 +307,10 @@ export class SupabaseStoryStore implements StoryStore {
       locations: row.locations ?? {},
       nodes,
       visitedNodeIds: row.visited_node_ids ?? [row.root_node_id],
+      ...(typeof row.branch_provenance_version === "number"
+        ? { branchProvenanceVersion: row.branch_provenance_version }
+        : {}),
+      ...(row.art_cache ? { artCache: row.art_cache } : {}),
     };
   }
 
@@ -253,6 +330,8 @@ export class SupabaseStoryStore implements StoryStore {
       characters: story.characters,
       locations: story.locations,
       visited_node_ids: story.visitedNodeIds,
+      branch_provenance_version: story.branchProvenanceVersion ?? 2,
+      art_cache: story.artCache ?? {},
       created_at: story.createdAt,
       updated_at: story.updatedAt,
     });
@@ -275,20 +354,61 @@ export class SupabaseStoryStore implements StoryStore {
     return story;
   }
 
-  async upsertNodeAndRegistries(
+  async saveDraftNode(
     storyId: string,
     node: StoryNode,
-    newCharacters?: Record<string, CharacterProfile>,
-    newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    userId?: string,
-    newVoices?: StoryVoice[]
+    userId?: string
   ): Promise<StoryNode | null> {
     if (!(await this.verifyStoryOwner(storyId, userId))) {
       return null;
     }
-    let nodeToSave = node;
-    // Check existing branch first to guarantee idempotent concurrent prefetches or in-place replacement.
+
+    let nodeToSave: StoryNode = {
+      ...node,
+      isDraft: true,
+      committedAt: null,
+    };
+
+    const replaceIfStillDraft = async (
+      targetId: string,
+      existingIsDraft: boolean | null | undefined
+    ): Promise<StoryNode> => {
+      const rowToWrite = nodeToRow(storyId, { ...nodeToSave, id: targetId });
+      let updateQuery = this.client
+        .from("story_nodes")
+        .update(rowToWrite)
+        .eq("story_id", storyId)
+        .eq("id", targetId);
+      updateQuery =
+        existingIsDraft === true
+          ? updateQuery.eq("is_draft", true)
+          : updateQuery.is("is_draft", null);
+
+      const { data: updatedRow, error: updateError } = await updateQuery
+        .select("*")
+        .maybeSingle();
+      if (updateError) {
+        throw new Error(`Supabase saveDraftNode failed: ${updateError.message}`);
+      }
+      if (updatedRow) {
+        return rowToNode(updatedRow as NodeRow);
+      }
+      // Concurrent commitNode promoted this row before our update ran; return committed row untouched.
+      const { data: latestRow } = await this.client
+        .from("story_nodes")
+        .select("*")
+        .eq("story_id", storyId)
+        .eq("id", targetId)
+        .maybeSingle();
+      if (latestRow) {
+        return rowToNode(latestRow as NodeRow);
+      }
+      return { ...nodeToSave, id: targetId };
+    };
+
+    // Check existing branch first so concurrent prefetches stay idempotent and
+    // already-committed nodes are never clobbered by speculative draft writes.
     if (node.parentNodeId && node.fromChoiceId) {
       const { data: existing } = await this.client
         .from("story_nodes")
@@ -298,23 +418,34 @@ export class SupabaseStoryStore implements StoryStore {
         .eq("from_choice_id", node.fromChoiceId)
         .maybeSingle();
       if (existing) {
-        if (!options?.replaceExisting) {
-          return rowToNode(existing as NodeRow);
+        const existingRow = existing as NodeRow;
+        const existingNode = rowToNode(existingRow);
+        const { data: storyMeta } = await this.client
+          .from("stories")
+          .select("visited_node_ids")
+          .eq("id", storyId)
+          .maybeSingle();
+        const visited =
+          (storyMeta as { visited_node_ids?: string[] } | null)
+            ?.visited_node_ids ?? [];
+        if (
+          !options?.replaceExisting ||
+          isNodeCommitted({ visitedNodeIds: visited }, existingNode)
+        ) {
+          return existingNode;
         }
-        nodeToSave = { ...node, id: (existing as NodeRow).id };
+        return replaceIfStillDraft(existingNode.id, existingRow.is_draft);
       }
     }
 
+    // Write ONLY to story_nodes; never mutate stories.characters/locations/voices here.
     const row = nodeToRow(storyId, nodeToSave);
-    const { error: writeError } = options?.replaceExisting
-      ? await this.client
-          .from("story_nodes")
-          .upsert(row, { onConflict: "id" })
-      : await this.client.from("story_nodes").insert(row);
+    const { error: writeError } = await this.client
+      .from("story_nodes")
+      .insert(row);
 
     if (writeError) {
-      // Unique index collision from concurrent identical prefetch — fetch winner.
-      if (!options?.replaceExisting && node.parentNodeId && node.fromChoiceId) {
+      if (node.parentNodeId && node.fromChoiceId) {
         const { data: winner } = await this.client
           .from("story_nodes")
           .select("*")
@@ -322,104 +453,92 @@ export class SupabaseStoryStore implements StoryStore {
           .eq("parent_node_id", node.parentNodeId)
           .eq("from_choice_id", node.fromChoiceId)
           .maybeSingle();
-        if (winner) return rowToNode(winner as NodeRow);
-      }
-      throw new Error(`Supabase write node failed: ${writeError.message}`);
-    }
-
-    if (
-      (newCharacters && Object.keys(newCharacters).length > 0) ||
-      (newLocations && Object.keys(newLocations).length > 0) ||
-      (newVoices && newVoices.length > 0)
-    ) {
-      const { data: storyRow } = await this.client
-        .from("stories")
-        .select("characters, locations, voices")
-        .eq("id", storyId)
-        .maybeSingle();
-
-      if (storyRow) {
-        const typed = storyRow as {
-          characters: Record<string, CharacterProfile>;
-          locations: Record<string, LocationProfile>;
-          voices?: StoryVoice[] | null;
-        };
-        const mergedCharacters = {
-          ...(newCharacters ?? {}),
-          ...(typed.characters ?? {}),
-        };
-        const mergedLocations = {
-          ...(newLocations ?? {}),
-          ...(typed.locations ?? {}),
-        };
-        let mergedVoices = Array.isArray(typed.voices) ? [...typed.voices] : null;
-        if (newVoices && newVoices.length > 0 && mergedVoices) {
-          const seenIds = new Set(mergedVoices.map((v) => v.id));
-          for (const nv of newVoices) {
-            if (!seenIds.has(nv.id) && mergedVoices.length < 10) {
-              mergedVoices.push(nv);
-              seenIds.add(nv.id);
+        if (winner) {
+          const winnerRow = winner as NodeRow;
+          const winnerNode = rowToNode(winnerRow);
+          if (options?.replaceExisting) {
+            const { data: storyMeta } = await this.client
+              .from("stories")
+              .select("visited_node_ids")
+              .eq("id", storyId)
+              .maybeSingle();
+            const visited =
+              (storyMeta as { visited_node_ids?: string[] } | null)
+                ?.visited_node_ids ?? [];
+            if (!isNodeCommitted({ visitedNodeIds: visited }, winnerNode)) {
+              return replaceIfStillDraft(winnerNode.id, winnerRow.is_draft);
             }
           }
+          return winnerNode;
         }
-        await this.client
-          .from("stories")
-          .update({
-            characters: mergedCharacters,
-            locations: mergedLocations,
-            ...(mergedVoices ? { voices: mergedVoices } : {}),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", storyId);
       }
-    } else {
-      await this.client
-        .from("stories")
-        .update({ updated_at: new Date().toISOString() })
-        .eq("id", storyId);
+      throw new Error(`Supabase saveDraftNode failed: ${writeError.message}`);
     }
 
     return nodeToSave;
   }
 
-  async updateCursor(
+  async commitNode(
     storyId: string,
-    nodeId: string,
+    params: {
+      nodeId: string;
+      mode: CommitMode;
+      expectedParentNodeId?: string;
+    },
     userId?: string
-  ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
-    let storyQuery = this.client
-      .from("stories")
-      .select("visited_node_ids")
-      .eq("id", storyId);
-    if (userId) storyQuery = storyQuery.eq("user_id", userId);
-    const { data: storyRow } = await storyQuery.maybeSingle();
-    if (!storyRow) return null;
+  ): Promise<CommitNodeResult> {
+    const { data, error } = await this.client.rpc("loom_commit_node", {
+      p_story_id: storyId,
+      p_user_id: userId ?? null,
+      p_node_id: params.nodeId,
+      p_mode: params.mode,
+      p_expected_parent_id: params.expectedParentNodeId ?? null,
+    });
+    if (error) {
+      throw new Error(`Supabase commitNode failed: ${error.message}`);
+    }
 
-    const { data: nodeExists } = await this.client
-      .from("story_nodes")
-      .select("id")
-      .eq("story_id", storyId)
-      .eq("id", nodeId)
-      .maybeSingle();
-    if (!nodeExists) return null;
+    const rpcResult = data as
+      | { status: "not_found" }
+      | {
+          status: "conflict";
+          reason: "cursor_mismatch" | "parent_mismatch" | "uncommitted_rewind_target";
+          currentNodeId: string;
+          visitedNodeIds: string[];
+          updatedAt: string;
+        }
+      | {
+          status: "committed";
+          wasDraft: boolean;
+          currentNodeId: string;
+          visitedNodeIds: string[];
+          updatedAt: string;
+        }
+      | null;
 
-    const visited = [
-      ...((storyRow as { visited_node_ids: string[] }).visited_node_ids ?? []),
-    ];
-    if (!visited.includes(nodeId)) visited.push(nodeId);
-    const updatedAt = new Date().toISOString();
+    if (!rpcResult || rpcResult.status === "not_found") {
+      return { status: "not_found" };
+    }
 
-    const { error } = await this.client
-      .from("stories")
-      .update({
-        current_node_id: nodeId,
-        visited_node_ids: visited,
-        updated_at: updatedAt,
-      })
-      .eq("id", storyId);
-    if (error) throw new Error(`Supabase updateCursor failed: ${error.message}`);
+    if (rpcResult.status === "conflict") {
+      return rpcResult;
+    }
 
-    return { currentNodeId: nodeId, visitedNodeIds: visited, updatedAt };
+    const story = await this.getStory(storyId, userId);
+    const node = story?.nodes[rpcResult.currentNodeId];
+    if (!story || !node) {
+      return { status: "not_found" };
+    }
+
+    return {
+      status: "committed",
+      wasDraft: rpcResult.wasDraft,
+      currentNodeId: rpcResult.currentNodeId,
+      visitedNodeIds: rpcResult.visitedNodeIds,
+      updatedAt: rpcResult.updatedAt,
+      node,
+      activeWorld: resolveActiveWorld(story, node.id),
+    };
   }
 
   async updateModelConfig(
@@ -448,9 +567,26 @@ export class SupabaseStoryStore implements StoryStore {
     url: string,
     userId?: string
   ): Promise<boolean> {
+    if (target.kind !== "protagonist") {
+      if (target.kind === "portrait" && !target.expression) return false;
+      const { data, error } = await this.client.rpc("loom_upsert_art_cache", {
+        p_story_id: storyId,
+        p_user_id: userId ?? null,
+        p_kind: target.kind,
+        p_target_id: target.targetId,
+        p_expression: target.expression ?? null,
+        p_url: url,
+        p_prompt_hash: target.promptHash ?? null,
+      });
+      if (error) {
+        throw new Error(`Supabase updateAssetUrl failed: ${error.message}`);
+      }
+      return Boolean(data);
+    }
+
     let storyQuery = this.client
       .from("stories")
-      .select("title, genre, protagonist, voices, characters, locations")
+      .select("title, genre, protagonist")
       .eq("id", storyId);
     if (userId) storyQuery = storyQuery.eq("user_id", userId);
     const { data: storyRow } = await storyQuery.maybeSingle();
@@ -460,65 +596,25 @@ export class SupabaseStoryStore implements StoryStore {
       title: string;
       genre: string;
       protagonist?: ProtagonistProfile | null;
-      voices?: StoryVoice[] | null;
-      characters: Record<string, CharacterProfile>;
-      locations: Record<string, LocationProfile>;
     };
-
-    if (target.kind === "location") {
-      const loc = typed.locations[target.targetId];
-      if (!loc) return false;
-      loc.imageUrl = url;
-      await this.client
-        .from("stories")
-        .update({ locations: typed.locations, updated_at: new Date().toISOString() })
-        .eq("id", storyId);
-      return true;
-    }
-
-    if (target.kind === "voice") {
-      const voices = resolveStoryVoices(typed.voices ?? undefined);
-      const idx = voices.findIndex((v) => v.id === target.targetId);
-      if (idx === -1) return false;
-      const nextVoices = voices.map((v, i) =>
-        i === idx ? { ...v, portraitUrl: url } : v
-      );
-      await this.client
-        .from("stories")
-        .update({ voices: nextVoices, updated_at: new Date().toISOString() })
-        .eq("id", storyId);
-      return true;
-    }
-
-    if (target.kind === "protagonist") {
-      const base =
-        typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
-      const sig = target.signature ?? base.bodyPortraitSignature ?? "default";
-      const nextProtagonist: ProtagonistProfile = {
-        ...base,
-        bodyPortraitUrl: url,
-        bodyPortraitSignature: sig,
-        portraitsBySignature: {
-          ...(base.portraitsBySignature ?? {}),
-          [sig]: url,
-        },
-      };
-      await this.client
-        .from("stories")
-        .update({
-          protagonist: nextProtagonist,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", storyId);
-      return true;
-    }
-
-    const char = typed.characters[target.targetId];
-    if (!char || !target.expression) return false;
-    char.portraits[target.expression] = url;
+    const base =
+      typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
+    const sig = target.signature ?? base.bodyPortraitSignature ?? "default";
+    const nextProtagonist: ProtagonistProfile = {
+      ...base,
+      bodyPortraitUrl: url,
+      bodyPortraitSignature: sig,
+      portraitsBySignature: {
+        ...(base.portraitsBySignature ?? {}),
+        [sig]: url,
+      },
+    };
     await this.client
       .from("stories")
-      .update({ characters: typed.characters, updated_at: new Date().toISOString() })
+      .update({
+        protagonist: nextProtagonist,
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", storyId);
     return true;
   }
@@ -547,30 +643,18 @@ export class SupabaseStoryStore implements StoryStore {
     characters?: Record<string, CharacterProfile>;
     updatedAt: string;
   } | null> {
-    let storyQuery = this.client
-      .from("stories")
-      .select("title, genre, current_node_id, protagonist, voices, characters")
-      .eq("id", storyId);
-    if (userId) storyQuery = storyQuery.eq("user_id", userId);
-    const { data: storyRow } = await storyQuery.maybeSingle();
-    if (!storyRow) return null;
+    const fullStory = await this.getStory(storyId, userId);
+    if (!fullStory) return null;
 
-    const typed = storyRow as {
-      title: string;
-      genre: string;
-      current_node_id: string;
-      protagonist?: ProtagonistProfile | null;
-      voices?: StoryVoice[] | null;
-      characters?: Record<string, CharacterProfile> | null;
-    };
-
+    const targetId = patch.nodeId ?? fullStory.currentNodeId;
     const updatedAt = new Date().toISOString();
     let nextProtagonist: ProtagonistProfile | undefined;
     const storyUpdate: Record<string, unknown> = { updated_at: updatedAt };
 
     if (patch.protagonist) {
       const base =
-        typed.protagonist ?? buildDefaultProtagonist(typed.title, typed.genre);
+        fullStory.protagonist ??
+        buildDefaultProtagonist(fullStory.title, fullStory.genre);
       nextProtagonist = {
         ...base,
         ...patch.protagonist,
@@ -585,45 +669,78 @@ export class SupabaseStoryStore implements StoryStore {
         },
       };
       storyUpdate.protagonist = nextProtagonist;
+      fullStory.protagonist = nextProtagonist;
     }
 
+    const dirtyDiscoveryNodeIds = new Set<string>();
     if (patch.voices) {
-      storyUpdate.voices = patch.voices;
+      const { baselineVoices, dirtyDiscoveryNodeIds: voiceDirtyIds } =
+        applyVoicesPatchToStory(fullStory, targetId, patch.voices);
+      storyUpdate.voices = baselineVoices;
+      for (const id of voiceDirtyIds) {
+        dirtyDiscoveryNodeIds.add(id);
+      }
     }
 
-    let nextCharacters: Record<string, CharacterProfile> | undefined;
     if (patch.characterVoicePatch) {
       const { characterId, provider, voiceId, voiceProfile } =
         patch.characterVoicePatch;
-      const baseChars = { ...(typed.characters ?? {}) };
-      const existingChar = baseChars[characterId];
-      if (existingChar) {
-        baseChars[characterId] = {
-          ...existingChar,
-          voiceAssignments: {
-            ...(existingChar.voiceAssignments ?? {}),
-            [provider]: voiceId,
+      const baselineChar = fullStory.characters[characterId];
+      if (baselineChar) {
+        const nextChars = {
+          ...fullStory.characters,
+          [characterId]: {
+            ...baselineChar,
+            voiceAssignments: {
+              ...(baselineChar.voiceAssignments ?? {}),
+              [provider]: voiceId,
+            },
+            ...(voiceProfile ? { voiceProfile } : {}),
           },
-          ...(voiceProfile ? { voiceProfile } : {}),
         };
-        nextCharacters = baseChars;
-        storyUpdate.characters = nextCharacters;
+        fullStory.characters = nextChars;
+        storyUpdate.characters = nextChars;
+      } else {
+        const introNodeId = findIntroducingNodeIdForEntity(
+          fullStory,
+          targetId,
+          "character",
+          characterId
+        );
+        const discChar = introNodeId
+          ? fullStory.nodes[introNodeId]?.discoveries?.characters?.[characterId]
+          : undefined;
+        if (introNodeId && discChar) {
+          fullStory.nodes[introNodeId].discoveries!.characters![characterId] = {
+            ...discChar,
+            voiceAssignments: {
+              ...(discChar.voiceAssignments ?? {}),
+              [provider]: voiceId,
+            },
+            ...(voiceProfile ? { voiceProfile } : {}),
+          };
+          dirtyDiscoveryNodeIds.add(introNodeId);
+        }
       }
     }
 
     await this.client.from("stories").update(storyUpdate).eq("id", storyId);
 
+    for (const discNodeId of dirtyDiscoveryNodeIds) {
+      const discNode = fullStory.nodes[discNodeId];
+      if (!discNode?.discoveries) continue;
+      await this.client
+        .from("story_nodes")
+        .update({ discoveries: discNode.discoveries })
+        .eq("story_id", storyId)
+        .eq("id", discNodeId);
+    }
+
     let updatedSnapshot: GameState | undefined;
     if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
-      const targetId = patch.nodeId ?? typed.current_node_id;
-      const { data: nodeRow } = await this.client
-        .from("story_nodes")
-        .select("state_snapshot")
-        .eq("story_id", storyId)
-        .eq("id", targetId)
-        .maybeSingle();
-      if (nodeRow) {
-        const snapshot = (nodeRow as { state_snapshot: GameState }).state_snapshot;
+      const node = fullStory.nodes[targetId];
+      if (node) {
+        const snapshot = node.stateSnapshot;
         const invSet = new Set(snapshot.inventory ?? []);
         for (const item of patch.addInventory ?? []) {
           if (item.trim()) invSet.add(item.trim());
@@ -663,11 +780,14 @@ export class SupabaseStoryStore implements StoryStore {
       }
     }
 
+    const activeWorld = resolveActiveWorld(fullStory, targetId);
     return {
-      protagonist: nextProtagonist ?? typed.protagonist ?? undefined,
+      protagonist: nextProtagonist ?? fullStory.protagonist ?? undefined,
       stateSnapshot: updatedSnapshot,
-      voices: patch.voices ?? typed.voices ?? undefined,
-      ...(nextCharacters ? { characters: nextCharacters } : {}),
+      voices: activeWorld.voices,
+      ...(patch.characterVoicePatch
+        ? { characters: activeWorld.characters }
+        : {}),
       updatedAt,
     };
   }

@@ -25,11 +25,12 @@ import {
   getVoiceMeta,
   inferVoiceForTone,
   normalizeStoryVoices,
-  resolveStoryVoices,
   slugifyVoiceId,
 } from "../game/voices";
+import { resolveActiveWorld } from "../game/world-lineage";
 import type {
   ArtVibeCandidate,
+  BranchDiscoveries,
   CastMode,
   CharacterConceptOption,
   CharacterProfile,
@@ -1886,6 +1887,8 @@ export function buildMockOpening(
     memorySummary: `Opened at ${startLocation.name}; met ${charA.name} and ${charB.name}.`,
     createdAt: new Date().toISOString(),
     generatedBy: "mock/loom-demo-v1",
+    isDraft: false,
+    committedAt: new Date().toISOString(),
   };
 
   return {
@@ -1977,13 +1980,14 @@ export async function buildMockContinuation(
   const newCharacters: Record<string, CharacterProfile> = {};
   const newLocations: Record<string, LocationProfile> = {};
 
-  const charIds = Object.keys(story.characters);
-  const locIds = Object.keys(story.locations);
+  const parentWorld = resolveActiveWorld(story, parentNode.id);
+  const charIds = Object.keys(parentWorld.characters);
+  const locIds = Object.keys(parentWorld.locations);
 
   let locationId = parentNode.locationId;
   if (choice.risk === "high" || nextDepth % 2 === 1) {
     const candidate = DISCOVERED_LOCATIONS[seed % DISCOVERED_LOCATIONS.length];
-    if (!story.locations[candidate.id]) {
+    if (!parentWorld.locations[candidate.id]) {
       newLocations[candidate.id] = { ...candidate };
       locationId = candidate.id;
     } else if (locIds.length > 1) {
@@ -1996,15 +2000,15 @@ export async function buildMockContinuation(
 
   if (nextDepth >= 1 && seed % 2 === 0) {
     const candidate = DISCOVERED_CHARS[0];
-    if (!story.characters[candidate.id]) {
+    if (!parentWorld.characters[candidate.id]) {
       newCharacters[candidate.id] = { ...candidate, portraits: {} };
       primarySpeaker = candidate.id;
     }
   }
 
-  const locationObj = newLocations[locationId] ?? story.locations[locationId];
-  const charA = newCharacters[primarySpeaker] ?? story.characters[primarySpeaker];
-  const charB = newCharacters[secondarySpeaker] ?? story.characters[secondarySpeaker];
+  const locationObj = newLocations[locationId] ?? parentWorld.locations[locationId];
+  const charA = newCharacters[primarySpeaker] ?? parentWorld.characters[primarySpeaker];
+  const charB = newCharacters[secondarySpeaker] ?? parentWorld.characters[secondarySpeaker];
 
   const isFailedCheck = Boolean(checkResult && !checkResult.passed);
   const isCriticalSuccess = checkResult?.critical === "success";
@@ -2030,7 +2034,7 @@ export async function buildMockContinuation(
 
   const expressionB: Expression = EXPRESSIONS[(seed + 2) % EXPRESSIONS.length];
 
-  const voices = resolveStoryVoices(story);
+  const voices = parentWorld.voices;
   const v0 = voices[0]?.id ?? "insight";
   const v1 = voices[1]?.id ?? v0;
   const v2 = voices[2]?.id ?? v0;
@@ -2298,6 +2302,14 @@ export async function buildMockContinuation(
     voices
   );
 
+  const discoveries: BranchDiscoveries = {};
+  if (Object.keys(newCharacters).length > 0) {
+    discoveries.characters = newCharacters;
+  }
+  if (Object.keys(newLocations).length > 0) {
+    discoveries.locations = newLocations;
+  }
+
   const node: StoryNode = {
     id: `node-${crypto.randomUUID().slice(0, 8)}`,
     parentNodeId: parentNode.id,
@@ -2317,6 +2329,9 @@ export async function buildMockContinuation(
     memorySummary,
     createdAt: new Date().toISOString(),
     generatedBy: "mock/loom-demo-v1",
+    isDraft: true,
+    committedAt: null,
+    ...(Object.keys(discoveries).length > 0 ? { discoveries } : {}),
   };
 
   return { node, newCharacters, newLocations };

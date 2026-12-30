@@ -242,3 +242,268 @@ drop policy if exists "usage_events_delete_own" on public.usage_events;
 create policy "usage_events_delete_own" on public.usage_events
   for delete to authenticated
   using ((select auth.uid()) = user_id);
+
+-- Sprint 2A: Additive branch provenance & independent art cache columns.
+-- Legacy rows keep branch_provenance_version = 1 and is_draft = NULL (classified via visited_node_ids).
+alter table public.stories
+  add column if not exists branch_provenance_version integer not null default 1;
+
+alter table public.stories
+  add column if not exists art_cache jsonb not null default '{}'::jsonb;
+
+alter table public.story_nodes
+  add column if not exists is_draft boolean;
+
+alter table public.story_nodes
+  add column if not exists committed_at timestamptz;
+
+alter table public.story_nodes
+  add column if not exists discoveries jsonb;
+
+-- Transactional node commit RPC: validates ownership, parent transition, cursor concurrency,
+-- idempotency, and draft promotion inside one FOR UPDATE row lock.
+create or replace function public.loom_commit_node(
+  p_story_id text,
+  p_user_id uuid,
+  p_node_id text,
+  p_mode text default 'advance',
+  p_expected_parent_id text default null
+)
+returns jsonb
+language plpgsql
+security invoker
+as $$
+declare
+  v_story public.stories%rowtype;
+  v_node public.story_nodes%rowtype;
+  v_already_committed boolean;
+  v_now timestamptz := now();
+  v_visited jsonb;
+begin
+  select * into v_story
+  from public.stories
+  where id = p_story_id
+    and (p_user_id is null or user_id = p_user_id)
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  select * into v_node
+  from public.story_nodes
+  where story_id = p_story_id and id = p_node_id
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_visited := coalesce(v_story.visited_node_ids, '[]'::jsonb);
+  v_already_committed := case
+    when v_node.is_draft is not null then not v_node.is_draft
+    else v_visited ? p_node_id
+  end;
+
+  if p_mode = 'rewind' then
+    if not v_already_committed then
+      return jsonb_build_object(
+        'status', 'conflict',
+        'reason', 'uncommitted_rewind_target',
+        'currentNodeId', v_story.current_node_id,
+        'visitedNodeIds', v_visited,
+        'updatedAt', v_story.updated_at
+      );
+    end if;
+
+    if v_story.current_node_id is distinct from p_node_id then
+      update public.stories
+      set current_node_id = p_node_id,
+          updated_at = v_now
+      where id = p_story_id;
+    else
+      v_now := v_story.updated_at;
+    end if;
+
+    return jsonb_build_object(
+      'status', 'committed',
+      'wasDraft', false,
+      'currentNodeId', p_node_id,
+      'visitedNodeIds', v_visited,
+      'updatedAt', v_now
+    );
+  end if;
+
+  if p_expected_parent_id is not null and v_node.parent_node_id is distinct from p_expected_parent_id then
+    return jsonb_build_object(
+      'status', 'conflict',
+      'reason', 'parent_mismatch',
+      'currentNodeId', v_story.current_node_id,
+      'visitedNodeIds', v_visited,
+      'updatedAt', v_story.updated_at
+    );
+  end if;
+
+  if v_story.current_node_id = p_node_id and v_already_committed then
+    return jsonb_build_object(
+      'status', 'committed',
+      'wasDraft', false,
+      'currentNodeId', v_story.current_node_id,
+      'visitedNodeIds', v_visited,
+      'updatedAt', v_story.updated_at
+    );
+  end if;
+
+  if p_expected_parent_id is not null and v_story.current_node_id is distinct from p_expected_parent_id then
+    return jsonb_build_object(
+      'status', 'conflict',
+      'reason', 'cursor_mismatch',
+      'currentNodeId', v_story.current_node_id,
+      'visitedNodeIds', v_visited,
+      'updatedAt', v_story.updated_at
+    );
+  end if;
+
+  if p_expected_parent_id is null and v_node.parent_node_id is distinct from v_story.current_node_id then
+    return jsonb_build_object(
+      'status', 'conflict',
+      'reason', 'parent_mismatch',
+      'currentNodeId', v_story.current_node_id,
+      'visitedNodeIds', v_visited,
+      'updatedAt', v_story.updated_at
+    );
+  end if;
+
+  update public.story_nodes
+  set is_draft = false,
+      committed_at = coalesce(committed_at, v_now)
+  where story_id = p_story_id and id = p_node_id;
+
+  if not (v_visited ? p_node_id) then
+    v_visited := v_visited || jsonb_build_array(p_node_id);
+  end if;
+
+  update public.stories
+  set current_node_id = p_node_id,
+      visited_node_ids = v_visited,
+      updated_at = v_now
+  where id = p_story_id;
+
+  return jsonb_build_object(
+    'status', 'committed',
+    'wasDraft', not v_already_committed,
+    'currentNodeId', p_node_id,
+    'visitedNodeIds', v_visited,
+    'updatedAt', v_now
+  );
+end;
+$$;
+
+-- Atomic art cache update RPC: prevents concurrent location/portrait/voice asset writes
+-- from clobbering each other inside stories.art_cache.
+create or replace function public.loom_upsert_art_cache(
+  p_story_id text,
+  p_user_id uuid,
+  p_kind text,
+  p_target_id text,
+  p_expression text,
+  p_url text,
+  p_prompt_hash text default null
+)
+returns boolean
+language plpgsql
+security invoker
+as $$
+declare
+  v_story public.stories%rowtype;
+  v_cache jsonb;
+  v_entry jsonb;
+  v_locations jsonb;
+  v_characters jsonb;
+  v_voices jsonb;
+  v_now timestamptz := now();
+begin
+  select * into v_story
+  from public.stories
+  where id = p_story_id
+    and (p_user_id is null or user_id = p_user_id)
+  for update;
+
+  if not found then
+    return false;
+  end if;
+
+  v_cache := coalesce(v_story.art_cache, '{}'::jsonb);
+  v_entry := case
+    when p_prompt_hash is not null then jsonb_build_object('url', p_url, 'promptHash', p_prompt_hash)
+    else jsonb_build_object('url', p_url)
+  end;
+  v_locations := v_story.locations;
+  v_characters := v_story.characters;
+  v_voices := v_story.voices;
+
+  if p_kind = 'location' then
+    v_cache := jsonb_set(
+      v_cache,
+      array['locations'],
+      coalesce(v_cache->'locations', '{}'::jsonb) || jsonb_build_object(p_target_id, v_entry),
+      true
+    );
+    if v_locations ? p_target_id then
+      v_locations := jsonb_set(v_locations, array[p_target_id, 'imageUrl'], to_jsonb(p_url), true);
+    end if;
+  elsif p_kind = 'voice' then
+    v_cache := jsonb_set(
+      v_cache,
+      array['voices'],
+      coalesce(v_cache->'voices', '{}'::jsonb) || jsonb_build_object(p_target_id, v_entry),
+      true
+    );
+    if jsonb_typeof(v_voices) = 'array' then
+      select coalesce(
+        jsonb_agg(
+          case
+            when elem->>'id' = p_target_id then jsonb_set(elem, '{portraitUrl}', to_jsonb(p_url), true)
+            else elem
+          end
+        ),
+        '[]'::jsonb
+      ) into v_voices
+      from jsonb_array_elements(v_voices) elem;
+    end if;
+  elsif p_kind = 'portrait' then
+    if p_expression is null then
+      return false;
+    end if;
+    v_cache := jsonb_set(
+      v_cache,
+      array['portraits'],
+      coalesce(v_cache->'portraits', '{}'::jsonb) || jsonb_build_object(
+        p_target_id,
+        coalesce(v_cache->'portraits'->p_target_id, '{}'::jsonb) || jsonb_build_object(p_expression, v_entry)
+      ),
+      true
+    );
+    if v_characters ? p_target_id then
+      v_characters := jsonb_set(
+        v_characters,
+        array[p_target_id, 'portraits'],
+        coalesce(v_characters->p_target_id->'portraits', '{}'::jsonb) || jsonb_build_object(p_expression, to_jsonb(p_url)),
+        true
+      );
+    end if;
+  else
+    return false;
+  end if;
+
+  update public.stories
+  set art_cache = v_cache,
+      locations = v_locations,
+      characters = v_characters,
+      voices = v_voices,
+      updated_at = v_now
+  where id = p_story_id;
+
+  return true;
+end;
+$$;

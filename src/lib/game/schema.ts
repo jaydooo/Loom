@@ -764,6 +764,8 @@ export const PrefetchSchema = z.object({
 
 export const CommitSchema = z.object({
   nodeId: z.string().min(1).max(100),
+  mode: z.enum(["advance", "rewind"]).optional(),
+  expectedParentNodeId: z.string().min(1).max(100).optional(),
 });
 
 export const GenerateAssetSchema = z.object({

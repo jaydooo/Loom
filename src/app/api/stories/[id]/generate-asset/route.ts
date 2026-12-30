@@ -6,7 +6,15 @@ import {
   resolveCharacterLoadout,
   resolveProtagonist,
 } from "@/lib/game/protagonist";
-import { resolveStoryVoices } from "@/lib/game/voices";
+import {
+  computeVisualPromptHash,
+  computeVoicePromptHash,
+  getCachedLocationArtUrl,
+  getCachedPortraitArtUrl,
+  getCachedVoiceArtUrl,
+  isNodeCommitted,
+  resolveActiveWorld,
+} from "@/lib/game/world-lineage";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
@@ -106,17 +114,29 @@ export async function POST(
     }
   };
 
+  const requestedNodeId = nodeId ?? story.currentNodeId;
+  const targetNode =
+    story.nodes[requestedNodeId] ?? story.nodes[story.rootNodeId];
+  if (!targetNode || !isNodeCommitted(story, targetNode)) {
+    return NextResponse.json(
+      { error: "Cannot generate art for an uncommitted branch." },
+      { status: 409 }
+    );
+  }
+  const activeWorld = resolveActiveWorld(story, targetNode.id);
+
   if (kind === "location") {
-    const location = story.locations[targetId];
+    const location = activeWorld.locations[targetId];
     if (!location) {
       return NextResponse.json({ error: "Location not found." }, { status: 404 });
     }
-    if (location.imageUrl && !force) {
-      return NextResponse.json({ url: location.imageUrl, cached: true });
+    const promptHash = computeVisualPromptHash(location.visualPrompt);
+    const cachedUrl = getCachedLocationArtUrl(story, location);
+    if (cachedUrl && !force) {
+      return NextResponse.json({ url: cachedUrl, cached: true });
     }
 
     try {
-      const currentNode = story.nodes[story.currentNodeId];
       let capturedUsage: {
         inputTokens?: number;
         outputTokens?: number;
@@ -129,7 +149,7 @@ export async function POST(
         artStyle: story.artStyle,
         kind: "location",
         location,
-        mood: currentNode?.mood ?? "mysterious",
+        mood: targetNode.mood ?? "mysterious",
         modelConfig,
         apiKeyOverride: imageKeyOverride,
         onUsage: (u) => {
@@ -138,7 +158,7 @@ export async function POST(
       });
       await store.updateAssetUrl(
         story.id,
-        { kind: "location", targetId },
+        { kind: "location", targetId, promptHash },
         url,
         auth.user.id
       );
@@ -222,13 +242,14 @@ export async function POST(
   }
 
   if (kind === "voice") {
-    const voices = resolveStoryVoices(story);
-    const voice = voices.find((v) => v.id === targetId);
+    const voice = activeWorld.voices.find((v) => v.id === targetId);
     if (!voice) {
       return NextResponse.json({ error: "Inner voice not found." }, { status: 404 });
     }
-    if (voice.portraitUrl && !force && modelConfig.imageProvider !== "mock") {
-      return NextResponse.json({ url: voice.portraitUrl, cached: true });
+    const promptHash = computeVoicePromptHash(voice);
+    const cachedUrl = getCachedVoiceArtUrl(story, voice);
+    if (cachedUrl && !force && modelConfig.imageProvider !== "mock") {
+      return NextResponse.json({ url: cachedUrl, cached: true });
     }
     try {
       let capturedUsage: {
@@ -254,7 +275,7 @@ export async function POST(
       });
       await store.updateAssetUrl(
         story.id,
-        { kind: "voice", targetId: voice.id },
+        { kind: "voice", targetId: voice.id, promptHash },
         url,
         auth.user.id
       );
@@ -275,11 +296,12 @@ export async function POST(
     }
   }
 
-  const character = story.characters[targetId];
+  const character = activeWorld.characters[targetId];
   if (!character) {
     return NextResponse.json({ error: "Character not found." }, { status: 404 });
   }
-  const existing = character.portraits[expression];
+  const promptHash = computeVisualPromptHash(character.visualPrompt);
+  const existing = getCachedPortraitArtUrl(story, character, expression);
   if (existing && !force) {
     return NextResponse.json({ url: existing, cached: true });
   }
@@ -306,7 +328,7 @@ export async function POST(
     });
     await store.updateAssetUrl(
       story.id,
-      { kind: "portrait", targetId, expression },
+      { kind: "portrait", targetId, expression, promptHash },
       url,
       auth.user.id
     );

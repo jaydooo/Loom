@@ -31,13 +31,48 @@ export async function POST(
   }
 
   const store = getStoryStore();
-  const result = await store.updateCursor(id, parsed.data.nodeId, auth.user.id);
-  if (!result) {
+  const result = await store.commitNode(
+    id,
+    {
+      nodeId: parsed.data.nodeId,
+      mode: parsed.data.mode ?? "advance",
+      expectedParentNodeId: parsed.data.expectedParentNodeId,
+    },
+    auth.user.id
+  );
+
+  if (result.status === "not_found") {
     return NextResponse.json(
       { error: "Story or node not found." },
       { status: 404 }
     );
   }
 
-  return NextResponse.json(result);
+  if (result.status === "conflict") {
+    const message =
+      result.reason === "cursor_mismatch"
+        ? "This story moved forward in another tab or window. Reloading latest scene."
+        : result.reason === "uncommitted_rewind_target"
+          ? "Cannot rewind to an uncommitted draft."
+          : "This choice no longer matches the current scene.";
+    return NextResponse.json(
+      {
+        error: message,
+        code: result.reason,
+        currentNodeId: result.currentNodeId,
+        visitedNodeIds: result.visitedNodeIds,
+        updatedAt: result.updatedAt,
+      },
+      { status: 409 }
+    );
+  }
+
+  return NextResponse.json({
+    currentNodeId: result.currentNodeId,
+    visitedNodeIds: result.visitedNodeIds,
+    updatedAt: result.updatedAt,
+    wasDraft: result.wasDraft,
+    node: result.node,
+    activeWorld: result.activeWorld,
+  });
 }

@@ -7,6 +7,7 @@ import {
 } from "@/lib/game/protagonist";
 import { UpdateCharacterSchema } from "@/lib/game/schema";
 import { normalizeStoryVoices } from "@/lib/game/voices";
+import { isNodeCommitted } from "@/lib/game/world-lineage";
 import type { EquippedLoadout } from "@/lib/game/types";
 import { getStoryStore } from "@/lib/storage";
 
@@ -54,6 +55,12 @@ export async function PATCH(
   const targetNode = story.nodes[targetNodeId];
   if (!targetNode) {
     return NextResponse.json({ error: "Node not found." }, { status: 404 });
+  }
+  if (!isNodeCommitted(story, targetNode)) {
+    return NextResponse.json(
+      { error: "Cannot edit character state on an uncommitted branch." },
+      { status: 409 }
+    );
   }
 
   const currentProtagonist = resolveProtagonist(story);

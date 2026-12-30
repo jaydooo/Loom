@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import {
-  isCachedBranchStaleForChecksMode,
-  resolvePrefetchCheckRoll,
-} from "@/lib/game/checks";
+import { resolvePrefetchCheckRoll } from "@/lib/game/checks";
 import { PrefetchSchema } from "@/lib/game/schema";
+import {
+  resolveActiveWorld,
+  resolvePrefetchDecision,
+} from "@/lib/game/world-lineage";
 import { generateBeat } from "@/lib/ai/story-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
@@ -66,26 +67,30 @@ export async function POST(
   const modelConfig = parsed.data.modelConfig ?? story.modelConfig;
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
 
-  // Idempotent cache hit if this branch was already pre-generated (unless force-regenerating
-  // or an unvisited draft still carries a dice roll while skill checks are disabled).
-  let staleForChecksDisabled = false;
-  if (!force) {
-    const cached = Object.values(story.nodes).find(
-      (n) => n.parentNodeId === parentNodeId && n.fromChoiceId === choiceId
+  const decision = resolvePrefetchDecision(
+    story,
+    parentNodeId,
+    choiceId,
+    enableSkillChecks,
+    force
+  );
+  if (decision.kind === "not_found") {
+    return NextResponse.json({ error: decision.error }, { status: 404 });
+  }
+  if (decision.kind === "uncommitted_parent") {
+    return NextResponse.json(
+      { error: "Cannot prefetch branches from an uncommitted draft." },
+      { status: 409 }
     );
-    if (cached) {
-      if (
-        isCachedBranchStaleForChecksMode(
-          cached,
-          story.visitedNodeIds,
-          enableSkillChecks
-        )
-      ) {
-        staleForChecksDisabled = true;
-      } else {
-        return NextResponse.json({ node: cached, cached: true });
-      }
-    }
+  }
+  if (decision.kind === "reuse") {
+    return NextResponse.json({
+      nodeId: decision.node.id,
+      parentNodeId,
+      choiceId,
+      cached: true,
+      checkResult: decision.node.checkResult,
+    });
   }
 
   const headerTextKey = request.headers.get("x-loom-text-key")?.trim() || undefined;
@@ -99,8 +104,16 @@ export async function POST(
       ? profile?.apiKeys[modelConfig.textProvider]
       : undefined);
 
+  const parentWorld = resolveActiveWorld(story, parentNode.id);
+  const parentStoryView = {
+    ...story,
+    characters: parentWorld.characters,
+    locations: parentWorld.locations,
+    voices: parentWorld.voices,
+  };
+
   const checkResult = resolvePrefetchCheckRoll(
-    story,
+    parentStoryView,
     parentNode,
     choice,
     enableSkillChecks
@@ -128,7 +141,7 @@ export async function POST(
       Object.keys(nextCharacters).length > 0
     ) {
       const merged = autoCastRosterForProvider({
-        characters: { ...story.characters, ...nextCharacters },
+        characters: { ...parentWorld.characters, ...nextCharacters },
         provider: modelConfig.voiceProvider,
         model: modelConfig.voiceModel,
         narratorVoiceId: modelConfig.narratorVoiceId,
@@ -140,14 +153,22 @@ export async function POST(
       }
     }
 
-    const storedNode = await store.upsertNodeAndRegistries(
+    const draftNode =
+      nextCharacters && Object.keys(nextCharacters).length > 0
+        ? {
+            ...generated.node,
+            discoveries: {
+              ...(generated.node.discoveries ?? {}),
+              characters: nextCharacters,
+            },
+          }
+        : generated.node;
+
+    const storedNode = await store.saveDraftNode(
       story.id,
-      generated.node,
-      nextCharacters,
-      generated.newLocations,
-      { replaceExisting: force || staleForChecksDisabled },
-      auth.user.id,
-      generated.newVoices
+      draftNode,
+      { replaceExisting: decision.replaceExisting },
+      auth.user.id
     );
 
     if (modelConfig.textProvider !== "mock" && generated.usage) {
@@ -181,12 +202,13 @@ export async function POST(
       }
     }
 
+    const saved = storedNode ?? draftNode;
     return NextResponse.json({
-      node: storedNode ?? generated.node,
-      newCharacters: nextCharacters,
-      newLocations: generated.newLocations,
-      ...(generated.newVoices ? { newVoices: generated.newVoices } : {}),
+      nodeId: saved.id,
+      parentNodeId,
+      choiceId,
       cached: false,
+      checkResult: saved.checkResult,
     });
   } catch (err) {
     if (

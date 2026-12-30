@@ -542,8 +542,13 @@ describe("Sprint 1A — Risk and dice checks are distinct", () => {
       memorySummary: "Burned Maren's letter before she could read it.",
     };
 
-    await store.upsertNodeAndRegistries(story.id, nextNode);
-    await store.updateCursor(story.id, nextNode.id);
+    await store.saveDraftNode(story.id, nextNode);
+    const committed = await store.commitNode(story.id, {
+      nodeId: nextNode.id,
+      mode: "advance",
+      expectedParentNodeId: rootNode.id,
+    });
+    assert.equal(committed.status, "committed");
 
     const reloaded = await store.getStory(story.id);
     assert.ok(reloaded);
@@ -774,7 +779,7 @@ describe("Sprint 1A QA — Edge cases, model inconsistencies, and concurrent wri
 
     await Promise.all(
       ["c-a", "c-b", "c-c"].map((choiceId, idx) =>
-        store.upsertNodeAndRegistries(story.id, {
+        store.saveDraftNode(story.id, {
           ...root,
           id: `node-branch-${idx}`,
           parentNodeId: root.id,

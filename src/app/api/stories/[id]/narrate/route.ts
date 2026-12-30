@@ -13,6 +13,10 @@ import {
 } from "@/lib/ai/voice-synthesis";
 import { estimateVoiceCostUsd } from "@/lib/ai/usage-pricing";
 import { NarrateBeatSchema } from "@/lib/game/schema";
+import {
+  isNodeCommitted,
+  resolveActiveWorld,
+} from "@/lib/game/world-lineage";
 import { getStoryStore } from "@/lib/storage";
 import { getLocalAssetPath } from "@/lib/storage/file-store";
 
@@ -49,6 +53,17 @@ export async function POST(
     return NextResponse.json({ error: "Story not found." }, { status: 404 });
   }
 
+  const targetNode = story.nodes[parsed.data.nodeId];
+  if (!targetNode) {
+    return NextResponse.json({ error: "Node not found." }, { status: 404 });
+  }
+  if (!isNodeCommitted(story, targetNode)) {
+    return NextResponse.json(
+      { error: "Cannot narrate an uncommitted branch." },
+      { status: 409 }
+    );
+  }
+
   const effectiveConfig = parsed.data.modelConfig ?? story.modelConfig;
   if (effectiveConfig.voiceProvider === "off") {
     return NextResponse.json(
@@ -65,13 +80,14 @@ export async function POST(
   let voiceId = "";
   let voiceLabel: string | undefined;
 
+  const activeWorld = resolveActiveWorld(story, parsed.data.nodeId);
   if (
     parsed.data.speakerType === "dialogue" &&
     parsed.data.speakerId &&
-    story.characters[parsed.data.speakerId]
+    activeWorld.characters[parsed.data.speakerId]
   ) {
     const cast = resolveCastVoiceForCharacter({
-      story,
+      story: { characters: activeWorld.characters },
       characterId: parsed.data.speakerId,
       provider,
       model: effectiveConfig.voiceModel,
@@ -84,6 +100,7 @@ export async function POST(
         await store.updateCharacterState(
           story.id,
           {
+            nodeId: parsed.data.nodeId,
             characterVoicePatch: {
               characterId: parsed.data.speakerId,
               provider,

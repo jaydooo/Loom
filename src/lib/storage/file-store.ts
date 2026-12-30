@@ -8,14 +8,21 @@ import {
 } from "../crypto/vault";
 import { resolveProtagonist } from "../game/protagonist";
 import { resolveStoryVoices } from "../game/voices";
+import {
+  applyVoicesPatchToStory,
+  findIntroducingNodeIdForEntity,
+  isNodeCommitted,
+  resolveActiveWorld,
+} from "../game/world-lineage";
 import type {
   AssetTarget,
   CharacterProfile,
   CharacterVoiceProfile,
+  CommitMode,
+  CommitNodeResult,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
-  LocationProfile,
   ModelConfig,
   ProtagonistProfile,
   Story,
@@ -153,7 +160,13 @@ export class LocalFileStoryStore implements StoryStore {
       const story = await this.readStoryRaw(id);
       if (!story) continue;
       const current = story.nodes[story.currentNodeId] ?? story.nodes[story.rootNodeId];
-      const coverLocation = current ? story.locations[current.locationId] : undefined;
+      const activeLoc = current
+        ? resolveActiveWorld(story, current.id).locations[current.locationId]
+        : undefined;
+      const coverImageUrl = activeLoc?.imageUrl;
+      const committedCount = Object.values(story.nodes).filter((node) =>
+        isNodeCommitted(story, node)
+      ).length;
       summaries.push({
         id: story.id,
         title: story.title,
@@ -165,8 +178,8 @@ export class LocalFileStoryStore implements StoryStore {
         currentNodeId: story.currentNodeId,
         currentSceneTitle: current?.sceneTitle ?? "Prologue",
         currentTurn: current ? current.depth + 1 : 1,
-        nodeCount: Object.keys(story.nodes).length,
-        coverImageUrl: coverLocation?.imageUrl,
+        nodeCount: Math.max(1, committedCount),
+        coverImageUrl,
         modelConfig: story.modelConfig,
       });
     }
@@ -188,20 +201,21 @@ export class LocalFileStoryStore implements StoryStore {
     });
   }
 
-  async upsertNodeAndRegistries(
+  async saveDraftNode(
     storyId: string,
     node: StoryNode,
-    newCharacters?: Record<string, CharacterProfile>,
-    newLocations?: Record<string, LocationProfile>,
     options?: { replaceExisting?: boolean },
-    _userId?: string,
-    newVoices?: StoryVoice[]
+    _userId?: string
   ): Promise<StoryNode | null> {
     return this.withStoryLock(storyId, async () => {
       const story = await this.readStoryRaw(storyId);
       if (!story) return null;
 
-      let nodeToSave = node;
+      let nodeToSave: StoryNode = {
+        ...node,
+        isDraft: true,
+        committedAt: null,
+      };
       if (node.parentNodeId && node.fromChoiceId) {
         const existing = Object.values(story.nodes).find(
           (candidate) =>
@@ -209,66 +223,142 @@ export class LocalFileStoryStore implements StoryStore {
             candidate.fromChoiceId === node.fromChoiceId
         );
         if (existing) {
-          if (!options?.replaceExisting) return existing;
-          // Preserve existing branch ID when regenerating so references/cursors stay clean.
-          nodeToSave = { ...node, id: existing.id };
+          // Never clobber an already-committed node from speculative draft generation.
+          if (!options?.replaceExisting || isNodeCommitted(story, existing)) {
+            return existing;
+          }
+          // Preserve draft node ID when replacing an uncommitted draft.
+          nodeToSave = { ...nodeToSave, id: existing.id };
         }
       }
 
+      // Speculative discoveries remain strictly inside the draft node — never mutate
+      // story.characters, story.locations, or story.voices here.
       story.nodes[nodeToSave.id] = nodeToSave;
-
-      if (newCharacters) {
-        for (const [charId, profile] of Object.entries(newCharacters)) {
-          if (!story.characters[charId]) {
-            story.characters[charId] = profile;
-          }
-        }
-      }
-
-      if (newLocations) {
-        for (const [locId, profile] of Object.entries(newLocations)) {
-          if (!story.locations[locId]) {
-            story.locations[locId] = profile;
-          }
-        }
-      }
-
-      if (newVoices && newVoices.length > 0 && Array.isArray(story.voices)) {
-        const seenIds = new Set(story.voices.map((v) => v.id));
-        for (const nv of newVoices) {
-          if (!seenIds.has(nv.id) && story.voices.length < 10) {
-            story.voices.push(nv);
-            seenIds.add(nv.id);
-          }
-        }
-      }
-
       story.updatedAt = new Date().toISOString();
       await this.writeStoryAtomic(story);
       return nodeToSave;
     });
   }
 
-  async updateCursor(
+  async commitNode(
     storyId: string,
-    nodeId: string,
+    params: {
+      nodeId: string;
+      mode: CommitMode;
+      expectedParentNodeId?: string;
+    },
     _userId?: string
-  ): Promise<{ currentNodeId: string; visitedNodeIds: string[]; updatedAt: string } | null> {
+  ): Promise<CommitNodeResult> {
     return this.withStoryLock(storyId, async () => {
       const story = await this.readStoryRaw(storyId);
-      if (!story || !story.nodes[nodeId]) return null;
+      if (!story) return { status: "not_found" };
 
-      story.currentNodeId = nodeId;
-      if (!story.visitedNodeIds.includes(nodeId)) {
-        story.visitedNodeIds.push(nodeId);
+      const node = story.nodes[params.nodeId];
+      if (!node) return { status: "not_found" };
+
+      const alreadyCommitted = isNodeCommitted(story, node);
+
+      if (params.mode === "rewind") {
+        if (!alreadyCommitted) {
+          return {
+            status: "conflict",
+            reason: "uncommitted_rewind_target",
+            currentNodeId: story.currentNodeId,
+            visitedNodeIds: story.visitedNodeIds,
+            updatedAt: story.updatedAt,
+          };
+        }
+        if (story.currentNodeId !== node.id) {
+          story.currentNodeId = node.id;
+          story.updatedAt = new Date().toISOString();
+          await this.writeStoryAtomic(story);
+        }
+        return {
+          status: "committed",
+          wasDraft: false,
+          currentNodeId: story.currentNodeId,
+          visitedNodeIds: story.visitedNodeIds,
+          updatedAt: story.updatedAt,
+          node,
+          activeWorld: resolveActiveWorld(story, node.id),
+        };
       }
-      story.updatedAt = new Date().toISOString();
+
+      // Advance mode: validate parent transition, idempotency, and cursor state.
+      if (
+        params.expectedParentNodeId !== undefined &&
+        node.parentNodeId !== params.expectedParentNodeId
+      ) {
+        return {
+          status: "conflict",
+          reason: "parent_mismatch",
+          currentNodeId: story.currentNodeId,
+          visitedNodeIds: story.visitedNodeIds,
+          updatedAt: story.updatedAt,
+        };
+      }
+
+      if (story.currentNodeId === node.id && alreadyCommitted) {
+        return {
+          status: "committed",
+          wasDraft: false,
+          currentNodeId: story.currentNodeId,
+          visitedNodeIds: story.visitedNodeIds,
+          updatedAt: story.updatedAt,
+          node,
+          activeWorld: resolveActiveWorld(story, node.id),
+        };
+      }
+
+      if (
+        params.expectedParentNodeId !== undefined &&
+        story.currentNodeId !== params.expectedParentNodeId
+      ) {
+        return {
+          status: "conflict",
+          reason: "cursor_mismatch",
+          currentNodeId: story.currentNodeId,
+          visitedNodeIds: story.visitedNodeIds,
+          updatedAt: story.updatedAt,
+        };
+      }
+
+      if (
+        params.expectedParentNodeId === undefined &&
+        node.parentNodeId !== story.currentNodeId
+      ) {
+        return {
+          status: "conflict",
+          reason: "parent_mismatch",
+          currentNodeId: story.currentNodeId,
+          visitedNodeIds: story.visitedNodeIds,
+          updatedAt: story.updatedAt,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const updatedNode: StoryNode = {
+        ...node,
+        isDraft: false,
+        committedAt: node.committedAt ?? now,
+      };
+      story.nodes[node.id] = updatedNode;
+      story.currentNodeId = node.id;
+      if (!story.visitedNodeIds.includes(node.id)) {
+        story.visitedNodeIds.push(node.id);
+      }
+      story.updatedAt = now;
       await this.writeStoryAtomic(story);
 
       return {
+        status: "committed",
+        wasDraft: !alreadyCommitted,
         currentNodeId: story.currentNodeId,
         visitedNodeIds: story.visitedNodeIds,
         updatedAt: story.updatedAt,
+        node: updatedNode,
+        activeWorld: resolveActiveWorld(story, node.id),
       };
     });
   }
@@ -299,17 +389,37 @@ export class LocalFileStoryStore implements StoryStore {
       const story = await this.readStoryRaw(storyId);
       if (!story) return false;
 
+      const cacheEntry = {
+        url,
+        ...(target.promptHash ? { promptHash: target.promptHash } : {}),
+      };
+
       if (target.kind === "location") {
+        story.artCache = {
+          ...(story.artCache ?? {}),
+          locations: {
+            ...(story.artCache?.locations ?? {}),
+            [target.targetId]: cacheEntry,
+          },
+        };
         const loc = story.locations[target.targetId];
-        if (!loc) return false;
-        loc.imageUrl = url;
+        if (loc) {
+          loc.imageUrl = url;
+        }
       } else if (target.kind === "voice") {
+        story.artCache = {
+          ...(story.artCache ?? {}),
+          voices: {
+            ...(story.artCache?.voices ?? {}),
+            [target.targetId]: cacheEntry,
+          },
+        };
         const voices = resolveStoryVoices(story);
-        const idx = voices.findIndex((v) => v.id === target.targetId);
-        if (idx === -1) return false;
-        story.voices = voices.map((v, i) =>
-          i === idx ? { ...v, portraitUrl: url } : v
-        );
+        if (voices.some((v) => v.id === target.targetId)) {
+          story.voices = voices.map((v) =>
+            v.id === target.targetId ? { ...v, portraitUrl: url } : v
+          );
+        }
       } else if (target.kind === "protagonist") {
         const base = resolveProtagonist(story);
         const sig = target.signature ?? base.bodyPortraitSignature ?? "default";
@@ -323,9 +433,24 @@ export class LocalFileStoryStore implements StoryStore {
           },
         };
       } else {
+        if (!target.expression) return false;
+        story.artCache = {
+          ...(story.artCache ?? {}),
+          portraits: {
+            ...(story.artCache?.portraits ?? {}),
+            [target.targetId]: {
+              ...(story.artCache?.portraits?.[target.targetId] ?? {}),
+              [target.expression]: cacheEntry,
+            },
+          },
+        };
         const char = story.characters[target.targetId];
-        if (!char || !target.expression) return false;
-        char.portraits[target.expression] = url;
+        if (char) {
+          char.portraits = {
+            ...(char.portraits ?? {}),
+            [target.expression]: url,
+          };
+        }
       }
 
       story.updatedAt = new Date().toISOString();
@@ -379,29 +504,50 @@ export class LocalFileStoryStore implements StoryStore {
         };
       }
 
+      const targetId = patch.nodeId ?? story.currentNodeId;
+
       if (patch.voices) {
-        story.voices = patch.voices;
+        applyVoicesPatchToStory(story, targetId, patch.voices);
       }
 
       if (patch.characterVoicePatch) {
         const { characterId, provider, voiceId, voiceProfile } =
           patch.characterVoicePatch;
-        const char = story.characters[characterId];
-        if (char) {
+        const baselineChar = story.characters[characterId];
+        if (baselineChar) {
           story.characters[characterId] = {
-            ...char,
+            ...baselineChar,
             voiceAssignments: {
-              ...(char.voiceAssignments ?? {}),
+              ...(baselineChar.voiceAssignments ?? {}),
               [provider]: voiceId,
             },
             ...(voiceProfile ? { voiceProfile } : {}),
           };
+        } else {
+          const introNodeId = findIntroducingNodeIdForEntity(
+            story,
+            targetId,
+            "character",
+            characterId
+          );
+          const discChar = introNodeId
+            ? story.nodes[introNodeId]?.discoveries?.characters?.[characterId]
+            : undefined;
+          if (introNodeId && discChar) {
+            story.nodes[introNodeId].discoveries!.characters![characterId] = {
+              ...discChar,
+              voiceAssignments: {
+                ...(discChar.voiceAssignments ?? {}),
+                [provider]: voiceId,
+              },
+              ...(voiceProfile ? { voiceProfile } : {}),
+            };
+          }
         }
       }
 
       let updatedSnapshot: GameState | undefined;
       if (patch.equipped || patch.itemCatalog || patch.addInventory || patch.voices) {
-        const targetId = patch.nodeId ?? story.currentNodeId;
         const node = story.nodes[targetId];
         if (node) {
           const invSet = new Set(node.stateSnapshot.inventory);
@@ -443,11 +589,14 @@ export class LocalFileStoryStore implements StoryStore {
 
       story.updatedAt = new Date().toISOString();
       await this.writeStoryAtomic(story);
+      const activeWorld = resolveActiveWorld(story, targetId);
       return {
         protagonist: story.protagonist,
         stateSnapshot: updatedSnapshot,
-        voices: story.voices,
-        ...(patch.characterVoicePatch ? { characters: story.characters } : {}),
+        voices: activeWorld.voices,
+        ...(patch.characterVoicePatch
+          ? { characters: activeWorld.characters }
+          : {}),
         updatedAt: story.updatedAt,
       };
     });

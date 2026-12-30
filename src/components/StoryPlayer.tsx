@@ -30,12 +30,17 @@ import {
   pickDemoVoicePortrait,
   resolveStoryVoices,
 } from "@/lib/game/voices";
+import {
+  computeVisualPromptHash,
+  computeVoicePromptHash,
+} from "@/lib/game/world-lineage";
 import type {
+  ActiveWorldView,
   CharacterProfile,
+  CommitMode,
   EquippedLoadout,
   Expression,
   GameState,
-  LocationProfile,
   ModelConfig,
   ProtagonistProfile,
   ServerStatus,
@@ -72,6 +77,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [syncState, setSyncState] = useState<"synced" | "syncing" | "error">(
     "synced"
   );
+  const [commitNotice, setCommitNotice] = useState<string | null>(null);
   const [activeDialogueIndex, setActiveDialogueIndex] = useState(0);
   const [activePortraitFocus, setActivePortraitFocus] = useState<
     | { kind: "npc"; dialogueIndex: number }
@@ -87,24 +93,28 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const [repaintingVoiceId, setRepaintingVoiceId] = useState<string | null>(null);
   const [generatingArt, setGeneratingArt] = useState<string | null>(null);
   const [pendingRollTransition, setPendingRollTransition] = useState<{
-    nextNode: StoryNode;
-    newCharacters?: Record<string, CharacterProfile>;
-    newLocations?: Record<string, LocationProfile>;
-    newVoices?: StoryVoice[];
+    node: StoryNode;
+    visitedNodeIds: string[];
+    updatedAt: string;
+    activeWorld: ActiveWorldView;
   } | null>(null);
 
   const sceneHeadingRef = useRef<HTMLHeadingElement>(null);
   const artRequestedRef = useRef<Set<string>>(new Set());
   const latestConfigRef = useRef<ModelConfig | null>(null);
   const equipmentDirtyRef = useRef(false);
+  const commitSeqRef = useRef(0);
   const regenerateBranchesRef = useRef<
     ((configOverride?: ModelConfig) => void) | null
   >(null);
 
   latestConfigRef.current = story?.modelConfig ?? null;
 
-  const loadStory = useCallback(async () => {
-    setLoading(true);
+  const loadStory = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setLoading(true);
+    }
     setLoadError(null);
     try {
       const [statusRes, storyRes] = await Promise.all([
@@ -127,12 +137,19 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         ...data.story,
         modelConfig: normalizeConfig(data.story.modelConfig),
       });
+      setSyncState("synced");
     } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : "Failed to load story."
-      );
+      if (silent) {
+        setSyncState("error");
+      } else {
+        setLoadError(
+          err instanceof Error ? err.message : "Failed to load story."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [storyId]);
 
@@ -237,7 +254,23 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       targetId: string,
       expression?: Expression
     ) => {
-      const key = `${targetStory.id}:${kind}:${targetId}:${expression ?? ""}:${targetStory.modelConfig.imageProvider}:${targetStory.modelConfig.presentationMode}`;
+      const expectedPromptHash =
+        kind === "location"
+          ? computeVisualPromptHash(
+              targetStory.locations[targetId]?.visualPrompt
+            )
+          : kind === "voice"
+            ? (() => {
+                const voice = resolveStoryVoices(targetStory).find(
+                  (v) => v.id === targetId
+                );
+                return voice ? computeVoicePromptHash(voice) : "";
+              })()
+            : computeVisualPromptHash(
+                targetStory.characters[targetId]?.visualPrompt
+              );
+
+      const key = `${targetStory.id}:${kind}:${targetId}:${expression ?? ""}:${expectedPromptHash}:${targetStory.modelConfig.imageProvider}:${targetStory.modelConfig.presentationMode}`;
       if (artRequestedRef.current.has(key)) return;
       artRequestedRef.current.add(key);
 
@@ -260,6 +293,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               kind,
               targetId,
               expression,
+              nodeId: targetStory.currentNodeId,
               modelConfig: targetStory.modelConfig,
             }),
           }
@@ -273,7 +307,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           if (!prev) return prev;
           if (kind === "location") {
             const loc = prev.locations[targetId];
-            if (!loc) return prev;
+            if (
+              !loc ||
+              computeVisualPromptHash(loc.visualPrompt) !== expectedPromptHash
+            ) {
+              return prev;
+            }
             return {
               ...prev,
               locations: {
@@ -284,6 +323,13 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           }
           if (kind === "voice") {
             const voices = resolveStoryVoices(prev);
+            const currentVoice = voices.find((v) => v.id === targetId);
+            if (
+              !currentVoice ||
+              computeVoicePromptHash(currentVoice) !== expectedPromptHash
+            ) {
+              return prev;
+            }
             return {
               ...prev,
               voices: voices.map((v) =>
@@ -292,7 +338,13 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
             };
           }
           const char = prev.characters[targetId];
-          if (!char || !expression) return prev;
+          if (
+            !char ||
+            !expression ||
+            computeVisualPromptHash(char.visualPrompt) !== expectedPromptHash
+          ) {
+            return prev;
+          }
           return {
             ...prev,
             characters: {
@@ -357,121 +409,141 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     });
   }, []);
 
-  const persistCursor = useCallback(
-    async (targetStoryId: string, nodeId: string) => {
-      setSyncState("syncing");
-      try {
-        const res = await fetch(`/api/stories/${targetStoryId}/commit`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ nodeId }),
-        });
-        if (!res.ok) throw new Error("Sync failed");
-        const data = (await res.json()) as {
-          visitedNodeIds: string[];
-          updatedAt: string;
-        };
-        setStory((prev) =>
-          prev
-            ? {
-                ...prev,
-                visitedNodeIds: data.visitedNodeIds,
-                updatedAt: data.updatedAt,
-              }
-            : prev
-        );
-        setSyncState("synced");
-      } catch {
-        setSyncState("error");
-      }
-    },
-    []
-  );
-
-  const commitAdvance = useCallback(
-    (
-      nextNode: StoryNode,
-      newCharacters?: Record<string, CharacterProfile>,
-      newLocations?: Record<string, LocationProfile>,
-      newVoices?: StoryVoice[]
-    ) => {
+  const applyCommittedState = useCallback(
+    (payload: {
+      node: StoryNode;
+      visitedNodeIds: string[];
+      updatedAt: string;
+      activeWorld: ActiveWorldView;
+    }) => {
       applyTransition(() => {
         setActiveDialogueIndex(0);
         setRevealCount(2);
+        setActivePortraitFocus({ kind: "npc", dialogueIndex: 0 });
         setStory((prev) => {
           if (!prev) return prev;
-          const visited = prev.visitedNodeIds.includes(nextNode.id)
-            ? prev.visitedNodeIds
-            : [...prev.visitedNodeIds, nextNode.id];
-          let mergedVoices = prev.voices;
-          if (newVoices && newVoices.length > 0 && Array.isArray(prev.voices)) {
-            const seenIds = new Set(prev.voices.map((v) => v.id));
-            const nextList = [...prev.voices];
-            for (const nv of newVoices) {
-              if (!seenIds.has(nv.id) && nextList.length < 10) {
-                nextList.push(nv);
-                seenIds.add(nv.id);
-              }
-            }
-            mergedVoices = nextList;
-          }
           return {
             ...prev,
-            currentNodeId: nextNode.id,
-            visitedNodeIds: visited,
-            voices: mergedVoices,
-            characters: newCharacters
-              ? { ...newCharacters, ...prev.characters }
-              : prev.characters,
-            locations: newLocations
-              ? { ...newLocations, ...prev.locations }
-              : prev.locations,
+            currentNodeId: payload.node.id,
+            visitedNodeIds: payload.visitedNodeIds,
+            updatedAt: payload.updatedAt,
+            // Replace active world cleanly with server-derived lineage view so
+            // rewind or branch switching clears prior branch discoveries.
+            characters: payload.activeWorld.characters,
+            locations: payload.activeWorld.locations,
+            voices: payload.activeWorld.voices,
             nodes: {
               ...prev.nodes,
-              [nextNode.id]: nextNode,
+              [payload.node.id]: payload.node,
             },
           };
         });
       });
-
-      void persistCursor(storyId, nextNode.id);
     },
-    [applyTransition, persistCursor, storyId]
+    [applyTransition]
   );
 
-  const handleAdvance = useCallback(
-    (
-      nextNode: StoryNode,
-      newCharacters?: Record<string, CharacterProfile>,
-      newLocations?: Record<string, LocationProfile>,
-      newVoices?: StoryVoice[]
-    ) => {
-      const checksOn = latestConfigRef.current?.enableSkillChecks ?? true;
-      if (checksOn && nextNode.checkResult) {
-        setPendingRollTransition({
-          nextNode,
-          newCharacters,
-          newLocations,
-          newVoices,
+  const handleCommitTransition = useCallback(
+    async ({
+      nodeId,
+      mode,
+      expectedParentNodeId,
+    }: {
+      nodeId: string;
+      mode: CommitMode;
+      expectedParentNodeId?: string;
+    }) => {
+      const seq = ++commitSeqRef.current;
+      setPendingRollTransition(null);
+      setSyncState("syncing");
+      setCommitNotice(null);
+      try {
+        const res = await fetch(`/api/stories/${storyId}/commit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            nodeId,
+            mode,
+            ...(expectedParentNodeId ? { expectedParentNodeId } : {}),
+          }),
         });
-        return;
+
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          wasDraft?: boolean;
+          visitedNodeIds?: string[];
+          updatedAt?: string;
+          node?: StoryNode;
+          activeWorld?: ActiveWorldView;
+        };
+
+        if (seq !== commitSeqRef.current) return;
+
+        if (res.status === 409) {
+          setSyncState("error");
+          setCommitNotice(
+            data.error ||
+              "This story moved in another tab. Syncing to the latest scene."
+          );
+          await loadStory({ silent: true });
+          return;
+        }
+
+        if (
+          !res.ok ||
+          !data.node ||
+          !data.activeWorld ||
+          !data.visitedNodeIds ||
+          !data.updatedAt
+        ) {
+          setSyncState("error");
+          setCommitNotice(
+            data.error || "Could not commit that choice. Your scene was preserved."
+          );
+          return;
+        }
+
+        setSyncState("synced");
+        const checksOn = latestConfigRef.current?.enableSkillChecks ?? true;
+        if (
+          mode === "advance" &&
+          checksOn &&
+          data.wasDraft &&
+          data.node.checkResult
+        ) {
+          setPendingRollTransition({
+            node: data.node,
+            visitedNodeIds: data.visitedNodeIds,
+            updatedAt: data.updatedAt,
+            activeWorld: data.activeWorld,
+          });
+          return;
+        }
+
+        applyCommittedState({
+          node: data.node,
+          visitedNodeIds: data.visitedNodeIds,
+          updatedAt: data.updatedAt,
+          activeWorld: data.activeWorld,
+        });
+      } catch {
+        if (seq !== commitSeqRef.current) return;
+        setSyncState("error");
+        setCommitNotice(
+          "Connection error while saving your choice. Your scene was preserved."
+        );
       }
-      commitAdvance(nextNode, newCharacters, newLocations, newVoices);
     },
-    [commitAdvance]
+    [storyId, loadStory, applyCommittedState]
   );
 
   const handleFinishRoll = useCallback(() => {
     const pending = pendingRollTransition;
     setPendingRollTransition(null);
     if (!pending) return;
-    commitAdvance(
-      pending.nextNode,
-      pending.newCharacters,
-      pending.newLocations,
-      pending.newVoices
-    );
-  }, [pendingRollTransition, commitAdvance]);
+    applyCommittedState(pending);
+  }, [pendingRollTransition, applyCommittedState]);
 
   const handleSaveModelConfig = useCallback(
     async (nextConfig: ModelConfig) => {
@@ -620,6 +692,12 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
   const handleRepaintVoice = useCallback(
     async (voiceId: string) => {
       if (!story) return;
+      const targetVoice = resolveStoryVoices(story).find(
+        (v) => v.id === voiceId
+      );
+      const expectedPromptHash = targetVoice
+        ? computeVoicePromptHash(targetVoice)
+        : "";
       setRepaintingVoiceId(voiceId);
       try {
         const res = await fetch(`/api/stories/${story.id}/generate-asset`, {
@@ -631,6 +709,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           body: JSON.stringify({
             kind: "voice",
             targetId: voiceId,
+            nodeId: story.currentNodeId,
             modelConfig: story.modelConfig,
             force: true,
           }),
@@ -641,6 +720,13 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         setStory((prev) => {
           if (!prev) return prev;
           const voices = resolveStoryVoices(prev);
+          const currentVoice = voices.find((v) => v.id === voiceId);
+          if (
+            !currentVoice ||
+            computeVoicePromptHash(currentVoice) !== expectedPromptHash
+          ) {
+            return prev;
+          }
           return {
             ...prev,
             voices: voices.map((v) =>
@@ -679,7 +765,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     story,
     currentNode,
     modelConfig: story?.modelConfig ?? null,
-    onAdvance: handleAdvance,
+    onCommitChoice: handleCommitTransition,
   });
 
   regenerateBranchesRef.current = regenerateBranches;
@@ -714,7 +800,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         advanceBeat();
         return;
       }
-      if (!hasHiddenBeats) {
+      if (!hasHiddenBeats && pendingChoiceId === null && pendingRollTransition === null) {
         const num = Number(event.key);
         if (num >= 1 && num <= currentNode.choices.length) {
           event.preventDefault();
@@ -730,6 +816,8 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     treeOpen,
     stateOpen,
     hasHiddenBeats,
+    pendingChoiceId,
+    pendingRollTransition,
     advanceBeat,
     selectChoice,
   ]);
@@ -1141,7 +1229,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               style={{ borderLeftColor: hangingCard.accentColor }}
             >
               <div
-                className="font-display text-xs font-semibold uppercase tracking-[0.1em] leading-tight"
+                className="line-clamp-2 break-words font-display text-xs font-semibold uppercase tracking-[0.1em] leading-tight"
                 style={{ color: hangingCard.accentColor }}
               >
                 {hangingCard.name}
@@ -1191,7 +1279,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
 
         <aside
           aria-label="Dialogue feed"
-          className="loom-feld-monolith flex min-h-0 flex-1 flex-col pt-7 pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0"
+          className="loom-feld-monolith flex min-h-0 flex-1 flex-col pt-9 pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0"
         >
           {/* Subtle top bookmark header band on the Feld monolith */}
           <div className="hidden items-center justify-between border-b border-[#2c2620] bg-[#15120f]/90 px-5 py-1.5 font-mono text-[0.68rem] uppercase tracking-[0.16em] text-[#8c8579] md:flex">
@@ -1202,6 +1290,21 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           </div>
 
           <div className="loom-scroll min-h-0 flex-1 overflow-y-auto">
+            {commitNotice ? (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-3 border-b border-[#5e2a25] bg-[#211312]/95 px-4 py-2 text-xs text-[#f0bdb8] sm:px-7"
+              >
+                <span className="min-w-0 font-serif italic">{commitNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setCommitNotice(null)}
+                  className="min-h-[36px] shrink-0 px-2 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#a99e90] hover:text-[#faf4e8] focus-visible:outline-1 focus-visible:outline-[#d9a952]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
             {narrator.audioError ? (
               <div className="flex items-center justify-between gap-3 border-b border-[#5e2a25] bg-[#211312]/95 px-4 py-2 text-xs text-[#f0bdb8] sm:px-7">
                 <span className="min-w-0 truncate font-serif italic">
@@ -1256,7 +1359,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
               stepReveal={config.stepReveal}
               showLookaheadPips={config.showLookaheadPips}
               revealCount={revealCount}
-              rollingCheck={pendingRollTransition?.nextNode.checkResult ?? null}
+              rollingCheck={pendingRollTransition?.node.checkResult ?? null}
               onFinishRoll={handleFinishRoll}
               onAdvanceBeat={advanceBeat}
               onSkipToChoices={skipToChoices}
@@ -1295,7 +1398,9 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         open={treeOpen}
         onClose={() => setTreeOpen(false)}
         story={story}
-        onJumpToNode={commitAdvance}
+        onJumpToNode={(node) => {
+          void handleCommitTransition({ nodeId: node.id, mode: "rewind" });
+        }}
       />
 
       <CharacterSheetModal
