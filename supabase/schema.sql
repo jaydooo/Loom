@@ -282,6 +282,7 @@ create or replace function public.loom_commit_node(
 returns jsonb
 language plpgsql
 security invoker
+set search_path = ''
 as $$
 declare
   v_story public.stories%rowtype;
@@ -445,6 +446,7 @@ create or replace function public.loom_upsert_art_cache(
 returns boolean
 language plpgsql
 security invoker
+set search_path = ''
 as $$
 declare
   v_story public.stories%rowtype;

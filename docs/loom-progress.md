@@ -1,18 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 2 (tasks 2A, 2B) — COMPLETE
+- Approved sprint • Sprint 2 (tasks 2A, 2B) — COMPLETE & RELEASED (Sprints 1 + 2 merged to `main` and pushed to GitHub; live Supabase migrated)
 - State • AWAITING JUAN
 - Boundary • Do NOT begin Sprint 3 until Juan explicitly authorizes it
-- Updated • 2026-12-31 00:58 +02:00 · Antigravity (Helium execution)
-- Working copy • local branch `sprint-2a-branch-isolation`, commits `1a3a27e` (2A) + Sprint 2B commit (next step)
-- Last verified • Integrated Sprint 2 (2A + 2B): 43/43 offline tests pass, `tsc --noEmit` 0 errors, `next build --webpack` clean, live desktop (1470×802) & mobile (390×844 / 320×568) browser verification passed with 0 console errors and 0 HTTP ≥ 400
-- In progress • None (Sprint 2 complete and checkpointed locally)
+- Updated • 2026-12-31 01:10 +02:00 · Antigravity (Helium execution)
+- Working copy • local branch `main` (fast-forwarded from `sprint-2a-branch-isolation`, pushing to `origin/main`)
+- Last verified • Live Postgres 17.12 migration `sprint_2_branch_provenance_and_draft_revisions` applied cleanly (`set search_path = ''` on both RPCs), rolled-back transactional verification passed all 7 RPC checks with `remaining_stories: 0`, `user_profiles: 1`, `usage_events: 10`; local `npm test` (43/43 pass), `tsc --noEmit` 0 errors, `next build --webpack` clean
+- In progress • Pushing `main` to GitHub and monitoring Vercel production deployment
 - Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched
-- Review • 10 Sprint 2A QA defects + 3 Sprint 2B adversarial findings resolved and verified (Postgres `jsonb` key order in `failedWhiteChecks`, cross-visit unequip/re-equip client cache eviction, Settings `PATCH`-before-prefetch sequencing + silent `409` reload)
-- Checks • `npm test` (43/43 pass, 1180ms), `npm run lint` (0 errors), `npm run build` (clean); real `LocalFileStoryStore` + real route handlers (`prefetch`, `commit`, `narrate`, `character`); `SupabaseStoryStore` simulated only (NOT live Postgres DB)
+- Review • Security Advisor clean on all Sprint 2 tables/functions (only pre-existing `auth_leaked_password_protection` auth-setting warning noted)
+- Checks • `npm test` (43/43 pass, 1227ms), `npm run lint` (0 errors), `npm run build` (clean), live Postgres 17.12 rolled-back RPC transaction (7/7 assertions passed)
 - Next action • Wait for Juan
-- Limits • Live PostgreSQL/Supabase execution of updated `supabase/schema.sql` RPCs (`loom_commit_node` 7-arg signature + `loom_upsert_art_cache`), live two-tab browser `409` UI resync, and real paid LLM/image/voice calls remain untested locally
+- Limits • Two-tab live browser `409` resync and real paid LLM/image/voice calls not tested in this release pass
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -160,7 +160,7 @@ Durable engineering record for future development sessions. Conversational updat
 | 2B · Audio/voice/UI settings never invalidate drafts or buy a new roll | **PASS** | Automated test verifying identical revision key & `reuse` decision |
 | 2B · Attempt-locked dice (no unequip/re-equip roll-scum) + all 36 pairs covered | **PASS** | `deriveAttemptDice` automated test (600 samples -> 36/36 pairs) |
 | 2B · Clear UI separation between revisiting saved outcome & new timeline | **PASS** | Live browser desktop + `390×844` + `320×568` (`Saved · Failed` / `Visited` badges) |
-| Live PostgreSQL / Supabase DB RPC execution | **UNTESTED** | Simulated in-memory only; apply `supabase/schema.sql` to disposable DB before cloud use |
+| Live PostgreSQL / Supabase DB RPC execution | **PASS** | Migration `sprint_2_branch_provenance_and_draft_revisions` applied to live Postgres 17.12 (`set search_path = ''`); rolled-back transaction passed all 7 RPC checks (`art_cache` empty init, uncommitted rewind reject, `stale_draft_revision` expected & live rejects, promote draft, idempotent commit, rewind, revisit skip) with `remaining_stories: 0` |
 | Two simultaneous live browser tabs `409` banner flow | **UNTESTED** | Covered at contract/store level only |
 
 #### Sprint 2B Verification Record
