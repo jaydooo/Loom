@@ -204,7 +204,12 @@ export const TEXT_PROVIDERS: TextProviderMeta[] = [
       {
         id: "gemini-3.5-flash-lite",
         label: "Gemini 3.5 Flash-Lite",
-        note: "Ultra-low cost for parallel lookahead",
+        note: "Latest GA Flash-Lite ($0.30 / $2.50 per 1M)",
+      },
+      {
+        id: "gemini-3.1-flash-lite",
+        label: "Gemini 3.1 Flash-Lite",
+        note: "Cheapest active Flash-Lite ($0.25 / $1.50 per 1M)",
       },
     ],
   },

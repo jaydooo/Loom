@@ -20,7 +20,13 @@ function getTextRatesPerMillion(model: string): {
   cachedInput: number;
 } {
   const m = model.toLowerCase();
-  if (m.includes("flash-lite") || m.includes("3.5-flash-lite")) {
+  if (m.includes("3.5-flash-lite")) {
+    return { input: 0.3, output: 2.5, cachedInput: 0.03 };
+  }
+  if (m.includes("3.1-flash-lite")) {
+    return { input: 0.25, output: 1.5, cachedInput: 0.025 };
+  }
+  if (m.includes("flash-lite")) {
     return { input: 0.1, output: 0.4, cachedInput: 0.01 };
   }
   if (m.includes("gemini-3.8-flash") || m.includes("gemini")) {

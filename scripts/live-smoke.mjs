@@ -22,7 +22,7 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_MODELS = {
   mock: "loom-demo-v1",
   custom: "deepseek-v4.1-flash-abliterated",
-  google: "gemini-3.8-flash-lite",
+  google: "gemini-3.1-flash-lite",
   openrouter: "deepseek/deepseek-chat-v3-0324",
   openai: "gpt-4.1-mini",
   anthropic: "claude-haiku-4-5",
