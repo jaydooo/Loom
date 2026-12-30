@@ -42,6 +42,25 @@ export type VoiceProviderId =
 
 export type VoiceScope = "all" | "dialogue-only" | "narration-only";
 
+export type VoiceGender = "female" | "male" | "androgynous";
+
+export type VoiceAge = "young" | "adult" | "middle" | "older";
+
+export interface CharacterVoiceProfile {
+  gender: VoiceGender;
+  age: VoiceAge;
+  timbre: string;
+}
+
+export type ReasoningEffort =
+  | "default"
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh";
+
 export type PresentationMode = "framed-card" | "vn-sprite";
 
 export type DialogueLayout = "disco-tape" | "sleeper-feed" | "bottom-stage";
@@ -193,6 +212,8 @@ export type PrimitiveFlagValue = boolean | string | number;
 export interface ModelConfig {
   textProvider: TextProviderId;
   textModel: string;
+  reasoningEffort?: ReasoningEffort;
+  modelReasoningEfforts?: Record<string, ReasoningEffort>;
   customBaseUrl?: string;
   imageProvider: ImageProviderId;
   imageModel: string;
@@ -223,6 +244,8 @@ export interface CharacterProfile {
   accentColor: string;
   portraits: Partial<Record<Expression, string>>;
   voiceId?: string;
+  voiceProfile?: CharacterVoiceProfile;
+  voiceAssignments?: Partial<Record<Exclude<VoiceProviderId, "off">, string>>;
 }
 
 export interface LocationProfile {

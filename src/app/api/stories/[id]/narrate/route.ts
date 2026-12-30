@@ -3,6 +3,10 @@ import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import {
+  getCastingPool,
+  resolveCastVoiceForCharacter,
+} from "@/lib/ai/voice-casting";
+import {
   buildAudioCacheKey,
   resolveVoiceIdForRole,
   synthesizeSpeech,
@@ -58,20 +62,52 @@ export async function POST(
   const profile = !headerVoiceKey ? await store.getProfile(auth.user.id) : null;
   const apiKeyOverride = headerVoiceKey || profile?.apiKeys[provider];
 
-  const characterVoiceId =
-    parsed.data.speakerType === "dialogue" && parsed.data.speakerId
-      ? story.characters[parsed.data.speakerId]?.voiceId
-      : undefined;
+  let voiceId = "";
+  let voiceLabel: string | undefined;
 
-  const voiceId = resolveVoiceIdForRole({
-    provider,
-    model: effectiveConfig.voiceModel,
-    narratorVoiceId: effectiveConfig.narratorVoiceId,
-    innerVoicesUseNarrator: effectiveConfig.innerVoicesUseNarrator ?? true,
-    speakerType: parsed.data.speakerType,
-    speakerId: parsed.data.speakerId,
-    characterVoiceId,
-  });
+  if (
+    parsed.data.speakerType === "dialogue" &&
+    parsed.data.speakerId &&
+    story.characters[parsed.data.speakerId]
+  ) {
+    const cast = resolveCastVoiceForCharacter({
+      story,
+      characterId: parsed.data.speakerId,
+      provider,
+      model: effectiveConfig.voiceModel,
+      narratorVoiceId: effectiveConfig.narratorVoiceId,
+    });
+    voiceId = cast.voiceId;
+    voiceLabel = cast.voiceLabel;
+    if (cast.newlyAssigned) {
+      try {
+        await store.updateCharacterState(
+          story.id,
+          {
+            characterVoicePatch: {
+              characterId: parsed.data.speakerId,
+              provider,
+              voiceId: cast.voiceId,
+              voiceProfile: cast.profile,
+            },
+          },
+          auth.user.id
+        );
+      } catch {
+        // Non-fatal: never block audio playback if persistence fails.
+      }
+    }
+  } else {
+    voiceId = resolveVoiceIdForRole({
+      provider,
+      model: effectiveConfig.voiceModel,
+      narratorVoiceId: effectiveConfig.narratorVoiceId,
+      innerVoicesUseNarrator: effectiveConfig.innerVoicesUseNarrator ?? true,
+      speakerType: parsed.data.speakerType,
+      speakerId: parsed.data.speakerId,
+      availableVoices: getCastingPool(provider, effectiveConfig.voiceModel),
+    });
+  }
 
   const hash = buildAudioCacheKey({
     nodeId: parsed.data.nodeId,
@@ -96,6 +132,7 @@ export async function POST(
         return NextResponse.json({
           url: `/api/assets/${id}/${candidateKey}`,
           voiceId,
+          ...(voiceLabel ? { voiceLabel } : {}),
           model: effectiveConfig.voiceModel || "",
           cached: true,
         });
@@ -147,7 +184,13 @@ export async function POST(
       // Telemetry failures must never block audio playback.
     }
 
-    return NextResponse.json({ url, voiceId, model: recordedModel, cached: false });
+    return NextResponse.json({
+      url,
+      voiceId,
+      ...(voiceLabel ? { voiceLabel } : {}),
+      model: recordedModel,
+      cached: false,
+    });
   } catch (err) {
     if (err instanceof MissingApiKeyError) {
       return NextResponse.json({ error: err.message }, { status: 400 });

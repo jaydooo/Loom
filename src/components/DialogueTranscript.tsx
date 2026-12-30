@@ -12,6 +12,7 @@ import {
   makeCheckKey,
   normalizeStats,
 } from "@/lib/game/checks";
+import { stripVoicePerformanceTags } from "@/lib/ai/voice-markup";
 import {
   getVoiceMeta,
   pickDemoVoicePortrait,
@@ -306,7 +307,7 @@ export function DialogueTranscript({
                 </div>
 
                 <p className="loom-prose font-serif text-[0.875rem] leading-[1.64] text-[#dcd5c7]">
-                  {node.narration}
+                  {stripVoicePerformanceTags(node.narration)}
                 </p>
 
                 {node.dialogue.map((line, i) => {
@@ -323,7 +324,7 @@ export function DialogueTranscript({
                         {sp?.name ?? line.speakerId}
                       </span>
                       <span className="mx-1.5 opacity-55">&ndash;</span>
-                      &ldquo;{line.text}&rdquo;
+                      &ldquo;{stripVoicePerformanceTags(line.text)}&rdquo;
                     </p>
                   );
                 })}
@@ -374,7 +375,7 @@ export function DialogueTranscript({
                   key={beatKey}
                   className="loom-beat-enter loom-prose font-serif text-[0.95rem] leading-[1.7] text-[#e1dacb]"
                 >
-                  {beat.text}
+                  {stripVoicePerformanceTags(beat.text)}
                   {voiceEnabled && onTogglePlayBeat ? (
                     <BeatVoiceButton
                       beatKey={beatKey}
@@ -406,7 +407,7 @@ export function DialogueTranscript({
                     {speaker?.name ?? beat.speakerId}
                   </span>
                   <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
-                  &ldquo;{beat.text}&rdquo;
+                  &ldquo;{stripVoicePerformanceTags(beat.text)}&rdquo;
                   {voiceEnabled && onTogglePlayBeat ? (
                     <BeatVoiceButton
                       beatKey={beatKey}
@@ -473,7 +474,7 @@ export function DialogueTranscript({
                     </span>
                   ) : null}
                   <span className="mx-1.5 text-[#8c8579]">&ndash;</span>
-                  {beat.voice.text}
+                  {stripVoicePerformanceTags(beat.voice.text)}
                   {voiceEnabled && onTogglePlayBeat ? (
                     <BeatVoiceButton
                       beatKey={beatKey}

@@ -1,3 +1,4 @@
+import { stripVoicePerformanceTags } from "../ai/voice-markup";
 import { normalizeStats } from "./checks";
 import {
   EQUIPMENT_SLOTS,
@@ -809,7 +810,7 @@ export function buildOpeningPrompt(
     `Return:`,
     ...customVoiceInstructions,
     `- A protagonist object describing who the player is (name, archetype, vivid physical appearance, concise visualPrompt for full-body oil painting, starting conditionNote, and 3–5 startingEquipped worn clothing pieces and held items across head/outerwear/outfit/accessory/leftHand/rightHand, using this story's voice IDs for any bonusStat).`,
-    `- 2–3 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, and detailed visualPrompts suitable for consistent oil-painted portrait generation.`,
+    `- 2–3 distinct initial characters with kebab-case IDs, evocative roles, brief bios, accent hex colors, detailed visualPrompts for oil-painted portraits, and accurate voiceGender / voiceAge / voiceTimbre so Loom's Casting Director matches each voice actor.`,
     `- 1 starting location with a kebab-case ID, description, moodColor hex, and detailed visualPrompt suitable for a wide 16:9 oil-painted backdrop.`,
     `- An atmospheric opening scene (narration + 1–2 dialogue lines + 1–2 passive inner voices speaking as this story's exact voice IDs) and 3 distinct opening choices.`,
     `- Starting statePatch (1–2 signature starting inventory items and 1–2 initial flags if helpful; statDeltas as [] unless warranted).`,
@@ -834,7 +835,7 @@ export function buildContinuationPrefix(
   const lineage = getLineageNodes(story, parentNode.id).slice(-5);
   const historyLines = lineage.map(
     (node) =>
-      `[Turn ${node.depth + 1} | ${node.sceneTitle}] ${node.fromChoiceLabel ? `(Chose: "${node.fromChoiceLabel}") ` : ""}${node.memorySummary || node.narration.slice(0, 140)}`
+      `[Turn ${node.depth + 1} | ${node.sceneTitle}] ${node.fromChoiceLabel ? `(Chose: "${node.fromChoiceLabel}") ` : ""}${node.memorySummary || stripVoicePerformanceTags(node.narration).slice(0, 140)}`
   );
 
   const protagonist = resolveProtagonist(story);
@@ -878,9 +879,10 @@ export function buildContinuationPrefix(
     ...historyLines,
     ``,
     `CURRENT SCENE (Turn ${parentNode.depth + 1}: "${parentNode.sceneTitle}" at ${parentNode.locationId}):`,
-    parentNode.narration,
+    stripVoicePerformanceTags(parentNode.narration),
     ...parentNode.dialogue.map(
-      (line) => `${line.speakerId} (${line.expression}): "${line.text}"`
+      (line) =>
+        `${line.speakerId} (${line.expression}): "${stripVoicePerformanceTags(line.text)}"`
     ),
     ``,
     `CURRENT GAME STATE:`,

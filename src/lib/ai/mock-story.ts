@@ -1486,6 +1486,7 @@ export function buildMockOpening(
         visualPrompt: "Weary sharp-eyed clockmaker in damp dark coat with copper loupe, oil-painted portrait",
         accentColor: "#d9a952",
         portraits: {},
+        voiceProfile: { gender: "male", age: "middle", timbre: "measured formal wry" },
       }
     : isOrbital
       ? {
@@ -1496,6 +1497,7 @@ export function buildMockOpening(
           visualPrompt: "Pragmatic spacecraft engineer in worn slate jacket, moody oil-painted portrait",
           accentColor: "#5cb6d4",
           portraits: {},
+          voiceProfile: { gender: "female", age: "adult", timbre: "crisp sharp calm" },
         }
       : {
           id: "maren-vance",
@@ -1505,6 +1507,7 @@ export function buildMockOpening(
           visualPrompt: "Weary coastal archivist in damp navy trench coat with ochre brass pin, impasto oil portrait",
           accentColor: "#5cb6d4",
           portraits: {},
+          voiceProfile: { gender: "female", age: "middle", timbre: "warm measured weathered" },
         };
 
   const defaultCharB: CharacterProfile = isCinder
@@ -1516,6 +1519,7 @@ export function buildMockOpening(
         visualPrompt: "Wry courier in salt-stained dark wool cape, terracotta lighting, impasto oil portrait",
         accentColor: "#d98c54",
         portraits: {},
+        voiceProfile: { gender: "female", age: "young", timbre: "bright wry energetic" },
       }
     : isOrbital
       ? {
@@ -1526,6 +1530,7 @@ export function buildMockOpening(
           visualPrompt: "Weathered officer portrait lit in dim amber-rust shadows, impasto oil painting",
           accentColor: "#d05147",
           portraits: {},
+          voiceProfile: { gender: "androgynous", age: "adult", timbre: "calm formal quiet" },
         }
       : {
           id: "kestrel",
@@ -1535,6 +1540,7 @@ export function buildMockOpening(
           visualPrompt: "Sharp-featured night courier in waxed olive-brown jacket with brass radio earpiece, impasto oil portrait",
           accentColor: "#d9a952",
           portraits: {},
+          voiceProfile: { gender: "male", age: "young", timbre: "wry bright conversational" },
         };
 
   const seededCast: CharacterProfile[] =

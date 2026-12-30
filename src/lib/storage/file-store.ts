@@ -11,6 +11,7 @@ import { resolveStoryVoices } from "../game/voices";
 import type {
   AssetTarget,
   CharacterProfile,
+  CharacterVoiceProfile,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
@@ -23,6 +24,7 @@ import type {
   StoryVoice,
   UsageEventRecord,
   UserProfileRecord,
+  VoiceProviderId,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
 
@@ -325,12 +327,19 @@ export class LocalFileStoryStore implements StoryStore {
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
       voices?: StoryVoice[];
+      characterVoicePatch?: {
+        characterId: string;
+        provider: Exclude<VoiceProviderId, "off">;
+        voiceId: string;
+        voiceProfile?: CharacterVoiceProfile;
+      };
     },
     _userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
     voices?: StoryVoice[];
+    characters?: Record<string, CharacterProfile>;
     updatedAt: string;
   } | null> {
     return withStoryLock(storyId, async () => {
@@ -356,6 +365,22 @@ export class LocalFileStoryStore implements StoryStore {
 
       if (patch.voices) {
         story.voices = patch.voices;
+      }
+
+      if (patch.characterVoicePatch) {
+        const { characterId, provider, voiceId, voiceProfile } =
+          patch.characterVoicePatch;
+        const char = story.characters[characterId];
+        if (char) {
+          story.characters[characterId] = {
+            ...char,
+            voiceAssignments: {
+              ...(char.voiceAssignments ?? {}),
+              [provider]: voiceId,
+            },
+            ...(voiceProfile ? { voiceProfile } : {}),
+          };
+        }
       }
 
       let updatedSnapshot: GameState | undefined;
@@ -406,6 +431,7 @@ export class LocalFileStoryStore implements StoryStore {
         protagonist: story.protagonist,
         stateSnapshot: updatedSnapshot,
         voices: story.voices,
+        ...(patch.characterVoicePatch ? { characters: story.characters } : {}),
         updatedAt: story.updatedAt,
       };
     });

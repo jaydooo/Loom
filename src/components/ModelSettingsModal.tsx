@@ -10,6 +10,13 @@ import {
   getTextProviderMeta,
   getVoiceProviderMeta,
 } from "@/lib/game/model-catalog";
+import {
+  formatReasoningEffortLabel,
+  getReasoningEffortOptionsForModel,
+  makeModelEffortKey,
+  resolveEffectiveReasoningEffort,
+} from "@/lib/ai/reasoning-options";
+import { getVoiceExpressiveProfile } from "@/lib/ai/voice-markup";
 import { loadStoredApiKeys, saveStoredApiKeys } from "@/lib/client-keys";
 import type {
   ApiKeyBag,
@@ -609,6 +616,46 @@ export function ModelSettingsModal({
     }));
   };
 
+  const withModelEffortSync = (
+    prev: ModelConfig,
+    nextProvider: TextProviderId,
+    nextModel: string,
+    extra?: Partial<ModelConfig>
+  ): ModelConfig => {
+    const key = makeModelEffortKey(nextProvider, nextModel);
+    const remembered = prev.modelReasoningEfforts?.[key] ?? "default";
+    return {
+      ...prev,
+      ...extra,
+      textProvider: nextProvider,
+      textModel: nextModel,
+      reasoningEffort: remembered,
+    };
+  };
+
+  const cycleReasoningEffort = (dir: 1 | -1) => {
+    setDraft((prev) => {
+      const meta = getReasoningEffortOptionsForModel(
+        prev.textProvider,
+        prev.textModel
+      );
+      const current = resolveEffectiveReasoningEffort(prev);
+      const rawIdx = meta.levels.indexOf(current);
+      const idx = rawIdx === -1 ? 0 : rawIdx;
+      const next =
+        meta.levels[(idx + dir + meta.levels.length) % meta.levels.length];
+      const key = makeModelEffortKey(prev.textProvider, prev.textModel);
+      return {
+        ...prev,
+        reasoningEffort: next,
+        modelReasoningEfforts: {
+          ...(prev.modelReasoningEfforts ?? {}),
+          [key]: next,
+        },
+      };
+    });
+  };
+
   const cycleTextProvider = (dir: 1 | -1) => {
     stopPipelineTest();
     setPipelineSteps([]);
@@ -619,16 +666,19 @@ export function ModelSettingsModal({
       next.id !== "mock"
         ? discoveredCatalog[next.id as ApiKeyProvider]?.textModels[0]?.id
         : undefined;
-    setDraft((prev) => ({
-      ...prev,
-      textProvider: next.id as TextProviderId,
-      textModel: discoveredFirst || next.models[0]?.id || "",
-      ...(next.id === "custom"
-        ? {
-            customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
-          }
-        : {}),
-    }));
+    const nextModel = discoveredFirst || next.models[0]?.id || "";
+    setDraft((prev) =>
+      withModelEffortSync(
+        prev,
+        next.id as TextProviderId,
+        nextModel,
+        next.id === "custom"
+          ? {
+              customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
+            }
+          : undefined
+      )
+    );
   };
 
   const cycleImageProvider = (dir: 1 | -1) => {
@@ -1242,24 +1292,28 @@ export function ModelSettingsModal({
     const nextImageModel =
       result?.imageModels[0]?.id ?? iMeta?.models[0]?.id ?? "";
 
-    setDraft((prev) => ({
-      ...prev,
-      ...((mode === "both" || mode === "text") && tMeta
-        ? {
-            textProvider: provider as TextProviderId,
-            textModel: nextTextModel || prev.textModel,
-          }
-        : {}),
-      ...((mode === "both" || mode === "image") && iMeta
-        ? {
-            imageProvider: provider as ImageProviderId,
-            imageModel: nextImageModel || prev.imageModel,
-          }
-        : {}),
-      ...(provider === "custom"
-        ? { customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL }
-        : {}),
-    }));
+    setDraft((prev) => {
+      const next = {
+        ...prev,
+        ...((mode === "both" || mode === "image") && iMeta
+          ? {
+              imageProvider: provider as ImageProviderId,
+              imageModel: nextImageModel || prev.imageModel,
+            }
+          : {}),
+        ...(provider === "custom"
+          ? { customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL }
+          : {}),
+      };
+      if ((mode === "both" || mode === "text") && tMeta) {
+        return withModelEffortSync(
+          next,
+          provider as TextProviderId,
+          nextTextModel || prev.textModel
+        );
+      }
+      return next;
+    });
   };
 
   const handleSave = async () => {
@@ -1834,19 +1888,20 @@ export function ModelSettingsModal({
                                     provider.id as ApiKeyProvider
                                   ]?.textModels[0]?.id
                                 : undefined;
-                            setDraft((prev) => ({
-                              ...prev,
-                              textProvider: provider.id as TextProviderId,
-                              textModel:
+                            setDraft((prev) =>
+                              withModelEffortSync(
+                                prev,
+                                provider.id as TextProviderId,
                                 discoveredFirst || provider.models[0]?.id || "",
-                              ...(provider.id === "custom"
-                                ? {
-                                    customBaseUrl:
-                                      prev.customBaseUrl?.trim() ||
-                                      DEFAULT_CUSTOM_URL,
-                                  }
-                                : {}),
-                            }));
+                                provider.id === "custom"
+                                  ? {
+                                      customBaseUrl:
+                                        prev.customBaseUrl?.trim() ||
+                                        DEFAULT_CUSTOM_URL,
+                                    }
+                                  : undefined
+                              )
+                            );
                           }}
                           className={`inline-flex items-center gap-1.5 font-display text-xs uppercase tracking-[0.14em] transition-colors ${
                             active
@@ -1907,14 +1962,39 @@ export function ModelSettingsModal({
                     type="text"
                     value={draft.textModel}
                     onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        textModel: e.target.value,
-                      }))
+                      setDraft((prev) =>
+                        withModelEffortSync(
+                          prev,
+                          prev.textProvider,
+                          e.target.value
+                        )
+                      )
                     }
                     className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
                   />
                 </div>
+
+                {draft.textProvider !== "mock"
+                  ? (() => {
+                      const effortMeta = getReasoningEffortOptionsForModel(
+                        draft.textProvider,
+                        draft.textModel
+                      );
+                      const effectiveEffort =
+                        resolveEffectiveReasoningEffort(draft);
+                      return (
+                        <ArrowStepperRow
+                          label="Reasoning Effort"
+                          description={effortMeta.note}
+                          valueLabel={formatReasoningEffortLabel(
+                            effectiveEffort
+                          )}
+                          onPrev={() => cycleReasoningEffort(-1)}
+                          onNext={() => cycleReasoningEffort(1)}
+                        />
+                      );
+                    })()
+                  : null}
 
                 {draft.textProvider !== "mock" ? (
                   <div className="space-y-3 py-5">
@@ -1989,10 +2069,13 @@ export function ModelSettingsModal({
                               key={model.id}
                               type="button"
                               onClick={() =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  textModel: model.id,
-                                }))
+                                setDraft((prev) =>
+                                  withModelEffortSync(
+                                    prev,
+                                    prev.textProvider,
+                                    model.id
+                                  )
+                                )
                               }
                               className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
                             >
@@ -2750,6 +2833,26 @@ export function ModelSettingsModal({
                         className="loom-ink-input w-full py-1.5 font-mono text-xs text-[#e9c476] sm:max-w-xs sm:text-right"
                       />
                     </div>
+
+                    {(() => {
+                      const expressiveProfile =
+                        getVoiceExpressiveProfile(draft);
+                      return (
+                        <div className="flex flex-col gap-1.5 py-4 sm:flex-row sm:items-baseline sm:justify-between sm:gap-8">
+                          <div className="min-w-0">
+                            <span className="block font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                              GM Voice Direction
+                            </span>
+                            <p className="mt-1 font-serif text-xs italic leading-relaxed text-[#999080]">
+                              {expressiveProfile.summary}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-mono text-[0.7rem] uppercase tracking-[0.12em] text-[#e9c476]">
+                            {expressiveProfile.label}
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                     {voiceMeta.models.length > 0 ? (
                       <div className="space-y-3 py-4">

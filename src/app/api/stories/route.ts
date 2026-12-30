@@ -12,6 +12,7 @@ import {
   estimateImageCostUsd,
   estimateTextCostUsd,
 } from "@/lib/ai/usage-pricing";
+import { autoCastRosterForProvider } from "@/lib/ai/voice-casting";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -299,6 +300,16 @@ export async function POST(request: Request) {
 
     await Promise.all(assetTasks);
 
+    const castCharacters =
+      modelConfig.voiceProvider !== "off"
+        ? autoCastRosterForProvider({
+            characters: opening.characters,
+            provider: modelConfig.voiceProvider,
+            model: modelConfig.voiceModel,
+            narratorVoiceId: modelConfig.narratorVoiceId,
+          })
+        : opening.characters;
+
     const story: Story = {
       id: storyId,
       title,
@@ -312,7 +323,7 @@ export async function POST(request: Request) {
       modelConfig,
       voices: opening.voices,
       protagonist: opening.protagonist,
-      characters: opening.characters,
+      characters: castCharacters,
       locations: opening.locations,
       nodes: {
         [opening.rootNode.id]: opening.rootNode,

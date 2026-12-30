@@ -3,6 +3,7 @@ import type {
   ApiKeyProvider,
   AssetTarget,
   CharacterProfile,
+  CharacterVoiceProfile,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
@@ -15,6 +16,7 @@ import type {
   StoryVoice,
   UsageEventRecord,
   UserProfileRecord,
+  VoiceProviderId,
 } from "../game/types";
 
 export interface ProfilePatch {
@@ -63,12 +65,19 @@ export interface StoryStore {
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
       voices?: StoryVoice[];
+      characterVoicePatch?: {
+        characterId: string;
+        provider: Exclude<VoiceProviderId, "off">;
+        voiceId: string;
+        voiceProfile?: CharacterVoiceProfile;
+      };
     },
     userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
     voices?: StoryVoice[];
+    characters?: Record<string, CharacterProfile>;
     updatedAt: string;
   } | null>;
   deleteStory(id: string, userId?: string): Promise<boolean>;

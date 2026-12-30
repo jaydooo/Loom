@@ -1,7 +1,22 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Loader2, Paintbrush, Pencil } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Paintbrush,
+  Pencil,
+  Square,
+  Volume2,
+} from "lucide-react";
+import { buildVoiceKeyHeader } from "@/lib/client-keys";
+import {
+  getCastingPool,
+  inferCharacterVoiceProfile,
+  resolveCastVoiceForCharacter,
+} from "@/lib/ai/voice-casting";
 import { normalizeStats } from "@/lib/game/checks";
 import {
   EQUIPMENT_SLOTS,
@@ -27,6 +42,7 @@ import type {
   Story,
   StoryNode,
   StoryVoice,
+  VoiceProviderId,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
 
@@ -39,6 +55,11 @@ interface CharacterSheetModalProps {
     protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
     equipped?: Partial<EquippedLoadout>;
     voices?: StoryVoice[];
+    characterVoicePatch?: {
+      characterId: string;
+      provider: Exclude<VoiceProviderId, "off">;
+      voiceId: string;
+    };
   }) => Promise<void>;
   onRepaintProtagonist: () => Promise<void>;
   repainting: boolean;
@@ -165,6 +186,132 @@ export function CharacterSheetModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingLook, setEditingLook] = useState(false);
   const [editingVoices, setEditingVoices] = useState(false);
+  const [recastingCharId, setRecastingCharId] = useState<string | null>(null);
+  const [previewCharId, setPreviewCharId] = useState<string | null>(null);
+  const [previewBusyCharId, setPreviewBusyCharId] = useState<string | null>(null);
+  const castAudioRef = useRef<HTMLAudioElement | null>(null);
+  const castAudioUrlRef = useRef<string | null>(null);
+
+  const stopCastPreview = useCallback(() => {
+    if (castAudioRef.current) {
+      castAudioRef.current.pause();
+      castAudioRef.current.onended = null;
+      castAudioRef.current.onerror = null;
+      castAudioRef.current = null;
+    }
+    if (castAudioUrlRef.current) {
+      URL.revokeObjectURL(castAudioUrlRef.current);
+      castAudioUrlRef.current = null;
+    }
+    setPreviewCharId(null);
+    setPreviewBusyCharId(null);
+  }, []);
+
+  useEffect(() => {
+    if (!open) stopCastPreview();
+    return () => stopCastPreview();
+  }, [open, stopCastPreview]);
+
+  const activeVoiceProvider =
+    story.modelConfig.voiceProvider !== "off"
+      ? story.modelConfig.voiceProvider
+      : null;
+
+  const castPool = useMemo(
+    () =>
+      activeVoiceProvider
+        ? getCastingPool(activeVoiceProvider, story.modelConfig.voiceModel)
+        : [],
+    [activeVoiceProvider, story.modelConfig.voiceModel]
+  );
+
+  const handleCycleCharacterVoice = async (
+    characterId: string,
+    currentVoiceId: string,
+    dir: 1 | -1
+  ) => {
+    if (!activeVoiceProvider || castPool.length === 0) return;
+    stopCastPreview();
+    setActionError(null);
+    setRecastingCharId(characterId);
+    try {
+      const idx = Math.max(
+        0,
+        castPool.findIndex((c) => c.id === currentVoiceId)
+      );
+      const next = castPool[(idx + dir + castPool.length) % castPool.length];
+      await onUpdateCharacter({
+        characterVoicePatch: {
+          characterId,
+          provider: activeVoiceProvider,
+          voiceId: next.id,
+        },
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not update character voice."
+      );
+    } finally {
+      setRecastingCharId(null);
+    }
+  };
+
+  const handlePreviewCharacterVoice = async (
+    characterId: string,
+    charName: string,
+    voiceId: string
+  ) => {
+    if (!activeVoiceProvider) return;
+    if (previewCharId === characterId) {
+      stopCastPreview();
+      return;
+    }
+    stopCastPreview();
+    setActionError(null);
+    setPreviewBusyCharId(characterId);
+    try {
+      const res = await fetch("/api/voice/preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...buildVoiceKeyHeader(activeVoiceProvider),
+        },
+        body: JSON.stringify({
+          voiceProvider: activeVoiceProvider,
+          voiceModel: story.modelConfig.voiceModel || "",
+          voiceId,
+          text: `${charName}, speaking on the record.`,
+          ...(activeVoiceProvider === "custom" && story.modelConfig.voiceBaseUrl
+            ? { voiceBaseUrl: story.modelConfig.voiceBaseUrl }
+            : {}),
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(body.error || `Voice preview failed (${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      castAudioUrlRef.current = url;
+      castAudioRef.current = audio;
+      audio.onended = () => stopCastPreview();
+      audio.onerror = () => {
+        stopCastPreview();
+        setActionError("Could not play voice preview.");
+      };
+      await audio.play();
+      setPreviewCharId(characterId);
+    } catch (err) {
+      stopCastPreview();
+      setActionError(
+        err instanceof Error ? err.message : "Could not preview voice."
+      );
+    } finally {
+      setPreviewBusyCharId(null);
+    }
+  };
 
   const paperdollTabId = useId();
   const packTabId = useId();
@@ -1371,6 +1518,16 @@ export function CharacterSheetModal({
                         const thumb =
                           char.portraits.neutral ??
                           Object.values(char.portraits)[0];
+                        const voiceTraits = inferCharacterVoiceProfile(char);
+                        const castInfo = activeVoiceProvider
+                          ? resolveCastVoiceForCharacter({
+                              story,
+                              characterId: char.id,
+                              provider: activeVoiceProvider,
+                              model: story.modelConfig.voiceModel,
+                              narratorVoiceId: story.modelConfig.narratorVoiceId,
+                            })
+                          : null;
 
                         return (
                           <div key={char.id} className="flex gap-4 py-4">
@@ -1404,6 +1561,90 @@ export function CharacterSheetModal({
                               <p className="mt-1 line-clamp-2 font-serif text-[0.82rem] leading-snug text-[#d4cdbe]">
                                 {rel.note || char.bio}
                               </p>
+
+                              {activeVoiceProvider && castInfo ? (
+                                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[#26201b] pt-2">
+                                  <span className="font-mono text-[0.64rem] uppercase tracking-[0.12em] text-[#8c8579]">
+                                    {voiceTraits.gender} · {voiceTraits.age}
+                                    {voiceTraits.timbre
+                                      ? ` · ${voiceTraits.timbre}`
+                                      : ""}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      aria-label={`Previous voice for ${char.name}`}
+                                      disabled={
+                                        recastingCharId === char.id ||
+                                        castPool.length < 2
+                                      }
+                                      onClick={() =>
+                                        void handleCycleCharacterVoice(
+                                          char.id,
+                                          castInfo.voiceId,
+                                          -1
+                                        )
+                                      }
+                                      className="p-0.5 text-[#9c9486] transition-colors hover:text-[#faf4e8] disabled:opacity-35"
+                                    >
+                                      <ChevronLeft className="h-3.5 w-3.5" />
+                                    </button>
+                                    <span className="min-w-[64px] text-center font-mono text-[0.68rem] uppercase tracking-[0.1em] text-[#e9c476]">
+                                      {recastingCharId === char.id
+                                        ? "Saving..."
+                                        : castInfo.voiceLabel}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Next voice for ${char.name}`}
+                                      disabled={
+                                        recastingCharId === char.id ||
+                                        castPool.length < 2
+                                      }
+                                      onClick={() =>
+                                        void handleCycleCharacterVoice(
+                                          char.id,
+                                          castInfo.voiceId,
+                                          1
+                                        )
+                                      }
+                                      className="p-0.5 text-[#9c9486] transition-colors hover:text-[#faf4e8] disabled:opacity-35"
+                                    >
+                                      <ChevronRight className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={
+                                        previewCharId === char.id
+                                          ? `Stop preview for ${char.name}`
+                                          : `Preview voice for ${char.name}`
+                                      }
+                                      disabled={previewBusyCharId === char.id}
+                                      onClick={() =>
+                                        void handlePreviewCharacterVoice(
+                                          char.id,
+                                          char.name,
+                                          castInfo.voiceId
+                                        )
+                                      }
+                                      className="ml-1 inline-flex items-center gap-1 font-mono text-[0.62rem] uppercase tracking-[0.12em] text-[#c9a86a] transition-colors hover:text-[#faf4e8] disabled:opacity-40"
+                                    >
+                                      {previewBusyCharId === char.id ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : previewCharId === char.id ? (
+                                        <Square className="h-2.5 w-2.5 fill-current" />
+                                      ) : (
+                                        <Volume2 className="h-3 w-3" />
+                                      )}
+                                      <span>
+                                        {previewCharId === char.id
+                                          ? "Stop"
+                                          : "Test"}
+                                      </span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : null}
                             </div>
                           </div>
                         );

@@ -510,6 +510,11 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
       protagonist?: Pick<ProtagonistProfile, "name" | "archetype" | "appearance">;
       equipped?: Partial<EquippedLoadout>;
       voices?: StoryVoice[];
+      characterVoicePatch?: {
+        characterId: string;
+        provider: Exclude<VoiceProviderId, "off">;
+        voiceId: string;
+      };
     }) => {
       if (!story || !currentNode) return;
       setSyncState("syncing");
@@ -530,6 +535,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         protagonist: ProtagonistProfile;
         stateSnapshot: GameState;
         voices?: StoryVoice[];
+        characters?: Record<string, CharacterProfile>;
         updatedAt: string;
       };
       setStory((prev) => {
@@ -539,6 +545,7 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
           ...prev,
           protagonist: data.protagonist,
           ...(data.voices ? { voices: data.voices } : {}),
+          ...(data.characters ? { characters: data.characters } : {}),
           updatedAt: data.updatedAt,
           nodes: target
             ? {

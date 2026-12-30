@@ -91,6 +91,7 @@ function parseArgs(argv) {
     baseUrl: process.env.LOOM_BASE_URL?.trim() || "http://127.0.0.1:3000",
     providers: "auto",
     models: { ...DEFAULT_MODELS },
+    effort: "default",
     customBaseUrl:
       process.env.CUSTOM_OPENAI_BASE_URL?.trim() ||
       "https://api.refuseless.com/v1",
@@ -120,6 +121,15 @@ function parseArgs(argv) {
       }
     } else if (arg === "--custom-base-url" && argv[i + 1]) {
       opts.customBaseUrl = argv[++i].trim();
+    } else if (arg === "--effort" && argv[i + 1]) {
+      const candidate = argv[++i].trim().toLowerCase();
+      if (
+        ["default", "none", "minimal", "low", "medium", "high", "xhigh"].includes(
+          candidate
+        )
+      ) {
+        opts.effort = candidate;
+      }
     } else if (arg === "--turns" && argv[i + 1]) {
       const parsed = Number.parseInt(argv[++i].trim(), 10);
       if (Number.isFinite(parsed)) {
@@ -149,6 +159,7 @@ function parseArgs(argv) {
   --base-url <url>           Target Loom server (default: http://127.0.0.1:3000)
   --providers <csv|auto>     Text providers to test (default: auto; accepts mock,custom,google,openrouter,openai,anthropic,runware)
   --model <provider>=<id>    Override text model ID for a provider (repeatable)
+  --effort <level>           Reasoning effort: default,none,minimal,low,medium,high,xhigh
   --custom-base-url <url>    Override custom OpenAI-compatible base URL
   --turns <n>                Total story turns to verify, 2-6 (default: 3)
   --image-provider <id>      Image provider for --with-art (default: auto, preferring google)
@@ -333,6 +344,7 @@ function makeModelConfig(provider, opts, mediaConfig) {
   return {
     textProvider: provider,
     textModel: opts.models[provider] || DEFAULT_MODELS[provider] || "",
+    reasoningEffort: opts.effort || "default",
     ...(provider === "custom" ? { customBaseUrl: opts.customBaseUrl } : {}),
     imageProvider: useLiveArt ? mediaConfig.imageProvider : "mock",
     imageModel: useLiveArt ? mediaConfig.imageModel : "loom-oil-demo-v1",
@@ -467,6 +479,9 @@ async function runProviderPipeline(baseUrl, jar, provider, opts, status) {
   const voiceHeaders = envVoiceKey ? { "x-loom-voice-key": envVoiceKey } : {};
 
   const bannerParts = [`Provider: ${provider} / ${modelConfig.textModel}`];
+  if (opts.effort && opts.effort !== "default") {
+    bannerParts.push(`Effort: ${opts.effort}`);
+  }
   if (useLiveArt) {
     bannerParts.push(
       `Art: ${mediaConfig.imageProvider || "none"} / ${mediaConfig.imageModel || "none"} (${opts.fullArt ? "full: 3" : "minimal: 1"})`
@@ -1013,7 +1028,39 @@ async function runProviderPipeline(baseUrl, jar, provider, opts, status) {
           if (!voiceUrl) throw new Error("Persisted story missing inner voice portraitUrl.");
         }
       }
-      return `nodes=${Object.keys(story.nodes || {}).length}, visited=${story.visitedNodeIds.length}${useLiveArt ? (opts.fullArt ? ", 3 art URLs persisted" : ", 1 live art URL persisted") : ""}`;
+      let castSummary = "";
+      if (useLiveVoice && mediaConfig.voiceProvider !== "off") {
+        const chars = Object.values(story.characters || {});
+        if (chars.length === 0) {
+          throw new Error("Persisted story missing characters for voice casting check.");
+        }
+        const seenVoices = new Set();
+        const collisions = [];
+        for (const ch of chars) {
+          const vp = ch.voiceProfile;
+          if (!vp || !vp.gender || !vp.age) {
+            throw new Error(`Character "${ch.id}" missing voiceProfile.`);
+          }
+          const assigned = ch.voiceAssignments?.[mediaConfig.voiceProvider];
+          if (!assigned) {
+            throw new Error(
+              `Character "${ch.id}" missing voiceAssignments.${mediaConfig.voiceProvider}.`
+            );
+          }
+          if (mediaConfig.voiceId && assigned === mediaConfig.voiceId) {
+            collisions.push(`${ch.id} collided with narrator`);
+          }
+          if (seenVoices.has(assigned)) {
+            collisions.push(`${ch.id} duplicated voice ${assigned}`);
+          }
+          seenVoices.add(assigned);
+        }
+        if (collisions.length > 0) {
+          throw new Error(`Voice casting collisions: ${collisions.join("; ")}`);
+        }
+        castSummary = `, cast=${seenVoices.size} distinct trait-matched voices`;
+      }
+      return `nodes=${Object.keys(story.nodes || {}).length}, visited=${story.visitedNodeIds.length}${useLiveArt ? (opts.fullArt ? ", 3 art URLs persisted" : ", 1 live art URL persisted") : ""}${castSummary}`;
     });
     if (!s9.ok) allOk = false;
   } finally {

@@ -11,6 +11,7 @@ import { generateBeat } from "@/lib/ai/story-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
 import { MissingApiKeyError } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
+import { autoCastRosterForProvider } from "@/lib/ai/voice-casting";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -113,10 +114,29 @@ export async function POST(
       return new NextResponse(null, { status: 499 });
     }
 
+    let nextCharacters = generated.newCharacters;
+    if (
+      modelConfig.voiceProvider !== "off" &&
+      nextCharacters &&
+      Object.keys(nextCharacters).length > 0
+    ) {
+      const merged = autoCastRosterForProvider({
+        characters: { ...story.characters, ...nextCharacters },
+        provider: modelConfig.voiceProvider,
+        model: modelConfig.voiceModel,
+        narratorVoiceId: modelConfig.narratorVoiceId,
+        onlyCharacterIds: Object.keys(nextCharacters),
+      });
+      nextCharacters = {};
+      for (const charId of Object.keys(generated.newCharacters)) {
+        if (merged[charId]) nextCharacters[charId] = merged[charId];
+      }
+    }
+
     const storedNode = await store.upsertNodeAndRegistries(
       story.id,
       generated.node,
-      generated.newCharacters,
+      nextCharacters,
       generated.newLocations,
       { replaceExisting: force },
       auth.user.id,
@@ -156,7 +176,7 @@ export async function POST(
 
     return NextResponse.json({
       node: storedNode ?? generated.node,
-      newCharacters: generated.newCharacters,
+      newCharacters: nextCharacters,
       newLocations: generated.newLocations,
       ...(generated.newVoices ? { newVoices: generated.newVoices } : {}),
       cached: false,

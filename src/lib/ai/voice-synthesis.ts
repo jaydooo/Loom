@@ -9,6 +9,7 @@ import {
   getFishAudioApiKey,
   getGoogleApiKey,
 } from "./providers";
+import { compileTextForVoiceProvider } from "./voice-markup";
 
 const VOICE_TIMEOUT_MS = 25_000;
 const FISH_FREE_PRIMARY_TIMEOUT_MS = 10_000;
@@ -17,9 +18,14 @@ async function requestFishTts(
   key: string,
   effectiveModel: string,
   voiceId: string,
-  text: string,
+  rawText: string,
   timeoutMs: number
 ): Promise<{ bytes: Buffer; contentType: string; ext: string }> {
+  const compiledText = compileTextForVoiceProvider({
+    text: rawText,
+    provider: "fish",
+    model: effectiveModel,
+  });
   const res = await fetch("https://api.fish.audio/v1/tts", {
     method: "POST",
     headers: {
@@ -28,7 +34,7 @@ async function requestFishTts(
       model: effectiveModel,
     },
     body: JSON.stringify({
-      text,
+      text: compiledText,
       format: "mp3",
       ...(voiceId ? { reference_id: voiceId } : {}),
     }),
@@ -284,6 +290,12 @@ export async function synthesizeSpeech(params: {
   if (provider === "elevenlabs") {
     const key = getElevenLabsApiKey(params.apiKey);
     const effectiveVoice = voiceId || "JBFqnCBsd6RMkjVDRZzb";
+    const effectiveModel = model || "eleven_flash_v2_5";
+    const compiledText = compileTextForVoiceProvider({
+      text,
+      provider: "elevenlabs",
+      model: effectiveModel,
+    });
     const res = await fetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(effectiveVoice)}`,
       {
@@ -294,8 +306,8 @@ export async function synthesizeSpeech(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          text,
-          model_id: model || "eleven_flash_v2_5",
+          text: compiledText,
+          model_id: effectiveModel,
         }),
         signal: AbortSignal.timeout(VOICE_TIMEOUT_MS),
       }
@@ -308,7 +320,7 @@ export async function synthesizeSpeech(params: {
       bytes,
       contentType: "audio/mpeg",
       ext: "mp3",
-      modelUsed: model || "eleven_flash_v2_5",
+      modelUsed: effectiveModel,
     };
   }
 
@@ -357,6 +369,11 @@ export async function synthesizeSpeech(params: {
   if (provider === "google") {
     const key = getGoogleApiKey(params.apiKey);
     const effectiveModel = model || "gemini-3.8-flash-tts";
+    const compiledText = compileTextForVoiceProvider({
+      text,
+      provider: "google",
+      model: effectiveModel,
+    });
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(effectiveModel)}:generateContent`,
       {
@@ -366,7 +383,7 @@ export async function synthesizeSpeech(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          contents: [{ parts: [{ text }] }],
+          contents: [{ parts: [{ text: compiledText }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -435,6 +452,12 @@ export async function synthesizeSpeech(params: {
 
   if (provider === "deepinfra") {
     const key = getDeepInfraApiKey(params.apiKey);
+    const effectiveModel = model || "hexgrad/Kokoro-82M";
+    const compiledText = compileTextForVoiceProvider({
+      text,
+      provider: "deepinfra",
+      model: effectiveModel,
+    });
     const res = await fetch("https://api.deepinfra.com/v1/openai/audio/speech", {
       method: "POST",
       headers: {
@@ -442,8 +465,8 @@ export async function synthesizeSpeech(params: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: model || "hexgrad/Kokoro-82M",
-        input: text,
+        model: effectiveModel,
+        input: compiledText,
         ...(voiceId ? { voice: voiceId } : {}),
         response_format: "mp3",
       }),
@@ -454,12 +477,18 @@ export async function synthesizeSpeech(params: {
     }
     const bytes = Buffer.from(await res.arrayBuffer());
     const detected = detectAudioMimeAndExt(bytes, res.headers.get("content-type"));
-    return { bytes, ...detected, modelUsed: model || "hexgrad/Kokoro-82M" };
+    return { bytes, ...detected, modelUsed: effectiveModel };
   }
 
   // Custom OpenAI-compatible /audio/speech endpoint
   const baseUrl = getCustomVoiceBaseUrl(params.customBaseUrl);
   const key = getCustomOpenAIApiKey(params.apiKey, baseUrl);
+  const effectiveModel = model || "kokoro";
+  const compiledText = compileTextForVoiceProvider({
+    text,
+    provider: "custom",
+    model: effectiveModel,
+  });
   const res = await fetch(`${baseUrl}/audio/speech`, {
     method: "POST",
     headers: {
@@ -467,8 +496,8 @@ export async function synthesizeSpeech(params: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: model || "kokoro",
-      input: text,
+      model: effectiveModel,
+      input: compiledText,
       ...(voiceId ? { voice: voiceId } : {}),
       response_format: "mp3",
     }),
@@ -479,5 +508,5 @@ export async function synthesizeSpeech(params: {
   }
   const bytes = Buffer.from(await res.arrayBuffer());
   const detected = detectAudioMimeAndExt(bytes, res.headers.get("content-type"));
-  return { bytes, ...detected, modelUsed: model || "kokoro" };
+  return { bytes, ...detected, modelUsed: effectiveModel };
 }

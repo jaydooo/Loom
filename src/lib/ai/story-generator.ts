@@ -61,6 +61,7 @@ import type {
   ModelConfig,
   PrimitiveFlagValue,
   ProtagonistProfile,
+  ReasoningEffort,
   StatePatch,
   Story,
   StoryBlueprint,
@@ -84,6 +85,13 @@ import {
   buildMockWorldPitch,
 } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
+import {
+  buildTextProviderOptions,
+  isUnsupportedReasoningParamError,
+  resolveEffectiveReasoningEffort,
+  resolveMaxOutputTokensForEffort,
+} from "./reasoning-options";
+import { buildVoicePerformanceDirective } from "./voice-markup";
 
 export { extractJsonObject };
 
@@ -192,6 +200,8 @@ function extractErrorUsage(err: unknown): TextUsageMetrics | null {
 async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   model,
   provider,
+  modelId,
+  reasoningEffort,
   system,
   prompt,
   schema,
@@ -200,6 +210,8 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
 }: {
   model: LanguageModel;
   provider?: TextProviderId;
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort;
   system: string;
   prompt: string;
   schema: T;
@@ -219,6 +231,18 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   const schemaSystem = `${system}\n\nIMPORTANT: Return ONLY a single valid JSON object matching the requested JSON Schema. Do not wrap in commentary, thinking tags, or markdown.`;
   const schemaPrompt = `${prompt}\n\nRespond ONLY with a single raw JSON object conforming strictly to this JSON Schema:\n${jsonSchema}`;
 
+  const effectiveMaxOutputTokens = resolveMaxOutputTokensForEffort(
+    maxOutputTokens,
+    reasoningEffort
+  );
+  const rawProviderOptions =
+    provider && modelId
+      ? buildTextProviderOptions(provider, modelId, reasoningEffort)
+      : undefined;
+  const providerOptions = rawProviderOptions as
+    | Parameters<typeof generateText>[0]["providerOptions"]
+    | undefined;
+
   const useJsonModeFirst = provider === "custom" || provider === "runware";
 
   if (useJsonModeFirst) {
@@ -228,7 +252,8 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
         system: schemaSystem,
         prompt: schemaPrompt,
         output: Output.json(),
-        maxOutputTokens,
+        maxOutputTokens: effectiveMaxOutputTokens,
+        ...(providerOptions ? { providerOptions } : {}),
         abortSignal,
       });
       const recovered = tryRecoverFromText(result.text);
@@ -239,6 +264,30 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
     } catch (primaryErr) {
       if (isNonRetryableModelError(primaryErr, abortSignal)) {
         throw primaryErr;
+      }
+      if (providerOptions && isUnsupportedReasoningParamError(primaryErr)) {
+        console.warn(
+          `[llm] ${provider}/${modelId} rejected reasoning effort "${reasoningEffort}"; retrying without it.`
+        );
+        try {
+          const retryResult = await generateText({
+            model,
+            system: schemaSystem,
+            prompt: schemaPrompt,
+            output: Output.json(),
+            maxOutputTokens,
+            abortSignal,
+          });
+          return {
+            data: tryRecoverFromText(retryResult.text),
+            usage: extractTextUsage(retryResult),
+          };
+        } catch (retryErr) {
+          if (isNonRetryableModelError(retryErr, abortSignal)) {
+            throw retryErr;
+          }
+          // Fall through to recovery / plain JSON retry.
+        }
       }
       const errText = extractErrorText(primaryErr);
       if (errText) {
@@ -280,7 +329,8 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       output: Output.object({
         schema,
       }),
-      maxOutputTokens,
+      maxOutputTokens: effectiveMaxOutputTokens,
+      ...(providerOptions ? { providerOptions } : {}),
       abortSignal,
     });
     return {
@@ -290,6 +340,31 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   } catch (primaryErr) {
     if (isNonRetryableModelError(primaryErr, abortSignal)) {
       throw primaryErr;
+    }
+
+    if (providerOptions && isUnsupportedReasoningParamError(primaryErr)) {
+      console.warn(
+        `[llm] ${provider}/${modelId} rejected reasoning effort "${reasoningEffort}"; retrying without it.`
+      );
+      try {
+        const retryResult = await generateText({
+          model,
+          system,
+          prompt,
+          output: Output.object({ schema }),
+          maxOutputTokens,
+          abortSignal,
+        });
+        return {
+          data: schema.parse(retryResult.output),
+          usage: extractTextUsage(retryResult),
+        };
+      } catch (retryErr) {
+        if (isNonRetryableModelError(retryErr, abortSignal)) {
+          throw retryErr;
+        }
+        // Fall through to recovery / plain JSON retry.
+      }
     }
 
     const errText = extractErrorText(primaryErr);
@@ -511,6 +586,8 @@ export async function generateStoryBlueprint(
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
     system:
       "You are the Session Zero Story Architect for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Draft vivid, grounded, cohesive characters, hooks, and bespoke inner voices — never generic RPG filler.",
     prompt: buildBlueprintPrompt(input),
@@ -687,6 +764,8 @@ export async function generateArtVibes(
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
     system:
       "You are the Art Director for Loom, a literary CYOA / semi-visual novel. Craft cohesive, concrete, strikingly distinct visual art directions ready for image generation models.",
     prompt: buildArtVibesPrompt(input),
@@ -771,6 +850,8 @@ export async function generateWorldPitch(
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
     system:
       "You are the imaginative tabletop Game Master opening Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Pitch 5 sharply distinct, atmospheric worlds with zero cliché filler.",
     prompt: buildWorldPitchPrompt(input),
@@ -911,6 +992,8 @@ export async function generateCharacterPitch(
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
     system:
       "You are the collaborative tabletop Game Master in Act 2 of Session Zero for Loom, a literary CYOA inspired by Disco Elysium. Pitch 5 flawed, vivid, deeply playable protagonists native to the chosen world.",
     prompt: buildCharacterPitchPrompt(input),
@@ -1034,6 +1117,8 @@ export async function generateSessionZeroTurn(
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
     system:
       "You are the collaborative tabletop Game Master running Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Reply sharply and naturally while updating the structured story folio JSON.",
     prompt: buildSessionZeroPrompt(input),
@@ -1227,11 +1312,19 @@ export async function generateOpening(
   );
 
   const enableSkillChecks = modelConfig.enableSkillChecks ?? true;
+  const narrativeSystem = [
+    NARRATIVE_SYSTEM_PROMPT,
+    buildVoicePerformanceDirective(modelConfig),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
-    system: NARRATIVE_SYSTEM_PROMPT,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    system: narrativeSystem,
     prompt: buildOpeningPrompt(input, enableSkillChecks),
     schema: OpeningBeatSchema,
     abortSignal,
@@ -1252,6 +1345,11 @@ export async function generateOpening(
     }
   }
   for (const c of data.characters) {
+    const voiceProfile = {
+      gender: c.voiceGender,
+      age: c.voiceAge,
+      timbre: clampText(c.voiceTimbre, 120, "clear measured"),
+    };
     if (!bp || bp.cast.length === 0 || !characters[c.id]) {
       characters[c.id] = {
         id: c.id,
@@ -1261,6 +1359,12 @@ export async function generateOpening(
         visualPrompt: c.visualPrompt,
         accentColor: normalizeHexColor(c.accentColor),
         portraits: {},
+        voiceProfile,
+      };
+    } else if (!characters[c.id].voiceProfile) {
+      characters[c.id] = {
+        ...characters[c.id],
+        voiceProfile,
       };
     }
   }
@@ -1560,10 +1664,19 @@ export async function generateBeat(
     modelConfig.customBaseUrl
   );
 
+  const narrativeSystem = [
+    NARRATIVE_SYSTEM_PROMPT,
+    buildVoicePerformanceDirective(modelConfig),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
-    system: NARRATIVE_SYSTEM_PROMPT,
+    modelId: modelConfig.textModel,
+    reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    system: narrativeSystem,
     prompt: buildContinuationPrompt(
       story,
       parentNode,
@@ -1586,6 +1699,11 @@ export async function generateBeat(
         visualPrompt: c.visualPrompt,
         accentColor: normalizeHexColor(c.accentColor),
         portraits: {},
+        voiceProfile: {
+          gender: c.voiceGender,
+          age: c.voiceAge,
+          timbre: clampText(c.voiceTimbre, 120, "clear measured"),
+        },
       };
     }
   }

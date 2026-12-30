@@ -53,6 +53,20 @@ export const VoiceScopeSchema = z.enum([
   "narration-only",
 ]);
 
+export const VoiceGenderSchema = z.enum(["female", "male", "androgynous"]);
+
+export const VoiceAgeSchema = z.enum(["young", "adult", "middle", "older"]);
+
+export const ReasoningEffortSchema = z.enum([
+  "default",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
 export const PresentationModeSchema = z.enum(["framed-card", "vn-sprite"]);
 
 export const DialogueLayoutSchema = z.enum([
@@ -118,6 +132,10 @@ export const EquipmentSlotSchema = z.enum([
 export const ModelConfigSchema = z.object({
   textProvider: TextProviderIdSchema,
   textModel: z.string().min(1).max(160),
+  reasoningEffort: ReasoningEffortSchema.default("default"),
+  modelReasoningEfforts: z
+    .record(z.string().max(200), ReasoningEffortSchema)
+    .optional(),
   customBaseUrl: z.string().max(400).optional(),
   imageProvider: ImageProviderIdSchema,
   imageModel: z.string().min(1).max(160),
@@ -165,6 +183,9 @@ export const LLMCharacterStubSchema = z.object({
   bio: z.string().describe("One-sentence bio."),
   visualPrompt: z.string().describe("Visual description for consistent portrait generation."),
   accentColor: z.string().describe("Hex accent color like #38bdf8."),
+  voiceGender: VoiceGenderSchema.describe("Vocal gender register for voice casting: female, male, or androgynous."),
+  voiceAge: VoiceAgeSchema.describe("Apparent vocal age: young (teens–20s), adult (30s), middle (40s–50s), or older (60+)."),
+  voiceTimbre: z.string().describe("2 to 4 concise vocal descriptors such as 'gravelly raspy weathered', 'warm british calm', 'crisp sharp formal', or 'soft nervous'."),
 });
 
 export const LLMLocationStubSchema = z.object({
@@ -775,6 +796,13 @@ export const UpdateCharacterSchema = z.object({
     })
     .optional(),
   voices: z.array(StoryVoiceSchema).min(1).max(10).optional(),
+  characterVoicePatch: z
+    .object({
+      characterId: z.string().min(1).max(120),
+      provider: z.enum(["elevenlabs", "fish", "google", "deepinfra", "custom"]),
+      voiceId: z.string().max(160),
+    })
+    .optional(),
 });
 
 export const PatchStorySchema = z.object({

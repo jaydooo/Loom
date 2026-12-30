@@ -48,6 +48,7 @@ export async function PATCH(
     protagonist: protagonistPatch,
     equipped: equippedPatch,
     voices: voicesPatch,
+    characterVoicePatch,
   } = parsed.data;
   const targetNodeId = nodeId ?? story.currentNodeId;
   const targetNode = story.nodes[targetNodeId];
@@ -111,6 +112,7 @@ export async function PATCH(
         normalizedVoices && normalizedVoices.length > 0
           ? normalizedVoices
           : undefined,
+      characterVoicePatch,
     },
     auth.user.id
   );
@@ -123,6 +125,7 @@ export async function PATCH(
     protagonist: updated.protagonist ?? currentProtagonist,
     stateSnapshot: updated.stateSnapshot ?? targetNode.stateSnapshot,
     voices: updated.voices ?? story.voices,
+    ...(updated.characters ? { characters: updated.characters } : {}),
     updatedAt: updated.updatedAt,
   });
 }

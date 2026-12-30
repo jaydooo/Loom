@@ -10,6 +10,7 @@ import { resolveStoryVoices } from "../game/voices";
 import type {
   AssetTarget,
   CharacterProfile,
+  CharacterVoiceProfile,
   EquippedLoadout,
   EquippableItemMeta,
   GameState,
@@ -22,6 +23,7 @@ import type {
   StoryVoice,
   UsageEventRecord,
   UserProfileRecord,
+  VoiceProviderId,
 } from "../game/types";
 import type { ProfilePatch, StoryStore } from "./types";
 
@@ -530,17 +532,24 @@ export class SupabaseStoryStore implements StoryStore {
       itemCatalog?: Record<string, EquippableItemMeta>;
       addInventory?: string[];
       voices?: StoryVoice[];
+      characterVoicePatch?: {
+        characterId: string;
+        provider: Exclude<VoiceProviderId, "off">;
+        voiceId: string;
+        voiceProfile?: CharacterVoiceProfile;
+      };
     },
     userId?: string
   ): Promise<{
     protagonist?: ProtagonistProfile;
     stateSnapshot?: GameState;
     voices?: StoryVoice[];
+    characters?: Record<string, CharacterProfile>;
     updatedAt: string;
   } | null> {
     let storyQuery = this.client
       .from("stories")
-      .select("title, genre, current_node_id, protagonist, voices")
+      .select("title, genre, current_node_id, protagonist, voices, characters")
       .eq("id", storyId);
     if (userId) storyQuery = storyQuery.eq("user_id", userId);
     const { data: storyRow } = await storyQuery.maybeSingle();
@@ -552,6 +561,7 @@ export class SupabaseStoryStore implements StoryStore {
       current_node_id: string;
       protagonist?: ProtagonistProfile | null;
       voices?: StoryVoice[] | null;
+      characters?: Record<string, CharacterProfile> | null;
     };
 
     const updatedAt = new Date().toISOString();
@@ -579,6 +589,26 @@ export class SupabaseStoryStore implements StoryStore {
 
     if (patch.voices) {
       storyUpdate.voices = patch.voices;
+    }
+
+    let nextCharacters: Record<string, CharacterProfile> | undefined;
+    if (patch.characterVoicePatch) {
+      const { characterId, provider, voiceId, voiceProfile } =
+        patch.characterVoicePatch;
+      const baseChars = { ...(typed.characters ?? {}) };
+      const existingChar = baseChars[characterId];
+      if (existingChar) {
+        baseChars[characterId] = {
+          ...existingChar,
+          voiceAssignments: {
+            ...(existingChar.voiceAssignments ?? {}),
+            [provider]: voiceId,
+          },
+          ...(voiceProfile ? { voiceProfile } : {}),
+        };
+        nextCharacters = baseChars;
+        storyUpdate.characters = nextCharacters;
+      }
     }
 
     await this.client.from("stories").update(storyUpdate).eq("id", storyId);
@@ -637,6 +667,7 @@ export class SupabaseStoryStore implements StoryStore {
       protagonist: nextProtagonist ?? typed.protagonist ?? undefined,
       stateSnapshot: updatedSnapshot,
       voices: patch.voices ?? typed.voices ?? undefined,
+      ...(nextCharacters ? { characters: nextCharacters } : {}),
       updatedAt,
     };
   }
