@@ -11,6 +11,7 @@ import {
   getVoiceProviderMeta,
 } from "@/lib/game/model-catalog";
 import {
+  formatEffortSummary,
   formatReasoningEffortLabel,
   getReasoningEffortOptionsForModel,
   isRefuselessBaseUrl,
@@ -18,6 +19,13 @@ import {
   normalizeReasoningEffortForModel,
   resolveEffectiveReasoningEffort,
 } from "@/lib/ai/reasoning-options";
+import {
+  filterCuratedModels,
+  loadCachedDiscoveredCatalog,
+  pickPreferredModelForProvider,
+  saveCachedDiscoveredCatalog,
+  toggleCuratedModelId,
+} from "@/lib/client-model-catalog";
 import { getVoiceExpressiveProfile } from "@/lib/ai/voice-markup";
 import { loadStoredApiKeys, saveStoredApiKeys } from "@/lib/client-keys";
 import type {
@@ -63,7 +71,9 @@ interface ModelSettingsModalProps {
   modelConfig: ModelConfig;
   serverStatus: ServerStatus | null;
   backdropImageUrl?: string;
+  isStoryContext?: boolean;
   onSaveConfig: (next: ModelConfig) => Promise<void>;
+  onSaveDefaultConfig?: (next: ModelConfig) => Promise<void>;
   onProfileUpdated?: () => void | Promise<void>;
   onSignOut?: () => void | Promise<void>;
   onRetryFailed?: () => void;
@@ -260,7 +270,9 @@ export function ModelSettingsModal({
   modelConfig,
   serverStatus,
   backdropImageUrl,
+  isStoryContext = false,
   onSaveConfig,
+  onSaveDefaultConfig,
   onProfileUpdated,
   onSignOut,
   onRetryFailed,
@@ -268,6 +280,9 @@ export function ModelSettingsModal({
 }: ModelSettingsModalProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   const [draft, setDraft] = useState<ModelConfig>(modelConfig);
+  const [saveAsDefault, setSaveAsDefault] = useState(false);
+  const [textPickerMode, setTextPickerMode] = useState<"curated" | "all">("all");
+  const [imagePickerMode, setImagePickerMode] = useState<"curated" | "all">("all");
   const [keys, setKeys] = useState<ApiKeyBag>({});
   const [syncedKeyInputs, setSyncedKeyInputs] = useState<ApiKeyBag>({});
   const [clearedKeys, setClearedKeys] = useState<ApiKeyProvider[]>([]);
@@ -491,6 +506,7 @@ export function ModelSettingsModal({
               }
             }
           }
+          saveCachedDiscoveredCatalog(discoveredCatalogCache);
           return next;
         });
       } catch (err) {
@@ -537,7 +553,25 @@ export function ModelSettingsModal({
     const localKeys = loadStoredApiKeys();
 
     if (justOpened) {
+      const persistedCatalog = loadCachedDiscoveredCatalog();
+      for (const [k, v] of Object.entries(persistedCatalog)) {
+        const p = k as ApiKeyProvider;
+        if (v && !discoveredCatalogCache[p]?.ok) {
+          discoveredCatalogCache[p] = v;
+        }
+      }
       setDraft(modelConfig);
+      setSaveAsDefault(false);
+      setTextPickerMode(
+        modelConfig.enabledTextModels?.[modelConfig.textProvider] !== undefined
+          ? "curated"
+          : "all"
+      );
+      setImagePickerMode(
+        modelConfig.enabledImageModels?.[modelConfig.imageProvider] !== undefined
+          ? "curated"
+          : "all"
+      );
       setKeys(localKeys);
       setSyncedKeyInputs({});
       setClearedKeys([]);
@@ -646,6 +680,7 @@ export function ModelSettingsModal({
       const effortOptions = {
         customBaseUrl: prev.customBaseUrl,
         supportedEfforts: discoveredMatch?.reasoningEfforts,
+        defaultEffort: discoveredMatch?.reasoningDefault,
       };
       const meta = getReasoningEffortOptionsForModel(
         prev.textProvider,
@@ -680,11 +715,20 @@ export function ModelSettingsModal({
     const idx = TEXT_PROVIDERS.findIndex((p) => p.id === draft.textProvider);
     const next =
       TEXT_PROVIDERS[(idx + dir + TEXT_PROVIDERS.length) % TEXT_PROVIDERS.length];
-    const discoveredFirst =
+    const discoveredList =
       next.id !== "mock"
-        ? discoveredCatalog[next.id as ApiKeyProvider]?.textModels[0]?.id
+        ? discoveredCatalog[next.id as ApiKeyProvider]?.textModels
         : undefined;
-    const nextModel = discoveredFirst || next.models[0]?.id || "";
+    const allForProvider = mergeModelsForPicker(discoveredList, next.models);
+    const nextModel = pickPreferredModelForProvider(
+      allForProvider,
+      draft.enabledTextModels?.[next.id as TextProviderId]
+    );
+    setTextPickerMode(
+      draft.enabledTextModels?.[next.id as TextProviderId] !== undefined
+        ? "curated"
+        : "all"
+    );
     setDraft((prev) =>
       withModelEffortSync(
         prev,
@@ -705,14 +749,24 @@ export function ModelSettingsModal({
       IMAGE_PROVIDERS[
         (idx + dir + IMAGE_PROVIDERS.length) % IMAGE_PROVIDERS.length
       ];
-    const discoveredFirst =
+    const discoveredList =
       next.id !== "mock"
-        ? discoveredCatalog[next.id as ApiKeyProvider]?.imageModels[0]?.id
+        ? discoveredCatalog[next.id as ApiKeyProvider]?.imageModels
         : undefined;
+    const allForProvider = mergeModelsForPicker(discoveredList, next.models);
+    const nextModel = pickPreferredModelForProvider(
+      allForProvider,
+      draft.enabledImageModels?.[next.id as ImageProviderId]
+    );
+    setImagePickerMode(
+      draft.enabledImageModels?.[next.id as ImageProviderId] !== undefined
+        ? "curated"
+        : "all"
+    );
     setDraft((prev) => ({
       ...prev,
       imageProvider: next.id as ImageProviderId,
-      imageModel: discoveredFirst || next.models[0]?.id || "",
+      imageModel: nextModel,
       ...(next.id === "custom"
         ? {
             customBaseUrl: prev.customBaseUrl?.trim() || DEFAULT_CUSTOM_URL,
@@ -1305,10 +1359,33 @@ export function ModelSettingsModal({
     const result = discoveredCatalog[provider];
     const tMeta = TEXT_PROVIDERS.find((p) => p.id === provider);
     const iMeta = IMAGE_PROVIDERS.find((p) => p.id === provider);
-    const nextTextModel =
-      result?.textModels[0]?.id ?? tMeta?.models[0]?.id ?? "";
-    const nextImageModel =
-      result?.imageModels[0]?.id ?? iMeta?.models[0]?.id ?? "";
+    const nextTextModel = tMeta
+      ? pickPreferredModelForProvider(
+          mergeModelsForPicker(result?.textModels, tMeta.models),
+          draft.enabledTextModels?.[provider as TextProviderId]
+        )
+      : "";
+    const nextImageModel = iMeta
+      ? pickPreferredModelForProvider(
+          mergeModelsForPicker(result?.imageModels, iMeta.models),
+          draft.enabledImageModels?.[provider as ImageProviderId]
+        )
+      : "";
+
+    if ((mode === "both" || mode === "text") && tMeta) {
+      setTextPickerMode(
+        draft.enabledTextModels?.[provider as TextProviderId] !== undefined
+          ? "curated"
+          : "all"
+      );
+    }
+    if ((mode === "both" || mode === "image") && iMeta) {
+      setImagePickerMode(
+        draft.enabledImageModels?.[provider as ImageProviderId] !== undefined
+          ? "curated"
+          : "all"
+      );
+    }
 
     setDraft((prev) => {
       const next = {
@@ -1384,7 +1461,65 @@ export function ModelSettingsModal({
       }
 
       saveStoredApiKeys(nextLocalKeys);
-      await onSaveConfig(draft);
+      const discoveredMatch =
+        draft.textProvider !== "mock"
+          ? discoveredCatalog[draft.textProvider as ApiKeyProvider]?.textModels.find(
+              (m) => m.id === draft.textModel
+            )
+          : undefined;
+      const normalizedEffort = normalizeReasoningEffortForModel(
+        draft.textProvider,
+        draft.textModel,
+        resolveEffectiveReasoningEffort(draft),
+        {
+          customBaseUrl: draft.customBaseUrl,
+          supportedEfforts: discoveredMatch?.reasoningEfforts,
+          defaultEffort: discoveredMatch?.reasoningDefault,
+        }
+      );
+      const activeKey = makeModelEffortKey(draft.textProvider, draft.textModel);
+      const normalizedDraft: ModelConfig = {
+        ...draft,
+        reasoningEffort: normalizedEffort,
+        modelReasoningEfforts: {
+          ...(draft.modelReasoningEfforts ?? {}),
+          [activeKey]: normalizedEffort,
+        },
+      };
+
+      await onSaveConfig(normalizedDraft);
+
+      if (isStoryContext && onSaveDefaultConfig) {
+        if (saveAsDefault) {
+          await onSaveDefaultConfig(normalizedDraft);
+        } else {
+          const prevEnabledText = JSON.stringify(
+            serverStatus?.defaultModelConfig?.enabledTextModels ?? null
+          );
+          const nextEnabledText = JSON.stringify(
+            normalizedDraft.enabledTextModels ?? null
+          );
+          const prevEnabledImg = JSON.stringify(
+            serverStatus?.defaultModelConfig?.enabledImageModels ?? null
+          );
+          const nextEnabledImg = JSON.stringify(
+            normalizedDraft.enabledImageModels ?? null
+          );
+          if (prevEnabledText !== nextEnabledText || prevEnabledImg !== nextEnabledImg) {
+            const baseDefault = serverStatus?.defaultModelConfig ?? normalizedDraft;
+            await onSaveDefaultConfig({
+              ...baseDefault,
+              ...(normalizedDraft.enabledTextModels !== undefined
+                ? { enabledTextModels: normalizedDraft.enabledTextModels }
+                : {}),
+              ...(normalizedDraft.enabledImageModels !== undefined
+                ? { enabledImageModels: normalizedDraft.enabledImageModels }
+                : {}),
+            });
+          }
+        }
+      }
+
       await onProfileUpdated?.();
       onClose();
     } finally {
@@ -1478,16 +1613,23 @@ export function ModelSettingsModal({
     );
   }, [draft.textProvider, discoveredCatalog, textMeta.models]);
 
+  const activeCuratedTextIds = draft.enabledTextModels?.[draft.textProvider];
   const filteredTextModels = useMemo(() => {
+    const scoped = filterCuratedModels(
+      mergedTextModels,
+      activeCuratedTextIds,
+      draft.textModel,
+      textPickerMode
+    );
     const q = textModelFilter.trim().toLowerCase();
-    if (!q) return mergedTextModels;
-    return mergedTextModels.filter(
+    if (!q) return scoped;
+    return scoped.filter(
       (m) =>
         m.id.toLowerCase().includes(q) ||
         m.label.toLowerCase().includes(q) ||
         (m.note?.toLowerCase().includes(q) ?? false)
     );
-  }, [mergedTextModels, textModelFilter]);
+  }, [mergedTextModels, activeCuratedTextIds, draft.textModel, textPickerMode, textModelFilter]);
 
   const mergedImageModels = useMemo(() => {
     if (draft.imageProvider === "mock") {
@@ -1499,16 +1641,23 @@ export function ModelSettingsModal({
     );
   }, [draft.imageProvider, discoveredCatalog, imageMeta.models]);
 
+  const activeCuratedImageIds = draft.enabledImageModels?.[draft.imageProvider];
   const filteredImageModels = useMemo(() => {
+    const scoped = filterCuratedModels(
+      mergedImageModels,
+      activeCuratedImageIds,
+      draft.imageModel,
+      imagePickerMode
+    );
     const q = imageModelFilter.trim().toLowerCase();
-    if (!q) return mergedImageModels;
-    return mergedImageModels.filter(
+    if (!q) return scoped;
+    return scoped.filter(
       (m) =>
         m.id.toLowerCase().includes(q) ||
         m.label.toLowerCase().includes(q) ||
         (m.note?.toLowerCase().includes(q) ?? false)
     );
-  }, [mergedImageModels, imageModelFilter]);
+  }, [mergedImageModels, activeCuratedImageIds, draft.imageModel, imagePickerMode, imageModelFilter]);
 
   const categories: Array<{ id: Category; label: string }> = [
     { id: "pacing", label: "Pacing & Rules" },
@@ -1534,7 +1683,11 @@ export function ModelSettingsModal({
       open={open}
       onClose={onClose}
       title="Settings"
-      subtitle="Connect keys once to populate both text and painting models."
+      subtitle={
+        isStoryContext
+          ? "Tune this story's models, reasoning effort, and curated model lists."
+          : "Choose your default models, reasoning effort, and which models appear across Loom."
+      }
       maxWidthClass="max-w-5xl"
       backdropImageUrl={backdropImageUrl}
     >
@@ -1633,9 +1786,100 @@ export function ModelSettingsModal({
 
             {category === "connections" ? (
               <>
+                <div className="space-y-3 py-5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                      {isStoryContext ? "Current Story Models" : "Default Models"}
+                    </span>
+                    <span className="font-mono text-[0.62rem] uppercase tracking-[0.12em] text-[#8a8174]">
+                      {isStoryContext
+                        ? "Check 'Also Save as Default' below to reuse for new stories"
+                        : "Used automatically for every new story"}
+                    </span>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="border-l-2 border-[#d9a952]/70 pl-3">
+                      <div className="font-mono text-[0.62rem] uppercase tracking-[0.14em] text-[#9c9486]">
+                        Text
+                      </div>
+                      <div className="mt-0.5 truncate font-display text-xs font-semibold uppercase tracking-[0.08em] text-[#f5efe2]">
+                        {textMeta.label}
+                      </div>
+                      <div className="truncate font-mono text-[0.66rem] text-[#e9c476]">
+                        {draft.textModel}
+                      </div>
+                      {draft.textProvider !== "mock" ? (
+                        <div className="font-mono text-[0.62rem] text-[#8a8174]">
+                          Effort: {formatReasoningEffortLabel(
+                            normalizeReasoningEffortForModel(
+                              draft.textProvider,
+                              draft.textModel,
+                              resolveEffectiveReasoningEffort(draft),
+                              {
+                                customBaseUrl: draft.customBaseUrl,
+                                supportedEfforts: discoveredCatalog[
+                                  draft.textProvider as ApiKeyProvider
+                                ]?.textModels.find((m) => m.id === draft.textModel)
+                                  ?.reasoningEfforts,
+                              }
+                            )
+                          )}
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setCategory("text")}
+                        className="mt-1 font-mono text-[0.64rem] uppercase tracking-[0.12em] text-[#d9a952] hover:text-[#faf4e8]"
+                      >
+                        Change
+                      </button>
+                    </div>
+
+                    <div className="border-l-2 border-[#5cb6d4]/70 pl-3">
+                      <div className="font-mono text-[0.62rem] uppercase tracking-[0.14em] text-[#9c9486]">
+                        Painting
+                      </div>
+                      <div className="mt-0.5 truncate font-display text-xs font-semibold uppercase tracking-[0.08em] text-[#f5efe2]">
+                        {imageMeta.label}
+                      </div>
+                      <div className="truncate font-mono text-[0.66rem] text-[#e9c476]">
+                        {draft.imageModel}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCategory("painting")}
+                        className="mt-1 font-mono text-[0.64rem] uppercase tracking-[0.12em] text-[#d9a952] hover:text-[#faf4e8]"
+                      >
+                        Change
+                      </button>
+                    </div>
+
+                    <div className="border-l-2 border-[#a578d6]/70 pl-3">
+                      <div className="font-mono text-[0.62rem] uppercase tracking-[0.14em] text-[#9c9486]">
+                        Voice
+                      </div>
+                      <div className="mt-0.5 truncate font-display text-xs font-semibold uppercase tracking-[0.08em] text-[#f5efe2]">
+                        {voiceMeta.label}
+                      </div>
+                      <div className="truncate font-mono text-[0.66rem] text-[#e9c476]">
+                        {draft.voiceProvider === "off"
+                          ? "Off"
+                          : draft.voiceModel || "Default voice"}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCategory("voice")}
+                        className="mt-1 font-mono text-[0.64rem] uppercase tracking-[0.12em] text-[#d9a952] hover:text-[#faf4e8]"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <p className="font-serif text-sm italic leading-relaxed text-[#b9ae9c]">
-                    Add an API key once. Loom inspects what your key can access and populates both Text Model and Painting Model automatically.
+                    Add an API key once. Loom scans your models, auto-populates supported reasoning effort levels, and lets you choose which models to keep visible.
                   </p>
                   <button
                     type="button"
@@ -1839,6 +2083,32 @@ export function ModelSettingsModal({
                                     : "Use for Painting"}
                                 </button>
                               ) : null}
+                              {conn.supportsText ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyProviderToDraft(provider, "text");
+                                    setTextPickerMode("all");
+                                    setCategory("text");
+                                  }}
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#c9a86a] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  Choose Text Models
+                                </button>
+                              ) : null}
+                              {conn.supportsImage ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyProviderToDraft(provider, "image");
+                                    setImagePickerMode("all");
+                                    setCategory("painting");
+                                  }}
+                                  className="font-mono text-[0.68rem] uppercase tracking-[0.12em] text-[#c9a86a] transition-colors hover:text-[#faf4e8]"
+                                >
+                                  Choose Painting Models
+                                </button>
+                              ) : null}
                               {conn.supportsVoice ? (
                                 <button
                                   type="button"
@@ -2001,6 +2271,8 @@ export function ModelSettingsModal({
                         customBaseUrl: draft.customBaseUrl,
                         supportedEfforts:
                           selectedDiscoveredTextModel?.reasoningEfforts,
+                        defaultEffort:
+                          selectedDiscoveredTextModel?.reasoningDefault,
                       };
                       const effortMeta = getReasoningEffortOptionsForModel(
                         draft.textProvider,
@@ -2013,6 +2285,23 @@ export function ModelSettingsModal({
                         resolveEffectiveReasoningEffort(draft),
                         effortOptions
                       );
+                      if (!effortMeta.supported) {
+                        return (
+                          <div className="flex flex-col gap-2 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+                            <div className="min-w-0">
+                              <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
+                                Reasoning Effort
+                              </div>
+                              <p className="mt-1 font-serif text-xs italic leading-relaxed text-[#999080]">
+                                {effortMeta.note}
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-mono text-xs uppercase tracking-[0.12em] text-[#8a8174]">
+                              Not Supported
+                            </span>
+                          </div>
+                        );
+                      }
                       return (
                         <ArrowStepperRow
                           label="Reasoning Effort"
@@ -2032,10 +2321,15 @@ export function ModelSettingsModal({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
-                          Available Models
+                          {textPickerMode === "all"
+                            ? "Choose Models to Show"
+                            : "My Text Models"}
                         </div>
                         <p className="mt-0.5 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#8a8174]">
                           {filteredTextModels.length} shown
+                          {activeCuratedTextIds !== undefined
+                            ? ` · ${activeCuratedTextIds.length} selected`
+                            : ""}
                           {discoveredCatalog[draft.textProvider]?.ok
                             ? ` · live catalog loaded`
                             : ` · showing presets`}
@@ -2076,6 +2370,101 @@ export function ModelSettingsModal({
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTextPickerMode("curated")}
+                          className={`min-h-[34px] border px-2.5 font-mono text-[0.65rem] uppercase tracking-[0.1em] transition-colors ${
+                            textPickerMode === "curated"
+                              ? "border-[#d9a952] bg-[#d9a952]/15 text-[#f5efe2]"
+                              : "border-[#3a332b] text-[#9c9486] hover:text-[#f5efe2]"
+                          }`}
+                        >
+                          {activeCuratedTextIds !== undefined
+                            ? `My Models (${activeCuratedTextIds.length})`
+                            : `My Models (All ${mergedTextModels.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTextPickerMode("all")}
+                          className={`min-h-[34px] border px-2.5 font-mono text-[0.65rem] uppercase tracking-[0.1em] transition-colors ${
+                            textPickerMode === "all"
+                              ? "border-[#d9a952] bg-[#d9a952]/15 text-[#f5efe2]"
+                              : "border-[#3a332b] text-[#9c9486] hover:text-[#f5efe2]"
+                          }`}
+                        >
+                          Choose Models (All {mergedTextModels.length})
+                        </button>
+                      </div>
+
+                      {textPickerMode === "all" ? (
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-[0.63rem] uppercase tracking-[0.1em]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const shownIds = filteredTextModels.map((m) => m.id);
+                              setDraft((prev) => {
+                                const existing =
+                                  prev.enabledTextModels?.[prev.textProvider] ?? [];
+                                const merged = Array.from(
+                                  new Set([...existing, ...shownIds])
+                                );
+                                return {
+                                  ...prev,
+                                  enabledTextModels: {
+                                    ...(prev.enabledTextModels ?? {}),
+                                    [prev.textProvider]: merged,
+                                  },
+                                };
+                              });
+                            }}
+                            className="text-[#c9a86a] hover:text-[#faf4e8]"
+                          >
+                            Select Shown
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                enabledTextModels: {
+                                  ...(prev.enabledTextModels ?? {}),
+                                  [prev.textProvider]: [],
+                                },
+                              }))
+                            }
+                            className="text-[#a99e90] hover:text-[#faf4e8]"
+                          >
+                            Clear All
+                          </button>
+                          {activeCuratedTextIds !== undefined ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => {
+                                  const nextMap = {
+                                    ...(prev.enabledTextModels ?? {}),
+                                  };
+                                  delete nextMap[prev.textProvider];
+                                  return {
+                                    ...prev,
+                                    enabledTextModels:
+                                      Object.keys(nextMap).length > 0
+                                        ? nextMap
+                                        : undefined,
+                                  };
+                                })
+                              }
+                              className="text-[#a99e90] hover:text-[#e06a61]"
+                            >
+                              Show All (Reset)
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
                     <input
                       id="settings-text-model-filter"
                       type="text"
@@ -2091,67 +2480,111 @@ export function ModelSettingsModal({
                       </p>
                     ) : null}
 
-                    <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                    <div className="max-h-60 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
                       {filteredTextModels.length > 0 ? (
                         filteredTextModels.map((model) => {
                           const active = draft.textModel === model.id;
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              onClick={() =>
-                                setDraft((prev) =>
-                                  withModelEffortSync(
-                                    prev,
-                                    prev.textProvider,
-                                    model.id
-                                  )
-                                )
+                          const isChecked =
+                            activeCuratedTextIds?.includes(model.id) ?? false;
+                          const modelEffortMeta =
+                            getReasoningEffortOptionsForModel(
+                              draft.textProvider,
+                              model.id,
+                              {
+                                customBaseUrl: draft.customBaseUrl,
+                                supportedEfforts: model.reasoningEfforts,
+                                defaultEffort: model.reasoningDefault,
                               }
-                              className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                            );
+                          const effortSummary = formatEffortSummary(
+                            modelEffortMeta.levels,
+                            modelEffortMeta.supported
+                          );
+                          return (
+                            <div
+                              key={model.id}
+                              className="flex w-full items-center gap-3 py-2.5 transition-colors hover:bg-[#1a1613]/60"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`text-[0.65rem] ${
-                                      active
-                                        ? "text-[#e9c476]"
-                                        : "text-transparent"
-                                    }`}
-                                  >
-                                    ◆
-                                  </span>
-                                  <span
-                                    className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
-                                      active
-                                        ? "font-semibold text-[#faf4e8]"
-                                        : "text-[#d6ccba]"
-                                    }`}
-                                  >
-                                    {model.label}
-                                  </span>
-                                </div>
-                                <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
-                                  {model.id}
-                                  {model.note ? ` · ${model.note}` : ""}
-                                </div>
-                              </div>
-                              <span
-                                className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
-                                  model.source === "live"
-                                    ? "text-[#d9a952]"
-                                    : "text-[#6f675b]"
-                                }`}
+                              {textPickerMode === "all" ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  aria-label={`Show ${model.label} in My Models`}
+                                  onChange={() =>
+                                    setDraft((prev) => ({
+                                      ...prev,
+                                      enabledTextModels: toggleCuratedModelId(
+                                        prev.enabledTextModels,
+                                        prev.textProvider,
+                                        model.id
+                                      ),
+                                    }))
+                                  }
+                                  className="h-4 w-4 shrink-0 cursor-pointer accent-[#d9a952]"
+                                />
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraft((prev) =>
+                                    withModelEffortSync(
+                                      prev,
+                                      prev.textProvider,
+                                      model.id
+                                    )
+                                  )
+                                }
+                                className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
                               >
-                                {model.source === "live" ? "LIVE" : "PRESET"}
-                              </span>
-                            </button>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`text-[0.65rem] ${
+                                        active
+                                          ? "text-[#e9c476]"
+                                          : "text-transparent"
+                                      }`}
+                                    >
+                                      ◆
+                                    </span>
+                                    <span
+                                      className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                        active
+                                          ? "font-semibold text-[#faf4e8]"
+                                          : "text-[#d6ccba]"
+                                      }`}
+                                    >
+                                      {model.label}
+                                    </span>
+                                  </div>
+                                  <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                    {model.id}
+                                    {model.note ? ` · ${model.note}` : ""}
+                                  </div>
+                                  <div className="truncate pl-4 font-mono text-[0.62rem] text-[#b9a787]">
+                                    Efforts: {effortSummary}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
+                                    model.source === "live"
+                                      ? "text-[#d9a952]"
+                                      : "text-[#6f675b]"
+                                  }`}
+                                >
+                                  {model.source === "live" ? "LIVE" : "PRESET"}
+                                </span>
+                              </button>
+                            </div>
                           );
                         })
                       ) : (
                         <p className="py-4 font-serif text-xs italic text-[#8a8174]">
-                          No models match &ldquo;{textModelFilter}&rdquo;.
+                          {textPickerMode === "curated" &&
+                          activeCuratedTextIds?.length === 0
+                            ? "No models selected yet. Switch to Choose Models to pick the ones you want to see."
+                            : `No models match “${textModelFilter}”.`}
                         </p>
                       )}
                     </div>
@@ -2468,10 +2901,15 @@ export function ModelSettingsModal({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-[#f0e9db]">
-                          Available Models
+                          {imagePickerMode === "all"
+                            ? "Choose Models to Show"
+                            : "My Painting Models"}
                         </div>
                         <p className="mt-0.5 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-[#8a8174]">
                           {filteredImageModels.length} shown
+                          {activeCuratedImageIds !== undefined
+                            ? ` · ${activeCuratedImageIds.length} selected`
+                            : ""}
                           {discoveredCatalog[draft.imageProvider]?.ok
                             ? ` · live catalog loaded`
                             : ` · showing presets`}
@@ -2512,6 +2950,101 @@ export function ModelSettingsModal({
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setImagePickerMode("curated")}
+                          className={`min-h-[34px] border px-2.5 font-mono text-[0.65rem] uppercase tracking-[0.1em] transition-colors ${
+                            imagePickerMode === "curated"
+                              ? "border-[#d9a952] bg-[#d9a952]/15 text-[#f5efe2]"
+                              : "border-[#3a332b] text-[#9c9486] hover:text-[#f5efe2]"
+                          }`}
+                        >
+                          {activeCuratedImageIds !== undefined
+                            ? `My Models (${activeCuratedImageIds.length})`
+                            : `My Models (All ${mergedImageModels.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImagePickerMode("all")}
+                          className={`min-h-[34px] border px-2.5 font-mono text-[0.65rem] uppercase tracking-[0.1em] transition-colors ${
+                            imagePickerMode === "all"
+                              ? "border-[#d9a952] bg-[#d9a952]/15 text-[#f5efe2]"
+                              : "border-[#3a332b] text-[#9c9486] hover:text-[#f5efe2]"
+                          }`}
+                        >
+                          Choose Models (All {mergedImageModels.length})
+                        </button>
+                      </div>
+
+                      {imagePickerMode === "all" ? (
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-[0.63rem] uppercase tracking-[0.1em]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const shownIds = filteredImageModels.map((m) => m.id);
+                              setDraft((prev) => {
+                                const existing =
+                                  prev.enabledImageModels?.[prev.imageProvider] ?? [];
+                                const merged = Array.from(
+                                  new Set([...existing, ...shownIds])
+                                );
+                                return {
+                                  ...prev,
+                                  enabledImageModels: {
+                                    ...(prev.enabledImageModels ?? {}),
+                                    [prev.imageProvider]: merged,
+                                  },
+                                };
+                              });
+                            }}
+                            className="text-[#c9a86a] hover:text-[#faf4e8]"
+                          >
+                            Select Shown
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                enabledImageModels: {
+                                  ...(prev.enabledImageModels ?? {}),
+                                  [prev.imageProvider]: [],
+                                },
+                              }))
+                            }
+                            className="text-[#a99e90] hover:text-[#faf4e8]"
+                          >
+                            Clear All
+                          </button>
+                          {activeCuratedImageIds !== undefined ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => {
+                                  const nextMap = {
+                                    ...(prev.enabledImageModels ?? {}),
+                                  };
+                                  delete nextMap[prev.imageProvider];
+                                  return {
+                                    ...prev,
+                                    enabledImageModels:
+                                      Object.keys(nextMap).length > 0
+                                        ? nextMap
+                                        : undefined,
+                                  };
+                                })
+                              }
+                              className="text-[#a99e90] hover:text-[#e06a61]"
+                            >
+                              Show All (Reset)
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
                     <input
                       id="settings-image-model-filter"
                       type="text"
@@ -2527,64 +3060,91 @@ export function ModelSettingsModal({
                       </p>
                     ) : null}
 
-                    <div className="max-h-56 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
+                    <div className="max-h-60 overflow-y-auto divide-y divide-[#25201b] border-t border-b border-[#25201b]">
                       {filteredImageModels.length > 0 ? (
                         filteredImageModels.map((model) => {
                           const active = draft.imageModel === model.id;
+                          const isChecked =
+                            activeCuratedImageIds?.includes(model.id) ?? false;
                           return (
-                            <button
+                            <div
                               key={model.id}
-                              type="button"
-                              onClick={() =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  imageModel: model.id,
-                                }))
-                              }
-                              className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:bg-[#1a1613]/60"
+                              className="flex w-full items-center gap-3 py-2.5 transition-colors hover:bg-[#1a1613]/60"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`text-[0.65rem] ${
-                                      active
-                                        ? "text-[#e9c476]"
-                                        : "text-transparent"
-                                    }`}
-                                  >
-                                    ◆
-                                  </span>
-                                  <span
-                                    className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
-                                      active
-                                        ? "font-semibold text-[#faf4e8]"
-                                        : "text-[#d6ccba]"
-                                    }`}
-                                  >
-                                    {model.label}
-                                  </span>
-                                </div>
-                                <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
-                                  {model.id}
-                                  {model.note ? ` · ${model.note}` : ""}
-                                </div>
-                              </div>
-                              <span
-                                className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
-                                  model.source === "live"
-                                    ? "text-[#d9a952]"
-                                    : "text-[#6f675b]"
-                                }`}
+                              {imagePickerMode === "all" ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  aria-label={`Show ${model.label} in My Models`}
+                                  onChange={() =>
+                                    setDraft((prev) => ({
+                                      ...prev,
+                                      enabledImageModels: toggleCuratedModelId(
+                                        prev.enabledImageModels,
+                                        prev.imageProvider,
+                                        model.id
+                                      ),
+                                    }))
+                                  }
+                                  className="h-4 w-4 shrink-0 cursor-pointer accent-[#d9a952]"
+                                />
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    imageModel: model.id,
+                                  }))
+                                }
+                                className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
                               >
-                                {model.source === "live" ? "LIVE" : "PRESET"}
-                              </span>
-                            </button>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`text-[0.65rem] ${
+                                        active
+                                          ? "text-[#e9c476]"
+                                          : "text-transparent"
+                                      }`}
+                                    >
+                                      ◆
+                                    </span>
+                                    <span
+                                      className={`truncate font-display text-xs uppercase tracking-[0.08em] ${
+                                        active
+                                          ? "font-semibold text-[#faf4e8]"
+                                          : "text-[#d6ccba]"
+                                      }`}
+                                    >
+                                      {model.label}
+                                    </span>
+                                  </div>
+                                  <div className="truncate pl-4 font-mono text-[0.68rem] text-[#8a8174]">
+                                    {model.id}
+                                    {model.note ? ` · ${model.note}` : ""}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 font-mono text-[0.6rem] uppercase tracking-[0.14em] ${
+                                    model.source === "live"
+                                      ? "text-[#d9a952]"
+                                      : "text-[#6f675b]"
+                                  }`}
+                                >
+                                  {model.source === "live" ? "LIVE" : "PRESET"}
+                                </span>
+                              </button>
+                            </div>
                           );
                         })
                       ) : (
                         <p className="py-4 font-serif text-xs italic text-[#8a8174]">
-                          No models match &ldquo;{imageModelFilter}&rdquo;.
+                          {imagePickerMode === "curated" &&
+                          activeCuratedImageIds?.length === 0
+                            ? "No models selected yet. Switch to Choose Models to pick the ones you want to see."
+                            : `No models match “${imageModelFilter}”.`}
                         </p>
                       )}
                     </div>
@@ -3638,17 +4198,36 @@ export function ModelSettingsModal({
             ) : null}
           </div>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleSave}
-            className="loom-cut-corner inline-flex min-h-[46px] items-center gap-3 bg-[#8e3226] px-7 py-2.5 font-display text-sm font-semibold uppercase tracking-[0.2em] text-[#faf4e8] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
-          >
-            <span>{saving ? "Applying..." : "Apply Settings"}</span>
-            <span aria-hidden="true" className="text-xs">
-              &#9654;
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-4">
+            {isStoryContext && onSaveDefaultConfig ? (
+              <label className="flex min-h-[44px] cursor-pointer items-center gap-2 font-mono text-[0.68rem] uppercase tracking-[0.1em] text-[#d6c9ae]">
+                <input
+                  type="checkbox"
+                  checked={saveAsDefault}
+                  onChange={(e) => setSaveAsDefault(e.target.checked)}
+                  className="h-4 w-4 accent-[#d9a952]"
+                />
+                <span>Also Save as Default</span>
+              </label>
+            ) : null}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="loom-cut-corner inline-flex min-h-[46px] items-center gap-3 bg-[#8e3226] px-7 py-2.5 font-display text-sm font-semibold uppercase tracking-[0.2em] text-[#faf4e8] transition-colors hover:bg-[#a63a2c] disabled:opacity-60"
+            >
+              <span>
+                {saving
+                  ? "Applying..."
+                  : isStoryContext
+                    ? "Apply to Story"
+                    : "Save Defaults & Settings"}
+              </span>
+              <span aria-hidden="true" className="text-xs">
+                &#9654;
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </ModalDialog>

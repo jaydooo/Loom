@@ -816,6 +816,7 @@ export function LibraryView() {
         modelConfig={defaultModelConfig}
         serverStatus={status}
         backdropImageUrl={TITLE_CANVAS_URL}
+        isStoryContext={false}
         onSaveConfig={handleSaveDefaultConfig}
         onProfileUpdated={() => void fetchAll()}
         onSignOut={handleSignOut}

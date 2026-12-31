@@ -1,19 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 3.5 (API provider compatibility & resilience) — COMPLETE (merged to main, deployed to Vercel production)
-- State • AWAITING JUAN
-- Boundary • Do NOT begin Sprint 4 until Juan explicitly authorizes it
-- Updated • 2026-12-31 08:29 +02:00 · Antigravity
-- Working copy • main (fast-forwarded from sprint-3.5-provider-compatibility; pushed to origin/main)
-- Last verified • `npm test` (76/76 pass, 1331ms across 22 suites), `tsc --noEmit` 0 errors, `next build --webpack` clean; live local built-in webview browser QA on `http://localhost:3195` (disposable temp dir, mock provider, 0 console errors, 0 HTTP ≥ 400) across desktop `1470×802` and mobile `390×844`
-- In progress • None
+- Approved sprint • Sprint 3.6 (auto-populated reasoning efforts, default models & model curation) — COMPLETE (merging to main and deploying to Vercel production)
+- State • COMPLETE
+- Boundary • Sprint 4A prototype remains shelved locally on `sprint-4a-decision-prototype` (`f8ce238`) — do NOT integrate 4A or start 4B until Juan asks
+- Updated • 2026-12-31 15:35 +02:00 · Antigravity
+- Working copy • `sprint-3.6-model-efforts-curation` (branched from `main` `11ab3c7`)
+- Last verified • `npm test` (82/82 pass, 1319ms across 24 suites), `tsc --noEmit` 0 errors, `next build --webpack` clean; live built-in `webview_browser` QA on `http://127.0.0.1:3195` (disposable temp dir, 0 console errors, 0 HTTP ≥ 400 across 50 requests) across desktop `1470×802` and mobile `390×844`
+- In progress • Pushing `main` and verifying Vercel production deploy
 - Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B); `package-lock.json` unmodified
-- Review • Aligned Refuseless + OpenRouter/Google/OpenAI/Anthropic/Runware reasoning efforts, added delayed-200 error conversion, Cloudflare 403 detection, bounded `retry-after` retries (`maxRetries: 0` inside AI SDK call), credit-hold `4096`-token retry, exact `usage.cost` extraction, `prompt_cache_key`, Refuseless concurrency cap (2), and official Refuseless presets + `/v1/models` metadata
-- Investigation (Refuseless) • `api.refuseless.com` returned `HTTP 403` with `cf-mitigated: challenge` (Cloudflare Managed Challenge HTML page) on both `/v1/models` and `/v1/chat/completions` to server-side Node `fetch` / `curl` requests (no bypass attempted); Loom now surfaces a clear plain-English message across discovery, text, image, and voice routes
-- Checks • `npm test` (76/76 pass, 1331ms), `npm run lint` (0 errors), `npm run build` (clean), live webview browser desktop + mobile QA pass (no Postgres DDL changes needed for Sprint 3.5)
-- Next action • Wait for Juan (review/approve commit & deploy)
-- Limits • Live paid Refuseless/LLM/image/voice calls not exercised (`api.refuseless.com` remained Cloudflare-challenged during read-only check); pre-existing minor ellipsis truncation on `CUSTOM (OPENAI-COMPATIB...` label noted in Settings stepper; `webview_browser` `127.0.0.1` hit Next.js 16 dev HMR origin block so QA ran cleanly on `http://localhost:3195`
+- Review • Live reasoning-effort auto-population for OpenRouter, Anthropic, and Refuseless + exact SDK-aligned matrices for Google/OpenAI/Anthropic/OpenRouter/Runware + free public OpenRouter catalog lookup for unknown new models + persisted Default Models summary & `Also Save as Default` toggle + `My Models` / `Choose Models` model curation checkboxes (zero SQL migrations; stored in `defaultModelConfig` JSONB & `localStorage`)
+- Checks • `npm test` (82/82 pass), `npm run lint` (0 errors), `npm run build` (clean), live `webview_browser` QA pass (all 4 checks pass; 0 overflowing elements at `390×844`)
+- Next action • Confirm Vercel production deployment READY + zero runtime errors
+- Limits • Live paid provider key scans not run against production keys; public OpenRouter catalog enrichment is unit-tested offline via mock index
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -261,6 +260,26 @@ Durable engineering record for future development sessions. Conversational updat
 #### Files Added / Modified in Sprint 3.5
 - **Added (2):** `src/lib/ai/provider-errors.ts`, `tests/sprint-3.5-provider-compatibility.test.ts`
 - **Modified (21):** `docs/loom-progress.md`, `src/app/api/stories/[id]/generate-asset/route.ts`, `src/app/api/stories/[id]/narrate/route.ts`, `src/app/api/stories/[id]/prefetch/route.ts`, `src/app/api/stories/blueprint/route.ts`, `src/app/api/stories/preview-art/route.ts`, `src/app/api/stories/route.ts`, `src/app/api/stories/session-zero/art-vibes/route.ts`, `src/app/api/stories/session-zero/pitch/route.ts`, `src/app/api/stories/session-zero/route.ts`, `src/app/api/voice/preview/route.ts`, `src/components/ModelSettingsModal.tsx`, `src/hooks/useLookaheadEngine.ts`, `src/lib/ai/image-generator.ts`, `src/lib/ai/model-discovery.ts`, `src/lib/ai/providers.ts`, `src/lib/ai/reasoning-options.ts`, `src/lib/ai/story-generator.ts`, `src/lib/ai/voice-synthesis.ts`, `src/lib/game/model-catalog.ts`, `src/lib/game/schema.ts`, `src/lib/game/types.ts`
+
+---
+
+### Sprint 3.6 — Auto-Populated Reasoning Efforts, Default Models & Model Curation
+
+- **Root cause fixed:** Sprint 3.5 left broad catch-all reasoning-effort lists for OpenRouter, OpenAI, Google, Anthropic, and Runware, and `model-discovery.ts` ignored OpenRouter's live `reasoning.supported_efforts`, Anthropic's `capabilities.effort`, Google's `thinking: false`, and Runware's `capabilities` tags.
+- **Live auto-population + SDK alignment (`src/lib/ai/reasoning-options.ts`, `src/lib/ai/model-discovery.ts`):**
+  - Respected live `supportedEfforts` across **all** non-mock providers (including explicit empty `[]` disabling controls cleanly).
+  - Extracted live effort lists from **OpenRouter** (`reasoning.supported_efforts` / `default_effort` / `supported_parameters`), **Anthropic** (`capabilities.effort` / `capabilities.thinking.supported_effort_values`), and **Refuseless** (`reasoning_efforts` / `reasoning.supported_efforts` / `capabilities.effort`).
+  - Read live yes/no flags from **Google** (`thinking: false`) and **Runware** (`capabilities`).
+  - Aligned built-in fallback tables with official `@ai-sdk/google`, `@ai-sdk/openai`, and `@ai-sdk/anthropic` matrices (fixed `gemini-4-carbon`/`argon` `xhigh` clamping, non-reasoning `gemini-2.0`/`gpt-4o`/`claude-haiku-4-5`, OpenRouter prefix delegation, Runware AIR delegation).
+  - Added free public OpenRouter catalog lookup (`fetchOpenRouterPublicEffortIndex`, 4s timeout, 30-min TTL) so brand-new unknown OpenAI/Google/Runware/Anthropic model IDs auto-populate exact effort lists on Refresh without requiring an OpenRouter key.
+- **Default Models & Model Curation (`src/lib/client-model-catalog.ts`, `src/components/ModelSettingsModal.tsx`, `src/components/LibraryView.tsx`, `src/components/StoryPlayer.tsx`, `src/components/NewStoryModal.tsx`):**
+  - Added additive `enabledTextModels` / `enabledImageModels` maps on `ModelConfig` (JSONB + `localStorage`; zero SQL migrations; ignored by `computeDraftRevisionKey`).
+  - Added **Default Models** summary strip in **API Keys** tab with `Change` links and **`Choose Text Models` / `Choose Painting Models`** shortcuts.
+  - Added **`My Models` / `Choose Models`** checklist mode (`Select Shown`, `Clear All`, `Show All (Reset)`) plus inline `Efforts: ...` summaries on every text model row, non-interactive `Not Supported` display for non-reasoning models, and persisted discovered catalog cache (`loom_discovered_models_v2`).
+  - Distinguished Home Hub (**`Save Defaults & Settings`**) vs in-story (**`Apply to Story`** + **`Also Save as Default`** toggle; curation edits still sync globally across stories).
+  - Provider cycling (`ModelSettingsModal`, `NewStoryModal`) now lands on the user's first curated model.
+- **Verification:** `npm test` **82/82 pass** (`1318.7ms`, 6 new tests in `tests/sprint-3.6-model-efforts-curation.test.ts`), `tsc --noEmit` 0 errors, `next build --webpack` clean. Built-in `webview_browser` QA on `http://127.0.0.1:3195` passed all 4 checks (`0` console errors, `0` HTTP ≥ 400 across 50 requests, `0` overflowing elements at `390×844`).
+- **Shelved work note:** Sprint 4A decision prototype remains safely shelved on local branch `sprint-4a-decision-prototype` (`f8ce238`), untouched by `main`.
 
 ---
 

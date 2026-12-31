@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
+import { pickPreferredModelForProvider } from "@/lib/client-model-catalog";
 import {
   IMAGE_PROVIDERS,
   TEXT_PROVIDERS,
@@ -1547,7 +1548,10 @@ export function NewStoryModal({
     onChangeModelConfig((prev) => ({
       ...prev,
       textProvider: next.id as TextProviderId,
-      textModel: next.models[0]?.id ?? "",
+      textModel: pickPreferredModelForProvider(
+        next.models,
+        prev.enabledTextModels?.[next.id as TextProviderId]
+      ),
       ...(next.id === "custom"
         ? { customBaseUrl: prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1" }
         : {}),
@@ -1560,7 +1564,10 @@ export function NewStoryModal({
     onChangeModelConfig((prev) => ({
       ...prev,
       imageProvider: next.id as ImageProviderId,
-      imageModel: next.models[0]?.id ?? "",
+      imageModel: pickPreferredModelForProvider(
+        next.models,
+        prev.enabledImageModels?.[next.id as ImageProviderId]
+      ),
       ...(next.id === "custom"
         ? { customBaseUrl: prev.customBaseUrl?.trim() || "https://api.refuseless.com/v1" }
         : {}),

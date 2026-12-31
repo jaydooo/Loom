@@ -9,12 +9,184 @@ import type {
   ApiKeyProvider,
   DiscoveredModel,
   ProviderDiscoveryResult,
+  TextProviderId,
 } from "../game/types";
 import { RUNWARE_API_URL, getCustomOpenAIBaseUrl, isRefuselessBaseUrl } from "./providers";
 import { formatUpstreamHttpError } from "./provider-errors";
+import {
+  getReasoningEffortOptionsForModel,
+  hasKnownSdkEffortRule,
+  normalizeSupportedEffortsList,
+} from "./reasoning-options";
 
 const DISCOVERY_TIMEOUT_MS = 10_000;
+const PUBLIC_CATALOG_TIMEOUT_MS = 4_000;
+const PUBLIC_CATALOG_TTL_MS = 30 * 60 * 1000;
 const MAX_RETURNED_MODELS = 250;
+
+export interface OpenRouterEffortEntry {
+  supportedEfforts: string[];
+  defaultEffort?: string;
+}
+
+let openRouterEffortCache: {
+  fetchedAt: number;
+  index: Map<string, OpenRouterEffortEntry>;
+} | null = null;
+
+function normalizeModelLookupKey(rawId: string): string {
+  return rawId
+    .trim()
+    .toLowerCase()
+    .replace(/\./g, "-")
+    .replace(/:(batch|tee|free|beta|extended)$/i, "");
+}
+
+function addOpenRouterIndexKeys(
+  index: Map<string, OpenRouterEffortEntry>,
+  modelId: string,
+  entry: OpenRouterEffortEntry
+) {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return;
+  const bare = lower.includes("/") ? lower.slice(lower.indexOf("/") + 1) : lower;
+  const keys = new Set<string>([
+    lower,
+    bare,
+    normalizeModelLookupKey(lower),
+    normalizeModelLookupKey(bare),
+    normalizeModelLookupKey(bare).replace(/-\d{8}$/, "").replace(/-preview.*$/, ""),
+  ]);
+  for (const key of keys) {
+    if (key && !index.has(key)) {
+      index.set(key, entry);
+    }
+  }
+}
+
+export function buildOpenRouterEffortIndex(
+  models: Array<Record<string, unknown>>
+): Map<string, OpenRouterEffortEntry> {
+  const index = new Map<string, OpenRouterEffortEntry>();
+  for (const item of models) {
+    if (!item || typeof item !== "object") continue;
+    const id = readString(item, "id", "slug");
+    if (!id) continue;
+    const extracted = extractOpenRouterReasoningMetadata(item);
+    if (extracted.reasoningEfforts === undefined) continue;
+    addOpenRouterIndexKeys(index, id, {
+      supportedEfforts: extracted.reasoningEfforts,
+      ...(extracted.reasoningDefault
+        ? { defaultEffort: extracted.reasoningDefault }
+        : {}),
+    });
+  }
+  return index;
+}
+
+export async function fetchOpenRouterPublicEffortIndex(): Promise<
+  Map<string, OpenRouterEffortEntry>
+> {
+  const now = Date.now();
+  if (
+    openRouterEffortCache &&
+    now - openRouterEffortCache.fetchedAt < PUBLIC_CATALOG_TTL_MS
+  ) {
+    return openRouterEffortCache.index;
+  }
+
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/models", {
+      method: "GET",
+      signal: AbortSignal.timeout(PUBLIC_CATALOG_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return new Map();
+    }
+    const payload = (await res.json()) as unknown;
+    const index = buildOpenRouterEffortIndex(extractModelsArray(payload));
+    openRouterEffortCache = { fetchedAt: now, index };
+    return index;
+  } catch {
+    return new Map();
+  }
+}
+
+function lookupOpenRouterEffort(
+  provider: TextProviderId,
+  modelId: string,
+  index: Map<string, OpenRouterEffortEntry> | undefined
+): OpenRouterEffortEntry | undefined {
+  if (!index || index.size === 0) return undefined;
+  const lower = modelId.trim().toLowerCase();
+  const candidates: string[] = [
+    lower,
+    normalizeModelLookupKey(lower),
+    normalizeModelLookupKey(lower).replace(/-\d{8}$/, "").replace(/-preview.*$/, ""),
+  ];
+  if (provider === "google" || provider === "openai" || provider === "anthropic") {
+    candidates.unshift(`${provider}/${lower}`, `${provider}/${normalizeModelLookupKey(lower)}`);
+  } else if (provider === "runware") {
+    const airMatch = lower.match(/^([^:]+):([^@]+)@(.+)$/);
+    if (airMatch) {
+      const converted = `${airMatch[1]}/${airMatch[2]}-${airMatch[3]}`;
+      candidates.unshift(converted, normalizeModelLookupKey(converted));
+    }
+  }
+  for (const candidate of candidates) {
+    const hit = index.get(candidate);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/**
+ * Enriches text models with reasoning effort metadata:
+ * 1. Keeps live `reasoningEfforts` already provided by the vendor's own API.
+ * 2. For models with an explicit SDK rule, populates `sdk-table`.
+ * 3. For unknown/brand-new model IDs, consults the free public OpenRouter
+ *    catalog index before falling back to the safe SDK rule.
+ */
+export function enrichModelsWithKnownEfforts(
+  provider: TextProviderId,
+  models: DiscoveredModel[],
+  openRouterIndex?: Map<string, OpenRouterEffortEntry>,
+  customBaseUrl?: string
+): DiscoveredModel[] {
+  if (provider === "mock") return models;
+
+  return models.map((model) => {
+    if (model.reasoningEfforts !== undefined) {
+      return {
+        ...model,
+        effortSource: model.effortSource ?? "provider-api",
+      };
+    }
+
+    const isKnown = hasKnownSdkEffortRule(provider, model.id, customBaseUrl);
+    if (!isKnown && openRouterIndex && openRouterIndex.size > 0) {
+      const external = lookupOpenRouterEffort(provider, model.id, openRouterIndex);
+      if (external) {
+        return {
+          ...model,
+          reasoningEfforts: external.supportedEfforts,
+          ...(external.defaultEffort ? { reasoningDefault: external.defaultEffort } : {}),
+          effortSource: "openrouter-catalog",
+        };
+      }
+    }
+
+    const meta = getReasoningEffortOptionsForModel(provider, model.id, {
+      customBaseUrl,
+    });
+    const derived = meta.levels.filter((level) => level !== "default");
+    return {
+      ...model,
+      reasoningEfforts: derived,
+      effortSource: "sdk-table",
+    };
+  });
+}
 
 function redactSecret(message: string, secret?: string): string {
   const trimmed = secret?.trim();
@@ -46,8 +218,9 @@ export function mergeWithPresets(
       label: item.label?.trim() || id,
       note: item.note?.trim() || undefined,
       source: "live",
-      ...(item.reasoningEfforts ? { reasoningEfforts: item.reasoningEfforts } : {}),
+      ...(item.reasoningEfforts !== undefined ? { reasoningEfforts: item.reasoningEfforts } : {}),
       ...(item.reasoningDefault ? { reasoningDefault: item.reasoningDefault } : {}),
+      ...(item.effortSource ? { effortSource: item.effortSource } : {}),
       ...(item.contextLength !== undefined ? { contextLength: item.contextLength } : {}),
       ...(item.maxOutputTokens !== undefined ? { maxOutputTokens: item.maxOutputTokens } : {}),
       ...(item.abliterated !== undefined ? { abliterated: item.abliterated } : {}),
@@ -165,7 +338,20 @@ export function classifyRunwareModels(items: Array<Record<string, unknown>>): {
 
     if (isText && !seenText.has(id)) {
       seenText.add(id);
-      textModels.push({ id, label: name, note, source: "live" });
+      const capabilities = readStringArray(item.capabilities);
+      const explicitNoReasoning =
+        capabilities.length > 0 &&
+        !capabilities.includes("reasoning") &&
+        !hasKnownSdkEffortRule("runware", id);
+      textModels.push({
+        id,
+        label: name,
+        note,
+        source: "live",
+        ...(explicitNoReasoning
+          ? { reasoningEfforts: [], effortSource: "provider-api" as const }
+          : {}),
+      });
     } else if (isImage && !seenImage.has(id)) {
       seenImage.add(id);
       imageModels.push({ id, label: name, note, source: "live" });
@@ -214,7 +400,16 @@ export function classifyGoogleModels(models: Array<Record<string, unknown>>): {
     const supportsGenerateContent =
       methods.length === 0 || methods.includes("generatecontent");
     if (supportsGenerateContent && /^gemini/i.test(id)) {
-      textModels.push({ id, label, note, source: "live" });
+      const explicitNoThinking = model.thinking === false;
+      textModels.push({
+        id,
+        label,
+        note,
+        source: "live",
+        ...(explicitNoThinking
+          ? { reasoningEfforts: [], effortSource: "provider-api" as const }
+          : {}),
+      });
     }
   }
 
@@ -270,6 +465,131 @@ export function classifyOpenAIModels(models: Array<Record<string, unknown>>): {
   };
 }
 
+function extractOpenRouterReasoningMetadata(
+  item: Record<string, unknown>
+): {
+  reasoningEfforts?: string[];
+  reasoningDefault?: string;
+  effortSource?: "provider-api";
+} {
+  const reasoning =
+    item.reasoning && typeof item.reasoning === "object"
+      ? (item.reasoning as {
+          supported_efforts?: unknown;
+          default_effort?: unknown;
+        })
+      : null;
+
+  if (reasoning && Array.isArray(reasoning.supported_efforts)) {
+    const normalized = normalizeSupportedEffortsList(
+      reasoning.supported_efforts.filter(
+        (entry): entry is string => typeof entry === "string"
+      )
+    );
+    const defaultEffort =
+      typeof reasoning.default_effort === "string" &&
+      reasoning.default_effort.trim().length > 0
+        ? reasoning.default_effort.trim().toLowerCase()
+        : undefined;
+    return {
+      reasoningEfforts: normalized,
+      ...(defaultEffort ? { reasoningDefault: defaultEffort } : {}),
+      effortSource: "provider-api",
+    };
+  }
+
+  if (Array.isArray(item.supported_parameters)) {
+    const params = readStringArray(item.supported_parameters);
+    if (!params.includes("reasoning") && !params.includes("reasoning_effort")) {
+      return {
+        reasoningEfforts: [],
+        effortSource: "provider-api",
+      };
+    }
+  }
+
+  return {};
+}
+
+export function classifyAnthropicModels(
+  models: Array<Record<string, unknown>>
+): DiscoveredModel[] {
+  const liveText: DiscoveredModel[] = [];
+  for (const m of models) {
+    if (!m || typeof m !== "object") continue;
+    const id = readString(m, "id");
+    if (!id) continue;
+    const label = readString(m, "display_name") || id;
+
+    let reasoningEfforts: string[] | undefined;
+    let effortSource: "provider-api" | undefined;
+    const capabilities =
+      m.capabilities && typeof m.capabilities === "object"
+        ? (m.capabilities as Record<string, unknown>)
+        : null;
+
+    if (capabilities) {
+      const thinking =
+        capabilities.thinking && typeof capabilities.thinking === "object"
+          ? (capabilities.thinking as Record<string, unknown>)
+          : null;
+      const effort =
+        capabilities.effort && typeof capabilities.effort === "object"
+          ? (capabilities.effort as Record<string, unknown>)
+          : null;
+
+      if (thinking && Array.isArray(thinking.supported_effort_values)) {
+        reasoningEfforts = normalizeSupportedEffortsList(
+          thinking.supported_effort_values.filter(
+            (entry): entry is string => typeof entry === "string"
+          )
+        );
+        effortSource = "provider-api";
+      } else if (effort) {
+        if (effort.supported === false) {
+          reasoningEfforts = [];
+          effortSource = "provider-api";
+        } else {
+          const effortKeys = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+          const foundAnyKey = effortKeys.some((k) => k in effort);
+          if (foundAnyKey) {
+            const supportedKeys = effortKeys.filter((k) => {
+              const entry = effort[k];
+              return (
+                entry &&
+                typeof entry === "object" &&
+                (entry as { supported?: unknown }).supported === true
+              );
+            });
+            reasoningEfforts = normalizeSupportedEffortsList(supportedKeys);
+            effortSource = "provider-api";
+          }
+        }
+      } else if (thinking && thinking.supported === false) {
+        reasoningEfforts = [];
+        effortSource = "provider-api";
+      }
+    }
+
+    const note =
+      reasoningEfforts && reasoningEfforts.length > 0
+        ? `reasoning: ${reasoningEfforts.join("/")}`
+        : reasoningEfforts !== undefined
+          ? "no reasoning controls"
+          : undefined;
+
+    liveText.push({
+      id,
+      label,
+      ...(note ? { note } : {}),
+      source: "live",
+      ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+      ...(effortSource ? { effortSource } : {}),
+    });
+  }
+  return liveText;
+}
+
 export function classifyOpenRouterModels(
   textRaw: Array<Record<string, unknown>>,
   imageRaw: Array<Record<string, unknown>>
@@ -298,9 +618,30 @@ export function classifyOpenRouterModels(
         ? (item.architecture as { output_modalities?: unknown })
         : null;
     const outMods = readStringArray(arch?.output_modalities);
-    const note = contextLen || undefined;
+    const reasoningMeta = extractOpenRouterReasoningMetadata(item);
+    const effortNote =
+      reasoningMeta.reasoningEfforts && reasoningMeta.reasoningEfforts.length > 0
+        ? `reasoning: ${reasoningMeta.reasoningEfforts.map((e) => (e === "none" ? "off" : e)).join("/")}`
+        : reasoningMeta.reasoningEfforts !== undefined
+          ? "no reasoning controls"
+          : "";
+    const note = [contextLen, effortNote].filter(Boolean).join(" · ") || undefined;
 
-    textModels.push({ id, label, note, source: "live" });
+    textModels.push({
+      id,
+      label,
+      note,
+      source: "live",
+      ...(reasoningMeta.reasoningEfforts !== undefined
+        ? { reasoningEfforts: reasoningMeta.reasoningEfforts }
+        : {}),
+      ...(reasoningMeta.reasoningDefault
+        ? { reasoningDefault: reasoningMeta.reasoningDefault }
+        : {}),
+      ...(reasoningMeta.effortSource
+        ? { effortSource: reasoningMeta.effortSource }
+        : {}),
+    });
     if (outMods.includes("image") && !seenImage.has(id)) {
       seenImage.add(id);
       imageModels.push({ id, label, note: "multimodal image output", source: "live" });
@@ -365,12 +706,35 @@ export function classifyOpenAICompatibleModels(
       typeof model.max_output_tokens === "number" && model.max_output_tokens > 0
         ? model.max_output_tokens
         : undefined;
-    const reasoningEfforts = Array.isArray(model.reasoning_efforts)
+    let reasoningEfforts: string[] | undefined = Array.isArray(
+      model.reasoning_efforts
+    )
       ? model.reasoning_efforts
           .filter((entry): entry is string => typeof entry === "string")
           .map((entry) => entry.trim().toLowerCase())
           .filter(Boolean)
       : undefined;
+    if (reasoningEfforts === undefined && model.reasoning && typeof model.reasoning === "object") {
+      const supportedEfforts = (model.reasoning as { supported_efforts?: unknown })
+        .supported_efforts;
+      if (Array.isArray(supportedEfforts)) {
+        reasoningEfforts = normalizeSupportedEffortsList(
+          supportedEfforts.filter((entry): entry is string => typeof entry === "string")
+        );
+      }
+    }
+    if (
+      reasoningEfforts === undefined &&
+      model.capabilities &&
+      typeof model.capabilities === "object"
+    ) {
+      const capEffort = (model.capabilities as { effort?: unknown }).effort;
+      if (Array.isArray(capEffort)) {
+        reasoningEfforts = normalizeSupportedEffortsList(
+          capEffort.filter((entry): entry is string => typeof entry === "string")
+        );
+      }
+    }
     const reasoningDefault = readString(model, "reasoning_default").toLowerCase() || undefined;
     const pricing =
       model.pricing && typeof model.pricing === "object"
@@ -402,7 +766,9 @@ export function classifyOpenAICompatibleModels(
       label,
       note,
       source: "live",
-      ...(reasoningEfforts && reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
+      ...(reasoningEfforts !== undefined
+        ? { reasoningEfforts, effortSource: "provider-api" as const }
+        : {}),
       ...(reasoningDefault ? { reasoningDefault } : {}),
       ...(contextLength !== undefined ? { contextLength } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
@@ -536,7 +902,11 @@ function extractModelsArray(payload: unknown): Array<Record<string, unknown>> {
 export async function discoverProviderModels(
   provider: ApiKeyProvider,
   apiKey: string,
-  options?: { customBaseUrl?: string; search?: string }
+  options?: {
+    customBaseUrl?: string;
+    search?: string;
+    openRouterIndex?: Map<string, OpenRouterEffortEntry>;
+  }
 ): Promise<ProviderDiscoveryResult> {
   const fetchedAt = new Date().toISOString();
   const trimmedKey = apiKey.trim();
@@ -811,13 +1181,20 @@ export async function discoverProviderModels(
 
       const rawItems = extractRunwareResults(payload);
       const classified = classifyRunwareModels(rawItems);
+      const mergedText = mergeWithPresets(
+        classified.textModels,
+        getPresetsForText("runware")
+      );
+      const needsPublicIndex = mergedText.some(
+        (m) => m.reasoningEfforts === undefined && !hasKnownSdkEffortRule("runware", m.id)
+      );
+      const orIndex =
+        options?.openRouterIndex ??
+        (needsPublicIndex ? await fetchOpenRouterPublicEffortIndex() : undefined);
       return {
         provider,
         ok: true,
-        textModels: mergeWithPresets(
-          classified.textModels,
-          getPresetsForText("runware")
-        ),
+        textModels: enrichModelsWithKnownEfforts("runware", mergedText, orIndex),
         imageModels: mergeWithPresets(
           classified.imageModels,
           getPresetsForImage("runware")
@@ -849,13 +1226,20 @@ export async function discoverProviderModels(
       }
 
       const classified = classifyGoogleModels(extractModelsArray(payload));
+      const mergedText = mergeWithPresets(
+        classified.textModels,
+        getPresetsForText("google")
+      );
+      const needsPublicIndex = mergedText.some(
+        (m) => m.reasoningEfforts === undefined && !hasKnownSdkEffortRule("google", m.id)
+      );
+      const orIndex =
+        options?.openRouterIndex ??
+        (needsPublicIndex ? await fetchOpenRouterPublicEffortIndex() : undefined);
       return {
         provider,
         ok: true,
-        textModels: mergeWithPresets(
-          classified.textModels,
-          getPresetsForText("google")
-        ),
+        textModels: enrichModelsWithKnownEfforts("google", mergedText, orIndex),
         imageModels: mergeWithPresets(
           classified.imageModels,
           getPresetsForImage("google")
@@ -887,13 +1271,20 @@ export async function discoverProviderModels(
       }
 
       const classified = classifyOpenAIModels(extractModelsArray(payload));
+      const mergedText = mergeWithPresets(
+        classified.textModels,
+        getPresetsForText("openai")
+      );
+      const needsPublicIndex = mergedText.some(
+        (m) => m.reasoningEfforts === undefined && !hasKnownSdkEffortRule("openai", m.id)
+      );
+      const orIndex =
+        options?.openRouterIndex ??
+        (needsPublicIndex ? await fetchOpenRouterPublicEffortIndex() : undefined);
       return {
         provider,
         ok: true,
-        textModels: mergeWithPresets(
-          classified.textModels,
-          getPresetsForText("openai")
-        ),
+        textModels: enrichModelsWithKnownEfforts("openai", mergedText, orIndex),
         imageModels: mergeWithPresets(
           classified.imageModels,
           getPresetsForImage("openai")
@@ -956,9 +1347,9 @@ export async function discoverProviderModels(
       return {
         provider,
         ok: true,
-        textModels: mergeWithPresets(
-          classified.textModels,
-          getPresetsForText("openrouter")
+        textModels: enrichModelsWithKnownEfforts(
+          "openrouter",
+          mergeWithPresets(classified.textModels, getPresetsForText("openrouter"))
         ),
         imageModels: mergeWithPresets(
           classified.imageModels,
@@ -992,21 +1383,19 @@ export async function discoverProviderModels(
       }
 
       const raw = extractModelsArray(payload);
-      const liveText: DiscoveredModel[] = [];
-      for (const m of raw) {
-        const id = readString(m, "id");
-        if (!id) continue;
-        liveText.push({
-          id,
-          label: readString(m, "display_name") || id,
-          source: "live",
-        });
-      }
+      const liveText = classifyAnthropicModels(raw);
+      const mergedText = mergeWithPresets(liveText, getPresetsForText("anthropic"));
+      const needsPublicIndex = mergedText.some(
+        (m) => m.reasoningEfforts === undefined && !hasKnownSdkEffortRule("anthropic", m.id)
+      );
+      const orIndex =
+        options?.openRouterIndex ??
+        (needsPublicIndex ? await fetchOpenRouterPublicEffortIndex() : undefined);
 
       return {
         provider,
         ok: true,
-        textModels: mergeWithPresets(liveText, getPresetsForText("anthropic")),
+        textModels: enrichModelsWithKnownEfforts("anthropic", mergedText, orIndex),
         imageModels: [],
         fetchedAt,
       };
@@ -1052,9 +1441,11 @@ export async function discoverProviderModels(
     return {
       provider,
       ok: true,
-      textModels: mergeWithPresets(
-        classified.textModels,
-        getPresetsForText("custom")
+      textModels: enrichModelsWithKnownEfforts(
+        "custom",
+        mergeWithPresets(classified.textModels, getPresetsForText("custom")),
+        undefined,
+        baseUrl
       ),
       imageModels: mergeWithPresets(
         classified.imageModels,

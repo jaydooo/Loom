@@ -137,6 +137,12 @@ export const ModelConfigSchema = z.object({
   modelReasoningEfforts: z
     .record(z.string().max(200), ReasoningEffortSchema)
     .optional(),
+  enabledTextModels: z
+    .record(z.string().max(40), z.array(z.string().min(1).max(160)).max(250))
+    .optional(),
+  enabledImageModels: z
+    .record(z.string().max(40), z.array(z.string().min(1).max(160)).max(250))
+    .optional(),
   customBaseUrl: z.string().max(400).optional(),
   imageProvider: ImageProviderIdSchema,
   imageModel: z.string().min(1).max(160),

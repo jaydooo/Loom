@@ -240,6 +240,8 @@ export interface ModelConfig {
   textModel: string;
   reasoningEffort?: ReasoningEffort;
   modelReasoningEfforts?: Record<string, ReasoningEffort>;
+  enabledTextModels?: Partial<Record<TextProviderId, string[]>>;
+  enabledImageModels?: Partial<Record<ImageProviderId, string[]>>;
   customBaseUrl?: string;
   imageProvider: ImageProviderId;
   imageModel: string;
@@ -544,6 +546,7 @@ export interface DiscoveredModel {
   source: "live" | "preset";
   reasoningEfforts?: string[];
   reasoningDefault?: string;
+  effortSource?: "provider-api" | "openrouter-catalog" | "sdk-table";
   contextLength?: number;
   maxOutputTokens?: number;
   abliterated?: boolean;

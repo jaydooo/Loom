@@ -7,14 +7,20 @@ import type {
 export const DEFAULT_CUSTOM_OPENAI_BASE_URL_FALLBACK =
   "https://api.refuseless.com/v1";
 
+export const CANONICAL_EFFORT_ORDER: Array<
+  Exclude<ReasoningEffort, "default">
+> = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 export interface ReasoningEffortMeta {
   levels: ReasoningEffort[];
+  supported: boolean;
   note: string;
 }
 
 export interface ReasoningOptionsContext {
   customBaseUrl?: string;
   supportedEfforts?: string[];
+  defaultEffort?: string;
   promptCacheKey?: string;
 }
 
@@ -22,6 +28,56 @@ export type TextProviderOptionsMap = Record<
   string,
   Record<string, unknown>
 >;
+
+/**
+ * Normalizes a provider-supplied effort string list (mapping "off" -> "none"),
+ * deduplicates, and sorts in ascending canonical order.
+ */
+export function normalizeSupportedEffortsList(
+  rawEfforts: string[],
+  options?: { refuselessOnly?: boolean }
+): Array<Exclude<ReasoningEffort, "default">> {
+  const seen = new Set<Exclude<ReasoningEffort, "default">>();
+  for (const raw of rawEfforts) {
+    if (typeof raw !== "string") continue;
+    const normalized = raw.trim().toLowerCase();
+    let mapped: Exclude<ReasoningEffort, "default"> | null = null;
+    if (normalized === "off" || normalized === "none") mapped = "none";
+    else if (normalized === "minimal") mapped = "minimal";
+    else if (normalized === "low") mapped = "low";
+    else if (normalized === "medium") mapped = "medium";
+    else if (normalized === "high") mapped = "high";
+    else if (normalized === "xhigh") mapped = "xhigh";
+    else if (normalized === "max") mapped = "max";
+    if (!mapped) continue;
+    if (
+      options?.refuselessOnly &&
+      mapped !== "none" &&
+      mapped !== "low" &&
+      mapped !== "high" &&
+      mapped !== "max"
+    ) {
+      continue;
+    }
+    seen.add(mapped);
+  }
+  return CANONICAL_EFFORT_ORDER.filter((level) => seen.has(level));
+}
+
+export function formatEffortSummary(
+  levels: ReasoningEffort[],
+  supported: boolean
+): string {
+  const active = levels.filter(
+    (level): level is Exclude<ReasoningEffort, "default"> => level !== "default"
+  );
+  if (!supported || active.length === 0) {
+    return "No reasoning controls";
+  }
+  return active
+    .map((level) => (level === "none" ? "off" : level))
+    .join(" · ");
+}
 
 /**
  * Pure, browser-safe check for Refuseless endpoints (including the default
@@ -43,7 +99,7 @@ export function refuselessSupportsOff(
   modelId: string,
   supportedEfforts?: string[]
 ): boolean {
-  if (supportedEfforts && supportedEfforts.length > 0) {
+  if (supportedEfforts !== undefined) {
     const normalized = supportedEfforts.map((e) => e.trim().toLowerCase());
     return normalized.includes("off") || normalized.includes("none");
   }
@@ -107,24 +163,303 @@ export function formatReasoningEffortLabel(effort: ReasoningEffort): string {
   }
 }
 
+interface InternalRuleResult extends ReasoningEffortMeta {
+  known: boolean;
+}
+
+function makeRule(
+  levels: ReasoningEffort[],
+  note: string,
+  known = true
+): InternalRuleResult {
+  const supported = levels.some((l) => l !== "default");
+  return { levels, supported, note, known };
+}
+
+function getGoogleSdkRule(modelId: string): InternalRuleResult {
+  const m = modelId.trim().toLowerCase();
+
+  if (m.includes("gemini-2.0") || m.startsWith("gemma-")) {
+    return makeRule(
+      ["default"],
+      "This model does not support reasoning effort controls."
+    );
+  }
+  if (m.includes("gemini-2.5")) {
+    if (m.includes("pro")) {
+      return makeRule(
+        ["default", "low", "medium", "high", "xhigh"],
+        "Maps to Gemini 2.5 Pro thinkingBudget (128-token minimum; cannot disable thinking)."
+      );
+    }
+    return makeRule(
+      ["default", "none", "minimal", "low", "medium", "high", "xhigh"],
+      "Maps to Gemini 2.5 thinkingBudget (0 disables thinking)."
+    );
+  }
+  if (m.includes("gemini-helium")) {
+    return makeRule(
+      ["default", "minimal", "low", "medium", "high", "xhigh"],
+      "Maps to Gemini thinkingLevel (gemini-helium supports minimal through xhigh)."
+    );
+  }
+  if (m.includes("gemini-4-hydrogen") || m.includes("gemini-4-neon")) {
+    return makeRule(
+      ["default", "low", "medium", "high", "xhigh"],
+      "Maps to Gemini thinkingLevel (supports low through xhigh)."
+    );
+  }
+  if (m.includes("gemini-4-argon") || m.includes("gemini-4-carbon")) {
+    return makeRule(
+      ["default", "low", "medium", "high"],
+      "Maps to Gemini thinkingLevel (supports low, medium, and high)."
+    );
+  }
+  if (m.includes("gemini-3.1-flash-image")) {
+    return makeRule(
+      ["default", "minimal", "high"],
+      "Maps to Gemini thinkingLevel (supports minimal and high)."
+    );
+  }
+  if (
+    m.includes("gemini-nano-banana-3") ||
+    m.includes("gemini-nano-banana-2.1")
+  ) {
+    return makeRule(
+      ["default", "minimal", "medium", "high"],
+      "Maps to Gemini thinkingLevel (supports minimal, medium, and high)."
+    );
+  }
+  if (
+    m.includes("3.8-flash") ||
+    m.includes("3.7-flash") ||
+    m.includes("3.1-pro") ||
+    m.includes("3-pro") ||
+    m === "gemini-flash-latest"
+  ) {
+    return makeRule(
+      ["default", "low", "medium", "high"],
+      "Maps to Gemini thinkingLevel (supports low, medium, and high)."
+    );
+  }
+  if (
+    m.includes("3.6-flash") ||
+    m.includes("3.5-flash") ||
+    m.includes("3.1-flash-lite") ||
+    m.includes("3-flash") ||
+    m === "gemini-flash-lite-latest" ||
+    m === "gemini-pro-latest"
+  ) {
+    return makeRule(
+      ["default", "minimal", "low", "medium", "high"],
+      "Maps to Gemini thinkingLevel (supports minimal through high)."
+    );
+  }
+  return makeRule(
+    ["default", "low", "medium", "high"],
+    "Maps to Gemini thinkingLevel (safe fallback: low, medium, high).",
+    false
+  );
+}
+
+function getOpenAISdkRule(modelId: string): InternalRuleResult {
+  const m = modelId.trim().toLowerCase();
+
+  if (
+    m.startsWith("gpt-4") ||
+    m.startsWith("gpt-3.5") ||
+    m === "gpt-5-chat-latest"
+  ) {
+    return makeRule(
+      ["default"],
+      "This model does not support reasoning effort controls."
+    );
+  }
+  if (
+    m.includes("gpt-6.3-astra") ||
+    m.includes("gpt-6.2-astra") ||
+    m.includes("gpt-6.2-sol") ||
+    m.includes("gpt-6-astra") ||
+    m.includes("gpt-6.1-sol")
+  ) {
+    return makeRule(
+      ["default", "low", "medium", "high", "xhigh", "max"],
+      "Maps to OpenAI reasoningEffort (supports low through max)."
+    );
+  }
+  if (
+    m.includes("gpt-6.1-terra") ||
+    m.includes("gpt-6-luna") ||
+    m.includes("gpt-6-sol") ||
+    m.includes("gpt-5.6")
+  ) {
+    return makeRule(
+      ["default", "none", "low", "medium", "high", "xhigh", "max"],
+      "Maps to OpenAI reasoningEffort (supports none through max)."
+    );
+  }
+  if (m.includes("gpt-5.4-pro") || m.includes("gpt-5.2-pro")) {
+    return makeRule(
+      ["default", "medium", "high", "xhigh"],
+      "Maps to OpenAI reasoningEffort (supports medium, high, and xhigh)."
+    );
+  }
+  if (
+    m === "gpt-5.3-chat-latest" ||
+    m === "gpt-5.2-chat-latest" ||
+    m === "gpt-5.1-chat-latest"
+  ) {
+    return makeRule(
+      ["default", "medium"],
+      "Maps to OpenAI reasoningEffort (medium only)."
+    );
+  }
+  if (m.includes("gpt-5.2-codex")) {
+    return makeRule(
+      ["default", "low", "medium", "high", "xhigh"],
+      "Maps to OpenAI reasoningEffort (supports low through xhigh)."
+    );
+  }
+  if (
+    m.includes("gpt-5.5") ||
+    m.includes("gpt-5.4") ||
+    m.includes("gpt-5.2") ||
+    m.includes("gpt-5.1-codex-max") ||
+    m.includes("gpt-5.3-codex")
+  ) {
+    return makeRule(
+      ["default", "none", "low", "medium", "high", "xhigh"],
+      "Maps to OpenAI reasoningEffort (supports none through xhigh)."
+    );
+  }
+  if (m.includes("gpt-5.1")) {
+    return makeRule(
+      ["default", "none", "low", "medium", "high"],
+      "Maps to OpenAI reasoningEffort (supports none through high)."
+    );
+  }
+  if (m.includes("gpt-5-pro")) {
+    return makeRule(
+      ["default", "high"],
+      "Maps to OpenAI reasoningEffort (high only)."
+    );
+  }
+  if (m.includes("gpt-5-codex")) {
+    return makeRule(
+      ["default", "low", "medium", "high"],
+      "Maps to OpenAI reasoningEffort (supports low, medium, and high)."
+    );
+  }
+  if (m.startsWith("gpt-5")) {
+    return makeRule(
+      ["default", "minimal", "low", "medium", "high"],
+      "Maps to OpenAI reasoningEffort (supports minimal through high)."
+    );
+  }
+  if (m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4")) {
+    return makeRule(
+      ["default", "low", "medium", "high"],
+      "Maps to OpenAI reasoningEffort (supports low, medium, and high)."
+    );
+  }
+  return makeRule(
+    ["default", "low", "medium", "high"],
+    "Sends OpenAI reasoningEffort (safe fallback: low, medium, high).",
+    false
+  );
+}
+
+function getAnthropicSdkRule(modelId: string): InternalRuleResult {
+  const m = modelId.trim().toLowerCase().replace(/\./g, "-");
+
+  if (
+    m.includes("claude-opus-5") ||
+    m.includes("claude-sonnet-5") ||
+    m.includes("claude-haiku-5") ||
+    m.includes("claude-fable-5") ||
+    m.includes("claude-mythos-5") ||
+    m.includes("claude-opus-4-8") ||
+    m.includes("claude-opus-4-7")
+  ) {
+    return makeRule(
+      ["default", "low", "medium", "high", "xhigh", "max"],
+      "Sends Anthropic effort per request (supports low through max)."
+    );
+  }
+  if (m.includes("claude-opus-4-6") || m.includes("claude-sonnet-4-6")) {
+    return makeRule(
+      ["default", "low", "medium", "high", "max"],
+      "Sends Anthropic effort per request (supports low, medium, high, and max)."
+    );
+  }
+  if (m.includes("claude-opus-4-5")) {
+    return makeRule(
+      ["default", "low", "medium", "high"],
+      "Sends Anthropic effort per request (supports low, medium, and high)."
+    );
+  }
+  if (
+    m.includes("claude-haiku-4-5") ||
+    m.includes("claude-sonnet-4-5") ||
+    m.includes("claude-opus-4-1") ||
+    m.includes("claude-opus-4-0") ||
+    m.includes("claude-sonnet-4-0") ||
+    m.includes("claude-3-")
+  ) {
+    return makeRule(
+      ["default"],
+      "This Claude model does not support reasoning effort controls."
+    );
+  }
+  return makeRule(
+    ["default", "low", "medium", "high"],
+    "Sends Anthropic effort per request (safe fallback: low, medium, high).",
+    false
+  );
+}
+
+function parseRunwareAirModel(
+  modelId: string
+): { vendor: "google" | "anthropic" | "openai"; normalizedId: string } | null {
+  const m = modelId.trim().toLowerCase();
+  const googleMatch = m.match(/^google:([^@]+)@(.+)$/);
+  if (googleMatch) {
+    return {
+      vendor: "google",
+      normalizedId: `${googleMatch[1]}-${googleMatch[2]}`,
+    };
+  }
+  const anthropicMatch = m.match(/^anthropic:([^@]+)@(.+)$/);
+  if (anthropicMatch) {
+    return {
+      vendor: "anthropic",
+      normalizedId: `${anthropicMatch[1]}-${anthropicMatch[2]}`.replace(
+        /\./g,
+        "-"
+      ),
+    };
+  }
+  const openaiMatch = m.match(/^openai:([^@]+)@(.+)$/);
+  if (openaiMatch) {
+    return {
+      vendor: "openai",
+      normalizedId: `${openaiMatch[1]}-${openaiMatch[2]}`,
+    };
+  }
+  return null;
+}
+
 function deriveRefuselessLevels(
   modelId: string,
   supportedEfforts?: string[]
 ): ReasoningEffort[] {
-  if (supportedEfforts && supportedEfforts.length > 0) {
-    const out: ReasoningEffort[] = ["default"];
-    for (const raw of supportedEfforts) {
-      const normalized = raw.trim().toLowerCase();
-      let mapped: ReasoningEffort | null = null;
-      if (normalized === "off" || normalized === "none") mapped = "none";
-      else if (normalized === "low") mapped = "low";
-      else if (normalized === "high") mapped = "high";
-      else if (normalized === "max") mapped = "max";
-      if (mapped && !out.includes(mapped)) {
-        out.push(mapped);
-      }
-    }
-    if (out.length > 1) return out;
+  if (supportedEfforts !== undefined) {
+    if (supportedEfforts.length === 0) return ["default"];
+    const normalized = normalizeSupportedEffortsList(supportedEfforts, {
+      refuselessOnly: true,
+    });
+    if (normalized.length > 0) return ["default", ...normalized];
+    return ["default"];
   }
 
   return refuselessSupportsOff(modelId)
@@ -132,128 +467,184 @@ function deriveRefuselessLevels(
     : ["default", "low", "high", "max"];
 }
 
+function getSdkRuleInternal(
+  provider: TextProviderId,
+  modelId: string,
+  customBaseUrl?: string
+): InternalRuleResult {
+  const m = modelId.trim().toLowerCase();
+  switch (provider) {
+    case "mock":
+      return makeRule(
+        ["default"],
+        "Demo engine runs instantaneously with no reasoning controls."
+      );
+    case "google":
+      return getGoogleSdkRule(modelId);
+    case "openai":
+      return getOpenAISdkRule(modelId);
+    case "anthropic":
+      return getAnthropicSdkRule(modelId);
+    case "openrouter": {
+      if (m.startsWith("google/")) {
+        return getGoogleSdkRule(modelId.slice("google/".length));
+      }
+      if (m.startsWith("openai/")) {
+        return getOpenAISdkRule(modelId.slice("openai/".length));
+      }
+      if (m.startsWith("anthropic/")) {
+        return getAnthropicSdkRule(modelId.slice("anthropic/".length));
+      }
+      if (m.startsWith("deepseek/deepseek-v4.1")) {
+        return makeRule(
+          ["default", "none", "low", "high", "max"],
+          "Sends OpenRouter unified reasoning.effort (off, low, high, max)."
+        );
+      }
+      return makeRule(
+        ["default", "none", "low", "medium", "high"],
+        "Sends OpenRouter unified reasoning.effort; refresh models to load exact supported efforts.",
+        false
+      );
+    }
+    case "runware": {
+      const air = parseRunwareAirModel(modelId);
+      if (air?.vendor === "google") return getGoogleSdkRule(air.normalizedId);
+      if (air?.vendor === "anthropic") {
+        return getAnthropicSdkRule(air.normalizedId);
+      }
+      if (air?.vendor === "openai") return getOpenAISdkRule(air.normalizedId);
+      return makeRule(
+        ["default", "low", "medium", "high"],
+        "Sends OpenAI-compatible reasoningEffort (low/medium/high); auto-retries without it if unsupported.",
+        false
+      );
+    }
+    case "custom": {
+      if (isRefuselessBaseUrl(customBaseUrl)) {
+        const levels = deriveRefuselessLevels(modelId);
+        const supportsOff = levels.includes("none");
+        const known =
+          /deepseek-v4\.1|gemma-4-26b-storyteller|glm-5\.3|kimi-k3\.1/i.test(m);
+        return makeRule(
+          levels,
+          supportsOff
+            ? "Refuseless supports off, low, high, and max on this model (minimal/medium map to low)."
+            : "Refuseless supports low, high, and max on this model (cannot disable thinking; minimal/medium map to low).",
+          known
+        );
+      }
+      return makeRule(
+        ["default", "none", "minimal", "low", "medium", "high"],
+        "Sends OpenAI-compatible reasoningEffort; auto-retries without it if unsupported.",
+        false
+      );
+    }
+  }
+}
+
+/**
+ * Returns true when Loom has an explicit SDK-verified effort rule for this
+ * provider/model ID (as opposed to a generic fallback).
+ */
+export function hasKnownSdkEffortRule(
+  provider: TextProviderId,
+  modelId: string,
+  customBaseUrl?: string
+): boolean {
+  return getSdkRuleInternal(provider, modelId, customBaseUrl).known;
+}
+
 export function getReasoningEffortOptionsForModel(
   provider: TextProviderId,
   modelId: string,
-  options?: Pick<ReasoningOptionsContext, "customBaseUrl" | "supportedEfforts">
+  options?: Pick<
+    ReasoningOptionsContext,
+    "customBaseUrl" | "supportedEfforts" | "defaultEffort"
+  >
 ): ReasoningEffortMeta {
-  const m = modelId.trim().toLowerCase();
+  if (provider === "mock") {
+    return {
+      levels: ["default"],
+      supported: false,
+      note: "Demo engine runs instantaneously with no reasoning controls.",
+    };
+  }
 
-  switch (provider) {
-    case "mock":
+  const isRefuseless =
+    provider === "custom" && isRefuselessBaseUrl(options?.customBaseUrl);
+
+  // Respect live API-discovered supportedEfforts for ALL non-mock providers.
+  if (options?.supportedEfforts !== undefined) {
+    if (options.supportedEfforts.length === 0) {
       return {
         levels: ["default"],
-        note: "Demo engine runs instantaneously with no reasoning controls.",
-      };
-    case "google": {
-      if (m.includes("gemini-2.5")) {
-        if (m.includes("pro")) {
-          return {
-            levels: ["default", "low", "medium", "high", "xhigh"],
-            note: "Maps to Gemini 2.5 Pro thinkingBudget (128-token minimum; cannot disable thinking).",
-          };
-        }
-        return {
-          levels: ["default", "none", "minimal", "low", "medium", "high", "xhigh"],
-          note: "Maps to Gemini 2.5 thinkingBudget.",
-        };
-      }
-      if (
-        m.includes("helium") ||
-        m.includes("gemini-4") ||
-        m.includes("argon") ||
-        m.includes("carbon") ||
-        m.includes("hydrogen") ||
-        m.includes("neon") ||
-        m.includes("pro-latest")
-      ) {
-        return {
-          levels: ["default", "minimal", "low", "medium", "high", "xhigh"],
-          note: "Maps to Gemini thinkingLevel (gemini-helium defaults to High).",
-        };
-      }
-      if (m.includes("3.8-flash") || m.includes("3.1-pro")) {
-        return {
-          levels: ["default", "low", "medium", "high"],
-          note: "Maps to Gemini thinkingLevel (gemini-3.8-flash defaults to Medium).",
-        };
-      }
-      return {
-        levels: ["default", "minimal", "low", "medium", "high"],
-        note: "Maps to Gemini thinkingLevel (Flash-Lite models default to Minimal).",
+        supported: false,
+        note: "This model does not support reasoning effort controls.",
       };
     }
-    case "openai": {
-      if (m.includes("gpt-6-luna")) {
-        return {
-          levels: ["default", "none", "low", "medium", "high", "xhigh", "max"],
-          note: "Maps to OpenAI gpt-6-luna reasoningEffort (supports none through max).",
-        };
-      }
-      if (m.includes("gpt-6.2-sol")) {
-        return {
-          levels: ["default", "low", "medium", "high", "xhigh", "max"],
-          note: "Maps to OpenAI gpt-6.2-sol reasoningEffort (supports low through max).",
-        };
-      }
+    const normalized = normalizeSupportedEffortsList(options.supportedEfforts, {
+      refuselessOnly: isRefuseless,
+    });
+    if (normalized.length === 0) {
       return {
-        levels: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
-        note: "Sends OpenAI reasoningEffort per request; remembered separately for this model.",
+        levels: ["default"],
+        supported: false,
+        note: "This model does not support reasoning effort controls.",
       };
     }
-    case "anthropic":
+    const levels: ReasoningEffort[] = ["default", ...normalized];
+    const defaultHint = options.defaultEffort?.trim()
+      ? ` (default: ${options.defaultEffort.trim()})`
+      : "";
+    if (isRefuseless) {
+      const supportsOff = levels.includes("none");
       return {
-        levels: ["default", "low", "medium", "high", "xhigh", "max"],
-        note: "Sends Anthropic effort per request (supports low through max).",
-      };
-    case "openrouter":
-      return {
-        levels: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
-        note: "Sends OpenRouter unified reasoning.effort (avoids conflicting reasoning_effort field).",
-      };
-    case "runware":
-      return {
-        levels: ["default", "low", "medium", "high"],
-        note: "Sends OpenAI-compatible reasoningEffort (low/medium/high); auto-retries without it if unsupported.",
-      };
-    case "custom": {
-      if (isRefuselessBaseUrl(options?.customBaseUrl)) {
-        const levels = deriveRefuselessLevels(
-          modelId,
-          options?.supportedEfforts
-        );
-        const supportsOff = levels.includes("none");
-        return {
-          levels,
-          note: supportsOff
-            ? "Refuseless supports off, low, high, and max on this model (minimal/medium map to low)."
-            : "Refuseless supports low, high, and max on this model (cannot disable thinking; minimal/medium map to low).",
-        };
-      }
-      return {
-        levels: ["default", "none", "minimal", "low", "medium", "high"],
-        note: "Sends OpenAI-compatible reasoningEffort; auto-retries without it if unsupported.",
+        levels,
+        supported: true,
+        note: supportsOff
+          ? `Refuseless supports ${formatEffortSummary(levels, true)} on this model${defaultHint}.`
+          : `Refuseless supports ${formatEffortSummary(levels, true)} on this model${defaultHint} (cannot disable thinking).`,
       };
     }
+    return {
+      levels,
+      supported: true,
+      note: `Supported efforts: ${formatEffortSummary(levels, true)}${defaultHint}.`,
+    };
   }
+
+  const rule = getSdkRuleInternal(provider, modelId, options?.customBaseUrl);
+  return {
+    levels: rule.levels,
+    supported: rule.supported,
+    note: rule.note,
+  };
 }
 
 export function normalizeReasoningEffortForModel(
   provider: TextProviderId,
   modelId: string,
   effort: ReasoningEffort | undefined,
-  options?: Pick<ReasoningOptionsContext, "customBaseUrl" | "supportedEfforts">
+  options?: Pick<
+    ReasoningOptionsContext,
+    "customBaseUrl" | "supportedEfforts" | "defaultEffort"
+  >
 ): ReasoningEffort {
   const effective: ReasoningEffort = effort ?? "default";
   if (effective === "default") return "default";
-  const { levels } = getReasoningEffortOptionsForModel(
+  const { levels, supported } = getReasoningEffortOptionsForModel(
     provider,
     modelId,
     options
   );
+  if (!supported) return "default";
   if (levels.includes(effective)) return effective;
 
-  const fallbackOrder: Record<Exclude<ReasoningEffort, "default">, ReasoningEffort[]> = {
+  const fallbackOrder: Record<
+    Exclude<ReasoningEffort, "default">,
+    ReasoningEffort[]
+  > = {
     none: ["minimal", "low", "default"],
     minimal: ["low", "none", "medium", "default"],
     low: ["minimal", "medium", "default"],
@@ -312,6 +703,13 @@ export function buildTextProviderOptions(
       : undefined;
   }
 
+  const meta = getReasoningEffortOptionsForModel(provider, modelId, options);
+  if (!meta.supported) {
+    return cleanCacheKey
+      ? { custom: { prompt_cache_key: cleanCacheKey } }
+      : undefined;
+  }
+
   const m = modelId.trim().toLowerCase();
 
   if (provider === "google") {
@@ -344,13 +742,15 @@ export function buildTextProviderOptions(
 
     if (
       thinkingLevel === "xhigh" &&
-      !/(helium|argon|carbon|hydrogen|neon|gemini-4|pro-latest)/i.test(m)
+      !/(helium|4-hydrogen|4-neon)/i.test(m)
     ) {
       thinkingLevel = "high";
     }
     if (
       thinkingLevel === "minimal" &&
-      /(3\.8-flash|3\.1-pro)/i.test(m)
+      /(3\.8-flash|3\.7-flash|3\.1-pro|3-pro|4-argon|4-carbon|4-hydrogen|4-neon)/i.test(
+        m
+      )
     ) {
       thinkingLevel = "low";
     }

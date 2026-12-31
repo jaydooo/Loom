@@ -1393,9 +1393,43 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialCategory={settingsInitialCategory}
-        modelConfig={config}
+        isStoryContext
+        modelConfig={{
+          ...config,
+          ...(config.enabledTextModels === undefined &&
+          serverStatus?.defaultModelConfig?.enabledTextModels !== undefined
+            ? {
+                enabledTextModels:
+                  serverStatus.defaultModelConfig.enabledTextModels,
+              }
+            : {}),
+          ...(config.enabledImageModels === undefined &&
+          serverStatus?.defaultModelConfig?.enabledImageModels !== undefined
+            ? {
+                enabledImageModels:
+                  serverStatus.defaultModelConfig.enabledImageModels,
+              }
+            : {}),
+        }}
         serverStatus={serverStatus}
         onSaveConfig={handleSaveModelConfig}
+        onSaveDefaultConfig={async (nextDefault) => {
+          try {
+            window.localStorage.setItem(
+              "loom_default_model_config_v1",
+              JSON.stringify(nextDefault)
+            );
+          } catch {
+            // Ignore storage quota errors
+          }
+          if (serverStatus?.authenticated) {
+            await fetch("/api/profile", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ defaultModelConfig: nextDefault }),
+            });
+          }
+        }}
         onProfileUpdated={async () => {
           const res = await fetch("/api/status");
           if (res.ok) {
