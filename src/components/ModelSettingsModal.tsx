@@ -13,7 +13,9 @@ import {
 import {
   formatReasoningEffortLabel,
   getReasoningEffortOptionsForModel,
+  isRefuselessBaseUrl,
   makeModelEffortKey,
+  normalizeReasoningEffortForModel,
   resolveEffectiveReasoningEffort,
 } from "@/lib/ai/reasoning-options";
 import { getVoiceExpressiveProfile } from "@/lib/ai/voice-markup";
@@ -635,11 +637,27 @@ export function ModelSettingsModal({
 
   const cycleReasoningEffort = (dir: 1 | -1) => {
     setDraft((prev) => {
+      const discoveredMatch =
+        prev.textProvider !== "mock"
+          ? discoveredCatalog[prev.textProvider as ApiKeyProvider]?.textModels.find(
+              (m) => m.id === prev.textModel
+            )
+          : undefined;
+      const effortOptions = {
+        customBaseUrl: prev.customBaseUrl,
+        supportedEfforts: discoveredMatch?.reasoningEfforts,
+      };
       const meta = getReasoningEffortOptionsForModel(
         prev.textProvider,
-        prev.textModel
+        prev.textModel,
+        effortOptions
       );
-      const current = resolveEffectiveReasoningEffort(prev);
+      const current = normalizeReasoningEffortForModel(
+        prev.textProvider,
+        prev.textModel,
+        resolveEffectiveReasoningEffort(prev),
+        effortOptions
+      );
       const rawIdx = meta.levels.indexOf(current);
       const idx = rawIdx === -1 ? 0 : rawIdx;
       const next =
@@ -1976,12 +1994,25 @@ export function ModelSettingsModal({
 
                 {draft.textProvider !== "mock"
                   ? (() => {
+                      const selectedDiscoveredTextModel = discoveredCatalog[
+                        draft.textProvider as ApiKeyProvider
+                      ]?.textModels.find((m) => m.id === draft.textModel);
+                      const effortOptions = {
+                        customBaseUrl: draft.customBaseUrl,
+                        supportedEfforts:
+                          selectedDiscoveredTextModel?.reasoningEfforts,
+                      };
                       const effortMeta = getReasoningEffortOptionsForModel(
                         draft.textProvider,
-                        draft.textModel
+                        draft.textModel,
+                        effortOptions
                       );
-                      const effectiveEffort =
-                        resolveEffectiveReasoningEffort(draft);
+                      const effectiveEffort = normalizeReasoningEffortForModel(
+                        draft.textProvider,
+                        draft.textModel,
+                        resolveEffectiveReasoningEffort(draft),
+                        effortOptions
+                      );
                       return (
                         <ArrowStepperRow
                           label="Reasoning Effort"
@@ -2388,7 +2419,9 @@ export function ModelSettingsModal({
                         Base URL
                       </span>
                       <span className="mt-1 block font-serif text-xs italic text-[#999080]">
-                        Uses /images/generations under your Custom OpenAI-compatible endpoint.
+                        {isRefuselessBaseUrl(draft.customBaseUrl)
+                          ? "Note: Refuseless hosts text models only (no /images/generations endpoint). Point this to another OpenAI-compatible image host or switch Image Provider."
+                          : "Uses /images/generations under your Custom OpenAI-compatible endpoint."}
                       </span>
                     </label>
                     <input

@@ -10,7 +10,8 @@ import type {
   DiscoveredModel,
   ProviderDiscoveryResult,
 } from "../game/types";
-import { RUNWARE_API_URL, getCustomOpenAIBaseUrl } from "./providers";
+import { RUNWARE_API_URL, getCustomOpenAIBaseUrl, isRefuselessBaseUrl } from "./providers";
+import { formatUpstreamHttpError } from "./provider-errors";
 
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const MAX_RETURNED_MODELS = 250;
@@ -45,6 +46,11 @@ export function mergeWithPresets(
       label: item.label?.trim() || id,
       note: item.note?.trim() || undefined,
       source: "live",
+      ...(item.reasoningEfforts ? { reasoningEfforts: item.reasoningEfforts } : {}),
+      ...(item.reasoningDefault ? { reasoningDefault: item.reasoningDefault } : {}),
+      ...(item.contextLength !== undefined ? { contextLength: item.contextLength } : {}),
+      ...(item.maxOutputTokens !== undefined ? { maxOutputTokens: item.maxOutputTokens } : {}),
+      ...(item.abliterated !== undefined ? { abliterated: item.abliterated } : {}),
     });
   }
 
@@ -81,32 +87,23 @@ function readStringArray(value: unknown): string[] {
     .filter(Boolean);
 }
 
-function extractShortError(payload: unknown, status: number): string {
-  if (payload && typeof payload === "object") {
-    const rec = payload as {
-      error?: { message?: string } | string;
-      errors?: Array<{ message?: string }>;
-      message?: string;
-    };
-    if (typeof rec.error === "string" && rec.error.trim()) {
-      return rec.error.trim();
-    }
-    if (
-      rec.error &&
-      typeof rec.error === "object" &&
-      typeof rec.error.message === "string" &&
-      rec.error.message.trim()
-    ) {
-      return rec.error.message.trim();
-    }
-    if (Array.isArray(rec.errors) && rec.errors[0]?.message) {
-      return rec.errors[0].message.trim();
-    }
-    if (typeof rec.message === "string" && rec.message.trim()) {
-      return rec.message.trim();
-    }
-  }
-  return `HTTP ${status}`;
+function extractShortError(
+  payload: unknown,
+  res: Response,
+  rawText: string,
+  providerLabel: string,
+  secret?: string,
+  host?: string
+): string {
+  return formatUpstreamHttpError({
+    status: res.status,
+    headers: res.headers,
+    payload,
+    rawText,
+    providerLabel,
+    host,
+    secret,
+  });
 }
 
 export function classifyRunwareModels(items: Array<Record<string, unknown>>): {
@@ -358,12 +355,64 @@ export function classifyOpenAICompatibleModels(
       arch?.output_modalities ?? model.output_modalities
     );
     const ownedBy = readString(model, "owned_by");
-    const note = ownedBy ? `owner: ${ownedBy}` : undefined;
+    const abliterated =
+      typeof model.abliterated === "boolean" ? model.abliterated : undefined;
+    const contextLength =
+      typeof model.context_length === "number" && model.context_length > 0
+        ? model.context_length
+        : undefined;
+    const maxOutputTokens =
+      typeof model.max_output_tokens === "number" && model.max_output_tokens > 0
+        ? model.max_output_tokens
+        : undefined;
+    const reasoningEfforts = Array.isArray(model.reasoning_efforts)
+      ? model.reasoning_efforts
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim().toLowerCase())
+          .filter(Boolean)
+      : undefined;
+    const reasoningDefault = readString(model, "reasoning_default").toLowerCase() || undefined;
+    const pricing =
+      model.pricing && typeof model.pricing === "object"
+        ? (model.pricing as { input_per_m?: unknown; output_per_m?: unknown })
+        : null;
+    const priceLabel =
+      typeof pricing?.input_per_m === "number" &&
+      typeof pricing?.output_per_m === "number"
+        ? `$${pricing.input_per_m.toFixed(2)}/$${pricing.output_per_m.toFixed(2)}`
+        : "";
+    const ctxLabel = contextLength ? `${Math.round(contextLength / 1000)}K ctx` : "";
+    const richNoteParts = [
+      abliterated ? "Abliterated" : "",
+      ctxLabel,
+      priceLabel,
+      reasoningEfforts && reasoningEfforts.length > 0
+        ? `reasoning: ${reasoningEfforts.join("/")}`
+        : "",
+    ].filter(Boolean);
+    const note =
+      richNoteParts.length > 0
+        ? richNoteParts.join(" · ")
+        : ownedBy
+          ? `owner: ${ownedBy}`
+          : undefined;
+
+    const entry: DiscoveredModel = {
+      id,
+      label,
+      note,
+      source: "live",
+      ...(reasoningEfforts && reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
+      ...(reasoningDefault ? { reasoningDefault } : {}),
+      ...(contextLength !== undefined ? { contextLength } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      ...(abliterated !== undefined ? { abliterated } : {}),
+    };
 
     if (outMods.includes("image") || imagePattern.test(id)) {
-      imageModels.push({ id, label, note, source: "live" });
+      imageModels.push(entry);
     } else {
-      textModels.push({ id, label, note, source: "live" });
+      textModels.push(entry);
     }
   }
 
@@ -376,18 +425,21 @@ export function classifyOpenAICompatibleModels(
 async function fetchJsonWithTimeout(
   url: string,
   init: RequestInit
-): Promise<{ res: Response; payload: unknown }> {
+): Promise<{ res: Response; payload: unknown; rawText: string }> {
   const res = await fetch(url, {
     ...init,
     signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
   });
+  const rawText = await res.text().catch(() => "");
   let payload: unknown = null;
-  try {
-    payload = await res.json();
-  } catch {
-    payload = null;
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = null;
+    }
   }
-  return { res, payload };
+  return { res, payload, rawText };
 }
 
 function extractRunwareResults(payload: unknown): Array<Record<string, unknown>> {
@@ -530,7 +582,7 @@ export async function discoverProviderModels(
 
       if (search) {
         const searchUrl = `https://api.fish.audio/model?title=${encodeURIComponent(search)}&language=en&sort_by=score&page_size=40`;
-        const { res, payload } = await fetchJsonWithTimeout(searchUrl, {
+        const { res, payload, rawText } = await fetchJsonWithTimeout(searchUrl, {
           method: "GET",
           headers,
         });
@@ -541,7 +593,7 @@ export async function discoverProviderModels(
             textModels: [],
             imageModels: [],
             voices: [],
-            error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+            error: extractShortError(payload, res, rawText, "Fish Audio", trimmedKey),
             fetchedAt,
           };
         }
@@ -577,8 +629,11 @@ export async function discoverProviderModels(
           textModels: [],
           imageModels: [],
           voices: [],
-          error: redactSecret(
-            extractShortError(selfRes.payload, selfRes.res.status),
+          error: extractShortError(
+            selfRes.payload,
+            selfRes.res,
+            selfRes.rawText,
+            "Fish Audio",
             trimmedKey
           ),
           fetchedAt,
@@ -592,8 +647,11 @@ export async function discoverProviderModels(
           textModels: [],
           imageModels: [],
           voices: [],
-          error: redactSecret(
-            extractShortError(libRes.payload, libRes.res.status),
+          error: extractShortError(
+            libRes.payload,
+            libRes.res,
+            libRes.rawText,
+            "Fish Audio",
             trimmedKey
           ),
           fetchedAt,
@@ -618,7 +676,7 @@ export async function discoverProviderModels(
     }
 
     if (provider === "elevenlabs") {
-      const { res, payload } = await fetchJsonWithTimeout(
+      const { res, payload, rawText } = await fetchJsonWithTimeout(
         "https://api.elevenlabs.io/v1/voices",
         {
           method: "GET",
@@ -635,7 +693,7 @@ export async function discoverProviderModels(
           textModels: [],
           imageModels: [],
           voices: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "ElevenLabs", trimmedKey),
           fetchedAt,
         };
       }
@@ -714,7 +772,7 @@ export async function discoverProviderModels(
             },
           ];
 
-      const { res, payload } = await fetchJsonWithTimeout(RUNWARE_API_URL, {
+      const { res, payload, rawText } = await fetchJsonWithTimeout(RUNWARE_API_URL, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${trimmedKey}`,
@@ -729,7 +787,7 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "Runware", trimmedKey),
           fetchedAt,
         };
       }
@@ -746,7 +804,7 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "Runware", trimmedKey),
           fetchedAt,
         };
       }
@@ -769,7 +827,7 @@ export async function discoverProviderModels(
     }
 
     if (provider === "google") {
-      const { res, payload } = await fetchJsonWithTimeout(
+      const { res, payload, rawText } = await fetchJsonWithTimeout(
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
         {
           method: "GET",
@@ -785,7 +843,7 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "Google Gemini", trimmedKey),
           fetchedAt,
         };
       }
@@ -807,7 +865,7 @@ export async function discoverProviderModels(
     }
 
     if (provider === "openai") {
-      const { res, payload } = await fetchJsonWithTimeout(
+      const { res, payload, rawText } = await fetchJsonWithTimeout(
         "https://api.openai.com/v1/models",
         {
           method: "GET",
@@ -823,7 +881,7 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "OpenAI", trimmedKey),
           fetchedAt,
         };
       }
@@ -867,8 +925,11 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(
-            extractShortError(textRes.payload, textRes.res.status),
+          error: extractShortError(
+            textRes.payload,
+            textRes.res,
+            textRes.rawText,
+            "OpenRouter",
             trimmedKey
           ),
           fetchedAt,
@@ -908,7 +969,7 @@ export async function discoverProviderModels(
     }
 
     if (provider === "anthropic") {
-      const { res, payload } = await fetchJsonWithTimeout(
+      const { res, payload, rawText } = await fetchJsonWithTimeout(
         "https://api.anthropic.com/v1/models?limit=100",
         {
           method: "GET",
@@ -925,7 +986,7 @@ export async function discoverProviderModels(
           ok: false,
           textModels: [],
           imageModels: [],
-          error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+          error: extractShortError(payload, res, rawText, "Anthropic", trimmedKey),
           fetchedAt,
         };
       }
@@ -953,7 +1014,14 @@ export async function discoverProviderModels(
 
     // Custom OpenAI-compatible endpoint
     const baseUrl = getCustomOpenAIBaseUrl(options?.customBaseUrl);
-    const { res, payload } = await fetchJsonWithTimeout(`${baseUrl}/models`, {
+    const providerLabel = isRefuselessBaseUrl(baseUrl) ? "Refuseless" : "Custom";
+    let host: string | undefined;
+    try {
+      host = new URL(baseUrl).hostname;
+    } catch {
+      host = undefined;
+    }
+    const { res, payload, rawText } = await fetchJsonWithTimeout(`${baseUrl}/models`, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${trimmedKey}`,
@@ -966,7 +1034,14 @@ export async function discoverProviderModels(
         ok: false,
         textModels: [],
         imageModels: [],
-        error: redactSecret(extractShortError(payload, res.status), trimmedKey),
+        error: extractShortError(
+          payload,
+          res,
+          rawText,
+          providerLabel,
+          trimmedKey,
+          host
+        ),
         fetchedAt,
       };
     }

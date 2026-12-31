@@ -4,6 +4,44 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createFal } from "@ai-sdk/fal";
 import type { ImageProviderId, TextProviderId } from "../game/types";
+import { createProviderAwareFetch } from "./provider-errors";
+import { isRefuselessBaseUrl } from "./reasoning-options";
+
+export { isRefuselessBaseUrl };
+
+function createUsageCostMetadataExtractor(providerName: string) {
+  const readCost = (parsedBody: unknown) => {
+    if (!parsedBody || typeof parsedBody !== "object") return undefined;
+    const usage = (parsedBody as { usage?: unknown }).usage;
+    if (!usage || typeof usage !== "object") return undefined;
+    const cost = (usage as { cost?: unknown }).cost;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) {
+      return undefined;
+    }
+    return { [providerName]: { usage: { cost } } };
+  };
+
+  return {
+    extractMetadata: async ({ parsedBody }: { parsedBody: unknown }) =>
+      readCost(parsedBody),
+    createStreamExtractor: () => {
+      let cost: number | undefined;
+      return {
+        processChunk: (parsedChunk: unknown) => {
+          if (!parsedChunk || typeof parsedChunk !== "object") return;
+          const usage = (parsedChunk as { usage?: unknown }).usage;
+          if (!usage || typeof usage !== "object") return;
+          const rawCost = (usage as { cost?: unknown }).cost;
+          if (typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0) {
+            cost = rawCost;
+          }
+        },
+        buildMetadata: () =>
+          cost !== undefined ? { [providerName]: { usage: { cost } } } : undefined,
+      };
+    },
+  };
+}
 
 export class MissingApiKeyError extends Error {
   constructor(provider: string, envVar: string) {
@@ -198,6 +236,11 @@ export function resolveTextModel(
         headers: {
           "X-Title": "Loom CYOA",
         },
+        fetch: createProviderAwareFetch({
+          providerLabel: "OpenRouter",
+          inspect200Errors: true,
+        }),
+        metadataExtractor: createUsageCostMetadataExtractor("openrouter"),
       });
       return openrouter.chatModel(modelId);
     }
@@ -206,6 +249,11 @@ export function resolveTextModel(
         name: "runware",
         baseURL: RUNWARE_API_URL,
         apiKey: getRunwareApiKey(apiKeyOverride),
+        fetch: createProviderAwareFetch({
+          providerLabel: "Runware",
+          inspect200Errors: true,
+        }),
+        metadataExtractor: createUsageCostMetadataExtractor("runware"),
       });
       return runware.chatModel(modelId);
     }
@@ -215,6 +263,11 @@ export function resolveTextModel(
         name: "custom",
         baseURL,
         apiKey: getCustomOpenAIApiKey(apiKeyOverride, baseURL),
+        fetch: createProviderAwareFetch({
+          providerLabel: isRefuselessBaseUrl(baseURL) ? "Refuseless" : "Custom",
+          inspect200Errors: true,
+        }),
+        metadataExtractor: createUsageCostMetadataExtractor("custom"),
       });
       return custom.chatModel(modelId);
     }

@@ -12,7 +12,8 @@ import {
 } from "@/lib/game/world-lineage";
 import { generateBeat } from "@/lib/ai/story-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
+import { isRefuselessBaseUrl } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { autoCastRosterForProvider } from "@/lib/ai/voice-casting";
 import { getStoryStore } from "@/lib/storage";
@@ -269,18 +270,15 @@ export async function POST(
       checkResult: saved.checkResult,
     });
   } catch (err) {
-    if (
-      request.signal.aborted ||
-      (err instanceof Error && err.name === "AbortError")
-    ) {
-      return new NextResponse(null, { status: 499 });
-    }
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Failed to generate branch.";
-    console.error("[api/stories/[id]/prefetch] POST failed:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Failed to generate branch.",
+      logTag: "api/stories/[id]/prefetch POST",
+      providerLabel:
+        modelConfig.textProvider === "custom" &&
+        isRefuselessBaseUrl(modelConfig.customBaseUrl)
+          ? "Refuseless"
+          : undefined,
+      requestSignal: request.signal,
+    });
   }
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
 import { estimateVoiceCostUsd } from "@/lib/ai/usage-pricing";
 import { synthesizeSpeech } from "@/lib/ai/voice-synthesis";
 import { getVoiceProviderMeta } from "@/lib/game/model-catalog";
@@ -94,11 +94,10 @@ export async function POST(request: Request) {
       },
     });
   } catch (err) {
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Voice preview failed.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Voice preview failed.",
+      logTag: "api/voice/preview POST",
+      requestSignal: request.signal,
+    });
   }
 }

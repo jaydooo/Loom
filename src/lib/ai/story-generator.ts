@@ -97,9 +97,12 @@ import {
   buildMockWorldPitch,
 } from "./mock-story";
 import { MissingApiKeyError, resolveTextModel } from "./providers";
+import { formatProviderError } from "./provider-errors";
 import {
   buildTextProviderOptions,
+  isRefuselessBaseUrl,
   isUnsupportedReasoningParamError,
+  refuselessSupportsOff,
   resolveEffectiveReasoningEffort,
   resolveMaxOutputTokensForEffort,
 } from "./reasoning-options";
@@ -122,13 +125,66 @@ function isNonRetryableModelError(err: unknown, abortSignal?: AbortSignal): bool
   if (err instanceof MissingApiKeyError) return true;
   if (!(err instanceof Error)) return false;
   if (err.name === "AbortError") return true;
-  const statusCode =
-    (err as { statusCode?: number; status?: number }).statusCode ??
-    (err as { statusCode?: number; status?: number }).status;
-  if (statusCode === 401 || statusCode === 403) return true;
-  return /\b(401|403|unauthorized|forbidden|invalid api key|incorrect api key|authentication)\b/i.test(
-    err.message
-  );
+  return formatProviderError(err).isNonRetryable;
+}
+
+function defaultSleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : Object.assign(new Error("Aborted"), { name: "AbortError" })
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error("Aborted"), { name: "AbortError" })
+      );
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function runWithTransientRetry<T>(
+  fn: () => Promise<T>,
+  abortSignal?: AbortSignal,
+  sleepFn: (ms: number, signal?: AbortSignal) => Promise<void> = defaultSleepWithAbort,
+  maxRetries = 2
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (abortSignal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
+      const info = formatProviderError(err);
+      if (!info.isTransientRetryable || attempt >= maxRetries) {
+        throw err;
+      }
+      const defaultDelayMs = attempt === 0 ? 1500 : 3500;
+      const delayMs =
+        info.retryAfterSeconds !== undefined
+          ? Math.min(8000, Math.max(500, Math.round(info.retryAfterSeconds * 1000)))
+          : defaultDelayMs;
+      attempt += 1;
+      await sleepFn(delayMs, abortSignal);
+    }
+  }
 }
 
 export interface TextUsageMetrics {
@@ -171,11 +227,13 @@ function extractTextUsage(result: {
       : 0;
 
   let exactCostUsd: number | undefined;
-  const orMeta = result.providerMetadata?.openrouter as
-    | { usage?: { cost?: number } }
-    | undefined;
-  if (typeof orMeta?.usage?.cost === "number" && Number.isFinite(orMeta.usage.cost)) {
-    exactCostUsd = Math.max(0, orMeta.usage.cost);
+  const meta = result.providerMetadata;
+  for (const key of ["openrouter", "custom", "runware"]) {
+    const entry = meta?.[key] as { usage?: { cost?: number } } | undefined;
+    if (typeof entry?.usage?.cost === "number" && Number.isFinite(entry.usage.cost)) {
+      exactCostUsd = Math.max(0, entry.usage.cost);
+      break;
+    }
   }
 
   return {
@@ -209,26 +267,32 @@ function extractErrorUsage(err: unknown): TextUsageMetrics | null {
   });
 }
 
-async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
+export async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   model,
   provider,
   modelId,
   reasoningEffort,
+  customBaseUrl,
+  promptCacheKey,
   system,
   prompt,
   schema,
   abortSignal,
   maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS,
+  sleepFn = defaultSleepWithAbort,
 }: {
   model: LanguageModel;
   provider?: TextProviderId;
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
+  customBaseUrl?: string;
+  promptCacheKey?: string;
   system: string;
   prompt: string;
   schema: T;
   abortSignal?: AbortSignal;
   maxOutputTokens?: number;
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }): Promise<{ data: z.infer<T>; usage: TextUsageMetrics }> {
   const tryRecoverFromText = (rawText: string): z.infer<T> => {
     const parsedJson = extractJsonObject(rawText);
@@ -247,19 +311,44 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
     maxOutputTokens,
     reasoningEffort
   );
+  const reasoningCtx = { customBaseUrl, promptCacheKey };
   const rawProviderOptions =
     provider && modelId
-      ? buildTextProviderOptions(provider, modelId, reasoningEffort)
+      ? buildTextProviderOptions(provider, modelId, reasoningEffort, reasoningCtx)
       : undefined;
   const providerOptions = rawProviderOptions as
     | Parameters<typeof generateText>[0]["providerOptions"]
     | undefined;
 
+  const isRefuseless =
+    provider === "custom" && isRefuselessBaseUrl(customBaseUrl);
+  const canDisableRefuselessThinking =
+    Boolean(isRefuseless && modelId && refuselessSupportsOff(modelId));
+  const lowHoldProviderOptions = (
+    provider && canDisableRefuselessThinking && modelId
+      ? buildTextProviderOptions(provider, modelId, "none", reasoningCtx)
+      : undefined
+  ) as Parameters<typeof generateText>[0]["providerOptions"] | undefined;
+  const cacheOnlyProviderOptions = (
+    provider && isRefuseless && modelId && promptCacheKey
+      ? buildTextProviderOptions(provider, modelId, "default", reasoningCtx)
+      : undefined
+  ) as Parameters<typeof generateText>[0]["providerOptions"] | undefined;
+
   const useJsonModeFirst = provider === "custom" || provider === "runware";
+  let attemptedCreditHoldRetry = false;
+
+  const callGenerate = (params: Parameters<typeof generateText>[0]) =>
+    runWithTransientRetry(
+      () => generateText({ maxRetries: 0, ...params }),
+      abortSignal,
+      sleepFn
+    );
 
   if (useJsonModeFirst) {
+    let sawLengthTruncation = false;
     try {
-      const result = await generateText({
+      const result = await callGenerate({
         model,
         system: schemaSystem,
         prompt: schemaPrompt,
@@ -268,12 +357,57 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
         ...(providerOptions ? { providerOptions } : {}),
         abortSignal,
       });
+      if (result.finishReason === "length") {
+        sawLengthTruncation = true;
+      }
       const recovered = tryRecoverFromText(result.text);
       return {
         data: recovered,
         usage: extractTextUsage(result),
       };
     } catch (primaryErr) {
+      if (abortSignal?.aborted || (primaryErr instanceof Error && primaryErr.name === "AbortError")) {
+        throw primaryErr;
+      }
+      const errFinishReason =
+        primaryErr && typeof primaryErr === "object"
+          ? (primaryErr as { finishReason?: unknown }).finishReason
+          : undefined;
+      if (
+        errFinishReason === "length" ||
+        (errFinishReason &&
+          typeof errFinishReason === "object" &&
+          (errFinishReason as { unified?: unknown }).unified === "length")
+      ) {
+        sawLengthTruncation = true;
+      }
+      const primaryInfo = formatProviderError(primaryErr);
+
+      if (
+        primaryInfo.isCreditHoldError &&
+        !attemptedCreditHoldRetry &&
+        effectiveMaxOutputTokens > 4096
+      ) {
+        attemptedCreditHoldRetry = true;
+        console.warn(
+          `[llm] ${provider}/${modelId} credit hold too large at ${effectiveMaxOutputTokens} tokens; retrying once at 4096.`
+        );
+        const holdRetryOptions = lowHoldProviderOptions ?? cacheOnlyProviderOptions;
+        const holdRetryResult = await callGenerate({
+          model,
+          system: schemaSystem,
+          prompt: schemaPrompt,
+          output: Output.json(),
+          maxOutputTokens: 4096,
+          ...(holdRetryOptions ? { providerOptions: holdRetryOptions } : {}),
+          abortSignal,
+        });
+        return {
+          data: tryRecoverFromText(holdRetryResult.text),
+          usage: extractTextUsage(holdRetryResult),
+        };
+      }
+
       if (isNonRetryableModelError(primaryErr, abortSignal)) {
         throw primaryErr;
       }
@@ -282,12 +416,15 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
           `[llm] ${provider}/${modelId} rejected reasoning effort "${reasoningEffort}"; retrying without it.`
         );
         try {
-          const retryResult = await generateText({
+          const retryResult = await callGenerate({
             model,
             system: schemaSystem,
             prompt: schemaPrompt,
             output: Output.json(),
             maxOutputTokens,
+            ...(cacheOnlyProviderOptions
+              ? { providerOptions: cacheOnlyProviderOptions }
+              : {}),
             abortSignal,
           });
           return {
@@ -319,11 +456,16 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
         }
       }
 
-      const fallbackResult = await generateText({
+      const fallbackProviderOptions =
+        sawLengthTruncation && canDisableRefuselessThinking && reasoningEffort !== "none"
+          ? lowHoldProviderOptions
+          : cacheOnlyProviderOptions;
+      const fallbackResult = await callGenerate({
         model,
         system: schemaSystem,
         prompt: `${schemaPrompt}\n\nEnsure valid minified JSON with double-quoted keys, exact camelCase property names, and no trailing commas or truncation.`,
         maxOutputTokens,
+        ...(fallbackProviderOptions ? { providerOptions: fallbackProviderOptions } : {}),
         abortSignal,
       });
       return {
@@ -334,7 +476,7 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
   }
 
   try {
-    const result = await generateText({
+    const result = await callGenerate({
       model,
       system,
       prompt,
@@ -350,6 +492,34 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       usage: extractTextUsage(result),
     };
   } catch (primaryErr) {
+    if (abortSignal?.aborted || (primaryErr instanceof Error && primaryErr.name === "AbortError")) {
+      throw primaryErr;
+    }
+    const primaryInfo = formatProviderError(primaryErr);
+
+    if (
+      primaryInfo.isCreditHoldError &&
+      !attemptedCreditHoldRetry &&
+      effectiveMaxOutputTokens > 4096
+    ) {
+      attemptedCreditHoldRetry = true;
+      console.warn(
+        `[llm] ${provider}/${modelId} credit hold too large at ${effectiveMaxOutputTokens} tokens; retrying once at 4096.`
+      );
+      const holdRetryResult = await callGenerate({
+        model,
+        system,
+        prompt,
+        output: Output.object({ schema }),
+        maxOutputTokens: 4096,
+        abortSignal,
+      });
+      return {
+        data: schema.parse(holdRetryResult.output),
+        usage: extractTextUsage(holdRetryResult),
+      };
+    }
+
     if (isNonRetryableModelError(primaryErr, abortSignal)) {
       throw primaryErr;
     }
@@ -359,7 +529,7 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
         `[llm] ${provider}/${modelId} rejected reasoning effort "${reasoningEffort}"; retrying without it.`
       );
       try {
-        const retryResult = await generateText({
+        const retryResult = await callGenerate({
           model,
           system,
           prompt,
@@ -397,7 +567,7 @@ async function generateStructuredWithFallback<T extends z.ZodTypeAny>({
       }
     }
 
-    const fallbackResult = await generateText({
+    const fallbackResult = await callGenerate({
       model,
       system: schemaSystem,
       prompt: `${schemaPrompt}\n\nEnsure valid JSON with exact camelCase property names and no trailing commas or truncation.`,
@@ -642,6 +812,8 @@ export async function generateStoryBlueprint(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-session-zero",
     system:
       "You are the Session Zero Story Architect for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Draft vivid, grounded, cohesive characters, hooks, and bespoke inner voices — never generic RPG filler.",
     prompt: buildBlueprintPrompt(input),
@@ -820,6 +992,8 @@ export async function generateArtVibes(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-session-zero",
     system:
       "You are the Art Director for Loom, a literary CYOA / semi-visual novel. Craft cohesive, concrete, strikingly distinct visual art directions ready for image generation models.",
     prompt: buildArtVibesPrompt(input),
@@ -906,6 +1080,8 @@ export async function generateWorldPitch(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-session-zero",
     system:
       "You are the imaginative tabletop Game Master opening Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Pitch 5 sharply distinct, atmospheric worlds with zero cliché filler.",
     prompt: buildWorldPitchPrompt(input),
@@ -1048,6 +1224,8 @@ export async function generateCharacterPitch(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-session-zero",
     system:
       "You are the collaborative tabletop Game Master in Act 2 of Session Zero for Loom, a literary CYOA inspired by Disco Elysium. Pitch 5 flawed, vivid, deeply playable protagonists native to the chosen world.",
     prompt: buildCharacterPitchPrompt(input),
@@ -1173,6 +1351,8 @@ export async function generateSessionZeroTurn(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-session-zero",
     system:
       "You are the collaborative tabletop Game Master running Session Zero for Loom, a literary CYOA / semi-visual novel inspired by Disco Elysium. Reply sharply and naturally while updating the structured story folio JSON.",
     prompt: buildSessionZeroPrompt(input),
@@ -1378,6 +1558,8 @@ export async function generateOpening(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: "loom-opening",
     system: narrativeSystem,
     prompt: buildOpeningPrompt(input, enableSkillChecks),
     schema: OpeningBeatSchema,
@@ -1832,6 +2014,8 @@ export async function generateBeat(
     provider: modelConfig.textProvider,
     modelId: modelConfig.textModel,
     reasoningEffort: resolveEffectiveReasoningEffort(modelConfig),
+    customBaseUrl: modelConfig.customBaseUrl,
+    promptCacheKey: `loom-story-${story.id}`,
     system: narrativeSystem,
     prompt: buildContinuationPrompt(
       story,

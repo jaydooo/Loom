@@ -37,7 +37,9 @@ import {
   getOpenAIApiKey,
   getOpenRouterApiKey,
   getRunwareApiKey,
+  isRefuselessBaseUrl,
 } from "./providers";
+import { formatUpstreamHttpError } from "./provider-errors";
 import { renderPortraitSvg } from "./svg-art";
 
 function extForMediaType(mediaType: string): string {
@@ -306,37 +308,53 @@ async function callOpenAICompatibleImageGeneration({
       },
       body: JSON.stringify(payloadBody),
     });
+    const rawText = await res.text().catch(() => "");
     let payload: unknown = null;
-    try {
-      payload = await res.json();
-    } catch {
-      payload = null;
+    if (rawText) {
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        payload = null;
+      }
     }
-    return { res, payload };
+    return { res, payload, rawText };
   };
 
-  let { res, payload } = await send(body);
+  let { res, payload, rawText } = await send(body);
   if (!res.ok && res.status === 400 && "response_format" in body) {
     const retryBody = { ...body };
     delete retryBody.response_format;
-    ({ res, payload } = await send(retryBody));
+    ({ res, payload, rawText } = await send(retryBody));
   }
 
   if (!res.ok) {
-    const record =
-      payload && typeof payload === "object"
-        ? (payload as {
-            error?: { message?: string } | string;
-            errors?: Array<{ message?: string }>;
-          })
-        : null;
-    const detail =
-      typeof record?.error === "string"
-        ? record.error
-        : record?.error?.message ||
-          record?.errors?.[0]?.message ||
-          `HTTP ${res.status}`;
-    throw new Error(`${providerLabel} image request failed: ${detail}`);
+    let host: string | undefined;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      host = undefined;
+    }
+    if (res.status === 404 && isRefuselessBaseUrl(url)) {
+      const err = new Error(
+        "Refuseless does not expose an /images/generations endpoint (text models only). Choose another image provider such as Google Nano Banana, Runware, or OpenRouter in Settings."
+      ) as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+    const detail = formatUpstreamHttpError({
+      status: res.status,
+      headers: res.headers,
+      payload,
+      rawText,
+      providerLabel: isRefuselessBaseUrl(url) ? "Refuseless" : providerLabel,
+      host,
+      secret: apiKey,
+    });
+    const err = new Error(`${providerLabel} image request failed: ${detail}`) as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = res.status;
+    throw err;
   }
 
   const parsed = parseOpenAICompatibleImageResponse(payload);

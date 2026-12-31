@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { generateArtVibes } from "@/lib/ai/story-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
+import { isRefuselessBaseUrl } from "@/lib/ai/providers";
 import { estimateTextCostUsd } from "@/lib/ai/usage-pricing";
 import { ArtVibesRequestSchema } from "@/lib/game/schema";
 import { getStoryStore } from "@/lib/storage";
@@ -94,20 +95,15 @@ export async function POST(request: Request) {
       candidates: result.candidates,
     });
   } catch (err) {
-    if (
-      request.signal.aborted ||
-      (err instanceof Error && err.name === "AbortError")
-    ) {
-      return new NextResponse(null, { status: 499 });
-    }
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Failed to generate art vibe directions.";
-    console.error("[api/stories/session-zero/art-vibes] POST failed:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Failed to generate art vibe directions.",
+      logTag: "api/stories/session-zero/art-vibes POST",
+      providerLabel:
+        modelConfig.textProvider === "custom" &&
+        isRefuselessBaseUrl(modelConfig.customBaseUrl)
+          ? "Refuseless"
+          : undefined,
+      requestSignal: request.signal,
+    });
   }
 }

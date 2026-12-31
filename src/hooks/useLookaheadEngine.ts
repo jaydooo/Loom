@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildProviderKeyHeaders } from "@/lib/client-keys";
+import { getLookaheadConcurrencyForConfig } from "@/lib/ai/reasoning-options";
 import { evaluateChoiceAction } from "@/lib/game/checks";
 import {
   computeDraftRevisionKey,
@@ -102,6 +103,7 @@ export function useLookaheadEngine({
   const activeRevisionRef = useRef<string | null>(null);
   const branchMapRef = useRef<Record<string, BranchState>>({});
   const storyIdRef = useRef<string | null>(null);
+  const queueCancelledRef = useRef(false);
 
   branchMapRef.current = branchMap;
   pendingChoiceRef.current = pendingChoiceId;
@@ -292,6 +294,7 @@ export function useLookaheadEngine({
 
   // Kick off parallel Depth-1 lookahead whenever the active node or gameplay-state revision changes.
   useEffect(() => {
+    queueCancelledRef.current = true;
     abortAllExcept();
     setPendingChoiceId(null);
     committingRef.current = false;
@@ -348,15 +351,49 @@ export function useLookaheadEngine({
 
     setBranchMap(initial);
 
-    if (!pauseAutoPrefetch) {
-      for (const choiceId of toFetch) {
-        void startPrefetch(choiceId, currentNode.id, {
-          revisionOverride: activeRevision,
-        });
+    let cancelled = false;
+    queueCancelledRef.current = false;
+
+    if (!pauseAutoPrefetch && toFetch.length > 0) {
+      const concurrency = getLookaheadConcurrencyForConfig(modelConfig);
+      if (!Number.isFinite(concurrency) || concurrency >= toFetch.length) {
+        for (const choiceId of toFetch) {
+          void startPrefetch(choiceId, currentNode.id, {
+            revisionOverride: activeRevision,
+          });
+        }
+      } else {
+        const pendingQueue = [...toFetch];
+        const runWorker = async () => {
+          while (
+            !cancelled &&
+            !queueCancelledRef.current &&
+            pendingQueue.length > 0
+          ) {
+            const nextChoiceId = pendingQueue.shift();
+            if (!nextChoiceId) break;
+            if (
+              activeNodeIdRef.current !== currentNode.id ||
+              activeRevisionRef.current !== activeRevision
+            ) {
+              break;
+            }
+            const flight = startPrefetch(nextChoiceId, currentNode.id, {
+              revisionOverride: activeRevision,
+            });
+            await flight;
+          }
+        };
+        const workerCount = Math.max(1, Math.min(concurrency, pendingQueue.length));
+        for (let i = 0; i < workerCount; i += 1) {
+          void runWorker();
+        }
       }
     }
 
     return () => {
+      cancelled = true;
+      queueCancelledRef.current = true;
       abortAllExcept();
     };
     // Intentionally keyed on story ID, node ID, gameplay revision, and sheet pause state so
@@ -382,6 +419,7 @@ export function useLookaheadEngine({
       // Revisiting an already-committed child replays the saved timeline cleanly with no revision check.
       const committedInStory = findCommittedChild(story, parentNodeId, choiceId);
       if (committedInStory) {
+        queueCancelledRef.current = true;
         abortAllExcept(choiceId);
         committingRef.current = true;
         setPendingChoiceId(choiceId);
@@ -402,6 +440,7 @@ export function useLookaheadEngine({
       if (!capturedRevision) return;
 
       // Cancel all sibling branches immediately to save tokens & latency.
+      queueCancelledRef.current = true;
       abortAllExcept(choiceId);
 
       let targetNodeId: string | undefined;
@@ -501,6 +540,7 @@ export function useLookaheadEngine({
   const regenerateBranches = useCallback(
     (configOverride?: ModelConfig) => {
       if (!story || !currentNode) return;
+      queueCancelledRef.current = true;
       abortAllExcept();
       setPendingChoiceId(null);
       committingRef.current = false;

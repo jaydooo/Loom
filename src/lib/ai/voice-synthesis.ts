@@ -9,6 +9,7 @@ import {
   getFishAudioApiKey,
   getGoogleApiKey,
 } from "./providers";
+import { formatUpstreamHttpError } from "./provider-errors";
 import { compileTextForVoiceProvider } from "./voice-markup";
 
 const VOICE_TIMEOUT_MS = 25_000;
@@ -78,12 +79,6 @@ function isTransientFishError(err: unknown): boolean {
       err.message
     )
   );
-}
-
-function redactSecret(message: string, secret?: string): string {
-  const trimmed = secret?.trim();
-  if (!trimmed || trimmed.length < 4) return message;
-  return message.split(trimmed).join("[redacted]");
 }
 
 function stableHash(value: string): number {
@@ -231,40 +226,28 @@ function detectAudioMimeAndExt(
   return { contentType: "audio/mpeg", ext: "mp3" };
 }
 
-async function readUpstreamError(res: Response, secret?: string): Promise<string> {
+async function readUpstreamError(
+  res: Response,
+  secret?: string,
+  providerLabel = "Voice provider"
+): Promise<string> {
   const rawText = await res.text().catch(() => "");
-  let detail = `HTTP ${res.status}`;
+  let payload: unknown = null;
   if (rawText) {
     try {
-      const parsed = JSON.parse(rawText) as {
-        error?: { message?: string } | string;
-        detail?: { message?: string } | string;
-        message?: string;
-      };
-      if (typeof parsed.detail === "string" && parsed.detail.trim()) {
-        detail = parsed.detail.trim();
-      } else if (
-        parsed.detail &&
-        typeof parsed.detail === "object" &&
-        typeof parsed.detail.message === "string"
-      ) {
-        detail = parsed.detail.message.trim();
-      } else if (typeof parsed.error === "string" && parsed.error.trim()) {
-        detail = parsed.error.trim();
-      } else if (
-        parsed.error &&
-        typeof parsed.error === "object" &&
-        typeof parsed.error.message === "string"
-      ) {
-        detail = parsed.error.message.trim();
-      } else if (typeof parsed.message === "string" && parsed.message.trim()) {
-        detail = parsed.message.trim();
-      }
+      payload = JSON.parse(rawText);
     } catch {
-      detail = rawText.slice(0, 220).trim() || detail;
+      payload = null;
     }
   }
-  return redactSecret(detail, secret);
+  return formatUpstreamHttpError({
+    status: res.status,
+    headers: res.headers,
+    payload,
+    rawText,
+    providerLabel,
+    secret,
+  });
 }
 
 export async function synthesizeSpeech(params: {

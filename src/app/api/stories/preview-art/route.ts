@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
 import { composeAppearanceFromTraits, inferItemMeta } from "@/lib/game/protagonist";
 import { PreviewArtRequestSchema } from "@/lib/game/schema";
@@ -239,12 +239,10 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ url, kind });
   } catch (err) {
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Failed to paint preview artwork.";
-    console.error("[api/stories/preview-art] POST failed:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Failed to paint preview artwork.",
+      logTag: "api/stories/preview-art POST",
+      requestSignal: request.signal,
+    });
   }
 }

@@ -65,6 +65,7 @@ export const ReasoningEffortSchema = z.enum([
   "medium",
   "high",
   "xhigh",
+  "max",
 ]);
 
 export const PresentationModeSchema = z.enum(["framed-card", "vn-sprite"]);

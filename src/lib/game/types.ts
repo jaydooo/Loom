@@ -59,7 +59,8 @@ export type ReasoningEffort =
   | "low"
   | "medium"
   | "high"
-  | "xhigh";
+  | "xhigh"
+  | "max";
 
 export type PresentationMode = "framed-card" | "vn-sprite";
 
@@ -541,6 +542,11 @@ export interface DiscoveredModel {
   label: string;
   note?: string;
   source: "live" | "preset";
+  reasoningEfforts?: string[];
+  reasoningDefault?: string;
+  contextLength?: number;
+  maxOutputTokens?: number;
+  abliterated?: boolean;
 }
 
 export interface ProviderDiscoveryResult {

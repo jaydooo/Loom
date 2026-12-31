@@ -78,7 +78,7 @@ export const KEY_PROVIDER_CONNECTIONS: KeyProviderConnectionMeta[] = [
     supportsImage: true,
     supportsVoice: true,
     description:
-      "Any OpenAI-compatible HTTPS or local loopback endpoint (Refuseless, DeepSeek, Ollama, LM Studio, vLLM, Kokoro-FastAPI).",
+      "Any OpenAI-compatible HTTPS or local loopback endpoint (Refuseless keys start with abl_, plus DeepSeek, Ollama, LM Studio, vLLM, Kokoro-FastAPI).",
   },
   {
     id: "anthropic",
@@ -325,7 +325,32 @@ export const TEXT_PROVIDERS: TextProviderMeta[] = [
       {
         id: "deepseek-v4.1-flash-abliterated",
         label: "DeepSeek V4.1 Flash (Refuseless)",
-        note: "Confirm exact model ID in your provider dashboard",
+        note: "Abliterated · 1M ctx · reasoning: off/low/high/max",
+      },
+      {
+        id: "deepseek-v4.1-flash-abliterated-fast",
+        label: "DeepSeek V4.1 Flash Fast (Refuseless)",
+        note: "Abliterated · fast tier · reasoning: off/low/high/max",
+      },
+      {
+        id: "glm-5.3-flash-abliterated",
+        label: "GLM 5.3 Flash (Refuseless)",
+        note: "Abliterated · 1M ctx · reasoning: low/high/max",
+      },
+      {
+        id: "glm-5.3-abliterated",
+        label: "GLM 5.3 (Refuseless)",
+        note: "Abliterated · flagship · reasoning: low/high/max",
+      },
+      {
+        id: "kimi-k3.1-pro-abliterated",
+        label: "Kimi K3.1 Pro (Refuseless)",
+        note: "Abliterated · 1M ctx · reasoning: low/high/max",
+      },
+      {
+        id: "gemma-4-26b-storyteller",
+        label: "Gemma 4 26B Storyteller (Refuseless)",
+        note: "Creative writing · reasoning off by default",
       },
       {
         id: "deepseek-flash",

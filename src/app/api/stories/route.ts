@@ -14,7 +14,8 @@ import type { Story, StoryArtCache } from "@/lib/game/types";
 import { generateOpening } from "@/lib/ai/story-generator";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
+import { isRefuselessBaseUrl } from "@/lib/ai/providers";
 import {
   estimateImageCostUsd,
   estimateTextCostUsd,
@@ -469,12 +470,15 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ story: created }, { status: 201 });
   } catch (err) {
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Failed to create story.";
-    console.error("[api/stories] POST failed:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Failed to create story.",
+      logTag: "api/stories POST",
+      providerLabel:
+        modelConfig.textProvider === "custom" &&
+        isRefuselessBaseUrl(modelConfig.customBaseUrl)
+          ? "Refuseless"
+          : undefined,
+      requestSignal: request.signal,
+    });
   }
 }

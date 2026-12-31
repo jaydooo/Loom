@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
 import {
   getCastingPool,
   resolveCastVoiceForCharacter,
@@ -209,11 +209,10 @@ export async function POST(
       cached: false,
     });
   } catch (err) {
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Voice synthesis failed.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Voice synthesis failed.",
+      logTag: "api/stories/[id]/narrate POST",
+      requestSignal: request.signal,
+    });
   }
 }

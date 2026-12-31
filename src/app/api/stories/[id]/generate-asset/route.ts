@@ -17,7 +17,7 @@ import {
 } from "@/lib/game/world-lineage";
 import { generateAndStoreAsset } from "@/lib/ai/image-generator";
 import { formatZodIssues } from "@/lib/ai/json-repair";
-import { MissingApiKeyError } from "@/lib/ai/providers";
+import { toProviderApiErrorResponse } from "@/lib/ai/provider-errors";
 import { estimateImageCostUsd } from "@/lib/ai/usage-pricing";
 import { getStoryStore } from "@/lib/storage";
 
@@ -167,13 +167,11 @@ export async function POST(
       }
       return NextResponse.json({ url, cached: false });
     } catch (err) {
-      if (err instanceof MissingApiKeyError) {
-        return NextResponse.json({ error: err.message }, { status: 400 });
-      }
-      const message =
-        err instanceof Error ? err.message : "Failed to generate location art.";
-      console.error("[api/stories/[id]/generate-asset] location failed:", message);
-      return NextResponse.json({ error: message }, { status: 500 });
+      return toProviderApiErrorResponse(err, {
+        fallbackMessage: "Failed to generate location art.",
+        logTag: "api/stories/[id]/generate-asset location",
+        requestSignal: request.signal,
+      });
     }
   }
 
@@ -231,15 +229,11 @@ export async function POST(
       }
       return NextResponse.json({ url, signature, cached: false });
     } catch (err) {
-      if (err instanceof MissingApiKeyError) {
-        return NextResponse.json({ error: err.message }, { status: 400 });
-      }
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Failed to generate protagonist portrait.";
-      console.error("[api/stories/[id]/generate-asset] protagonist failed:", message);
-      return NextResponse.json({ error: message }, { status: 500 });
+      return toProviderApiErrorResponse(err, {
+        fallbackMessage: "Failed to generate protagonist portrait.",
+        logTag: "api/stories/[id]/generate-asset protagonist",
+        requestSignal: request.signal,
+      });
     }
   }
 
@@ -286,15 +280,11 @@ export async function POST(
       }
       return NextResponse.json({ url, cached: false });
     } catch (err) {
-      if (err instanceof MissingApiKeyError) {
-        return NextResponse.json({ error: err.message }, { status: 400 });
-      }
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Failed to generate inner voice portrait.";
-      console.error("[api/stories/[id]/generate-asset] voice failed:", message);
-      return NextResponse.json({ error: message }, { status: 500 });
+      return toProviderApiErrorResponse(err, {
+        fallbackMessage: "Failed to generate inner voice portrait.",
+        logTag: "api/stories/[id]/generate-asset voice",
+        requestSignal: request.signal,
+      });
     }
   }
 
@@ -339,12 +329,10 @@ export async function POST(
     }
     return NextResponse.json({ url, cached: false });
   } catch (err) {
-    if (err instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    const message =
-      err instanceof Error ? err.message : "Failed to generate portrait.";
-    console.error("[api/stories/[id]/generate-asset] portrait failed:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return toProviderApiErrorResponse(err, {
+      fallbackMessage: "Failed to generate portrait.",
+      logTag: "api/stories/[id]/generate-asset portrait",
+      requestSignal: request.signal,
+    });
   }
 }
