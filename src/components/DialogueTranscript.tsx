@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Loader2, Square, Volume2 } from "lucide-react";
 import type { BranchState } from "@/hooks/useLookaheadEngine";
+import {
+  formatReasoningEffortLabel,
+  resolveEffectiveReasoningEffort,
+} from "@/lib/ai/reasoning-options";
 import { evaluateChoiceAction } from "@/lib/game/checks";
 import { stripVoicePerformanceTags } from "@/lib/ai/voice-markup";
+import { getTextProviderMeta } from "@/lib/game/model-catalog";
 import {
   getVoiceMeta,
   pickDemoVoicePortrait,
@@ -20,6 +25,7 @@ import type {
   StoryVoice,
 } from "@/lib/game/types";
 import { DiceRollOverlay } from "./DiceRollOverlay";
+import { LoomProgressBar } from "./LoomProgressBar";
 
 export type Beat =
   | { kind: "narration"; text: string }
@@ -226,6 +232,29 @@ export function DialogueTranscript({
   onTogglePlayBeat,
 }: DialogueTranscriptProps) {
   const endRef = useRef<HTMLDivElement>(null);
+  const [pendingStartedAt, setPendingStartedAt] = useState<number | undefined>(
+    undefined
+  );
+
+  useEffect(() => {
+    if (pendingChoiceId) {
+      setPendingStartedAt(Date.now());
+    } else {
+      setPendingStartedAt(undefined);
+    }
+  }, [pendingChoiceId]);
+
+  const activeTextModelDetail = useMemo(() => {
+    const cfg = story.modelConfig;
+    const providerLabel = getTextProviderMeta(cfg.textProvider).label;
+    const effort = resolveEffectiveReasoningEffort(cfg);
+    if (cfg.textProvider === "mock") return `${providerLabel} · ${cfg.textModel}`;
+    const effortSuffix =
+      effort && effort !== "default"
+        ? ` · ${formatReasoningEffortLabel(effort)} effort`
+        : "";
+    return `${providerLabel} · ${cfg.textModel}${effortSuffix}`;
+  }, [story.modelConfig]);
 
   const beats = useMemo(
     () => buildOrderedBeats(currentNode, enableInnerVoices),
@@ -711,6 +740,17 @@ export function DialogueTranscript({
                   </div>
                 );
               })}
+
+              {pendingChoiceId ? (
+                <div className="pt-2">
+                  <LoomProgressBar
+                    compact
+                    label="Writing next scene…"
+                    detail={activeTextModelDetail}
+                    startedAt={pendingStartedAt}
+                  />
+                </div>
+              ) : null}
             </div>
           )}
         </div>

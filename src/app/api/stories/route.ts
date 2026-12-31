@@ -21,6 +21,11 @@ import {
   estimateTextCostUsd,
 } from "@/lib/ai/usage-pricing";
 import { autoCastRosterForProvider } from "@/lib/ai/voice-casting";
+import {
+  encodeNdjsonLine,
+  wantsNdjsonStream,
+  type StreamProgressPayload,
+} from "@/lib/stream-progress";
 import { getStoryStore } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -109,7 +114,15 @@ export async function POST(request: Request) {
       ? profile?.apiKeys[modelConfig.imageProvider]
       : undefined);
 
-  try {
+  const runCreateStory = async (
+    onProgress?: (event: StreamProgressPayload) => void
+  ): Promise<Story> => {
+    onProgress?.({
+      step: "opening",
+      percent: 12,
+      label: "Writing Turn 1 opening scene…",
+    });
+
     const opening = await generateOpening(
       {
         title,
@@ -151,12 +164,12 @@ export async function POST(request: Request) {
 
     // Generate initial backdrop & speaker portrait in parallel (non-fatal if image provider fails).
     // Reuse pre-painted creator preview URLs verbatim so the user never pays twice.
-    const assetTasks: Promise<void>[] = [];
+    const rawAssetTasks: Array<() => Promise<void>> = [];
     if (startLoc) {
       if (isSafeAssetUrl(blueprint?.previewLocationUrl)) {
         startLoc.imageUrl = blueprint.previewLocationUrl.trim();
       } else {
-        assetTasks.push(
+        rawAssetTasks.push(() =>
           generateAndStoreAsset({
             store,
             storyId,
@@ -181,7 +194,7 @@ export async function POST(request: Request) {
     }
 
     if (firstChar) {
-      assetTasks.push(
+      rawAssetTasks.push(() =>
         generateAndStoreAsset({
           store,
           storyId,
@@ -244,7 +257,7 @@ export async function POST(request: Request) {
         [protagonistSig]: reusedUrl,
       };
     } else {
-      assetTasks.push(
+      rawAssetTasks.push(() =>
         generateAndStoreAsset({
           store,
           storyId,
@@ -305,7 +318,7 @@ export async function POST(request: Request) {
     );
     for (const voice of opening.voices) {
       if (!speakingVoiceIds.has(voice.id) || voice.portraitUrl) continue;
-      assetTasks.push(
+      rawAssetTasks.push(() =>
         generateAndStoreAsset({
           store,
           storyId,
@@ -330,7 +343,39 @@ export async function POST(request: Request) {
       );
     }
 
-    await Promise.all(assetTasks);
+    const totalAssets = rawAssetTasks.length;
+    if (totalAssets > 0) {
+      let completedAssets = 0;
+      onProgress?.({
+        step: "art",
+        percent: 45,
+        completed: 0,
+        total: totalAssets,
+        label: `Painting opening scene & portraits (0 of ${totalAssets})…`,
+      });
+      await Promise.all(
+        rawAssetTasks.map((runTask) =>
+          runTask().finally(() => {
+            completedAssets += 1;
+            const artPercent =
+              45 + Math.round((completedAssets / totalAssets) * 43);
+            onProgress?.({
+              step: "art",
+              percent: artPercent,
+              completed: completedAssets,
+              total: totalAssets,
+              label: `Painting opening scene & portraits (${completedAssets} of ${totalAssets})…`,
+            });
+          })
+        )
+      );
+    } else {
+      onProgress?.({
+        step: "art",
+        percent: 85,
+        label: "Reusing your painted preview art…",
+      });
+    }
 
     const castCharacters =
       modelConfig.voiceProvider !== "off"
@@ -399,7 +444,13 @@ export async function POST(request: Request) {
       artCache,
     };
 
-    const created = await store.createStory(story, auth.user.id);
+    onProgress?.({
+      step: "saving",
+      percent: 92,
+      label: "Saving your story…",
+    });
+
+    const created = await store.createStory(story, auth.user!.id);
 
     // Record usage telemetry after story creation so story_id FK exists.
     try {
@@ -415,7 +466,7 @@ export async function POST(request: Request) {
         });
         telemetryTasks.push(
           store.recordUsageEvent({
-            userId: auth.user.id,
+            userId: auth.user!.id,
             storyId: created.id,
             kind: "text",
             operation: "opening",
@@ -443,7 +494,7 @@ export async function POST(request: Request) {
           });
           telemetryTasks.push(
             store.recordUsageEvent({
-              userId: auth.user.id,
+              userId: auth.user!.id,
               storyId: created.id,
               kind: "image",
               operation: imgUsage.operation,
@@ -468,6 +519,78 @@ export async function POST(request: Request) {
       // Telemetry failures must never block story creation.
     }
 
+    return created;
+  };
+
+  if (wantsNdjsonStream(request)) {
+    const providerLabel =
+      modelConfig.textProvider === "custom" &&
+      isRefuselessBaseUrl(modelConfig.customBaseUrl)
+        ? "Refuseless"
+        : undefined;
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let closed = false;
+        const safeEnqueue = (chunk: Uint8Array) => {
+          if (closed || request.signal.aborted) return;
+          try {
+            controller.enqueue(chunk);
+          } catch {
+            closed = true;
+          }
+        };
+        const safeClose = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed or cancelled by client.
+          }
+        };
+
+        try {
+          const created = await runCreateStory((progress) => {
+            safeEnqueue(encodeNdjsonLine({ type: "progress", ...progress }));
+          });
+          safeEnqueue(
+            encodeNdjsonLine({ type: "done", data: { story: created } })
+          );
+        } catch (err) {
+          const errorResp = toProviderApiErrorResponse(err, {
+            fallbackMessage: "Failed to create story.",
+            logTag: "api/stories POST",
+            providerLabel,
+            requestSignal: request.signal,
+          });
+          const body = (await errorResp.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          safeEnqueue(
+            encodeNdjsonLine({
+              type: "error",
+              error: body.error || "Failed to create story.",
+              status: errorResp.status,
+            })
+          );
+        } finally {
+          safeClose();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+      },
+    });
+  }
+
+  try {
+    const created = await runCreateStory();
     return NextResponse.json({ story: created }, { status: 201 });
   } catch (err) {
     return toProviderApiErrorResponse(err, {

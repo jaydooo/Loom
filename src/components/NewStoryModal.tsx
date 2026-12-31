@@ -5,6 +5,16 @@ import { useRouter } from "next/navigation";
 import { buildProviderKeyHeaders, loadStoredApiKeys } from "@/lib/client-keys";
 import { pickPreferredModelForProvider } from "@/lib/client-model-catalog";
 import {
+  formatReasoningEffortLabel,
+  resolveEffectiveReasoningEffort,
+} from "@/lib/ai/reasoning-options";
+import {
+  NDJSON_CONTENT_TYPE,
+  readNdjsonProgressStream,
+  type StreamProgressPayload,
+} from "@/lib/stream-progress";
+import { LoomProgressBar } from "./LoomProgressBar";
+import {
   IMAGE_PROVIDERS,
   TEXT_PROVIDERS,
   getImageProviderMeta,
@@ -505,7 +515,69 @@ export function NewStoryModal({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Elapsed timers, live multi-step progress & abort controllers
+  const [worldStartedAt, setWorldStartedAt] = useState<number | undefined>(undefined);
+  const [vibesStartedAt, setVibesStartedAt] = useState<number | undefined>(undefined);
+  const [vibeProgress, setVibeProgress] = useState<StreamProgressPayload | null>(null);
+  const [characterStartedAt, setCharacterStartedAt] = useState<number | undefined>(undefined);
+  const [previewStartedAt, setPreviewStartedAt] = useState<number | undefined>(undefined);
+  const [voicesStartedAt, setVoicesStartedAt] = useState<number | undefined>(undefined);
+  const [folioStartedAt, setFolioStartedAt] = useState<number | undefined>(undefined);
+  const [createStartedAt, setCreateStartedAt] = useState<number | undefined>(undefined);
+  const [createProgress, setCreateProgress] = useState<StreamProgressPayload | null>(null);
+
+  const worldAbortRef = useRef<AbortController | null>(null);
+  const vibesAbortRef = useRef<AbortController | null>(null);
+  const characterAbortRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const voicesAbortRef = useRef<AbortController | null>(null);
+  const folioAbortRef = useRef<AbortController | null>(null);
+  const createAbortRef = useRef<AbortController | null>(null);
+
+  const abortAllPending = () => {
+    worldAbortRef.current?.abort();
+    worldAbortRef.current = null;
+    vibesAbortRef.current?.abort();
+    vibesAbortRef.current = null;
+    characterAbortRef.current?.abort();
+    characterAbortRef.current = null;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    voicesAbortRef.current?.abort();
+    voicesAbortRef.current = null;
+    folioAbortRef.current?.abort();
+    folioAbortRef.current = null;
+    createAbortRef.current?.abort();
+    createAbortRef.current = null;
+  };
+
   useEffect(() => {
+    return () => abortAllPending();
+  }, []);
+
+  const formatModelRunDetail = (kind: "text" | "image"): string => {
+    if (kind === "image") {
+      const imgMeta = getImageProviderMeta(modelConfig.imageProvider);
+      return `${imgMeta.label} · ${modelConfig.imageModel}`;
+    }
+    const textMeta = getTextProviderMeta(modelConfig.textProvider);
+    if (modelConfig.textProvider === "mock") {
+      return `${textMeta.label} · ${modelConfig.textModel}`;
+    }
+    const effort = resolveEffectiveReasoningEffort(modelConfig);
+    const effortLabel =
+      effort && effort !== "default"
+        ? ` · ${formatReasoningEffortLabel(effort)} effort`
+        : "";
+    return `${textMeta.label} · ${modelConfig.textModel}${effortLabel}`;
+  };
+
+  useEffect(() => {
+    if (!open) {
+      abortAllPending();
+      wasOpenRef.current = false;
+      return;
+    }
     if (open && !wasOpenRef.current) {
       setError(null);
       setWorldQuip((prev) => pickDifferentQuip(WORLD_QUIPS, prev));
@@ -676,10 +748,15 @@ export function NewStoryModal({
     setWorldMessages(nextMessages);
     setWorldInput("");
     setWorldBusy(true);
+    setWorldStartedAt(Date.now());
+    worldAbortRef.current?.abort();
+    const controller = new AbortController();
+    worldAbortRef.current = controller;
 
     try {
       const res = await fetch("/api/stories/session-zero/pitch", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(modelConfig.textProvider, undefined),
@@ -718,15 +795,23 @@ export function NewStoryModal({
       setWorldMessages((prev) => [...prev, { role: "gm", text: data.gmReply! }]);
       setWorldQuickReplies(data.quickReplies ?? []);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : "Could not pitch worlds right now."
       );
     } finally {
+      if (worldAbortRef.current === controller) {
+        worldAbortRef.current = null;
+      }
       setWorldBusy(false);
+      setWorldStartedAt(undefined);
     }
   };
 
-  const paintSingleVibePlate = async (candidate: ArtVibeCandidate) => {
+  const paintSingleVibePlate = async (
+    candidate: ArtVibeCandidate,
+    signal?: AbortSignal
+  ) => {
     setPaintingVibeIds((prev) => ({ ...prev, [candidate.id]: true }));
     try {
       const locTitle =
@@ -735,6 +820,7 @@ export function NewStoryModal({
         selectedWorld?.genre || genre.trim() || "Literary Fiction";
       const res = await fetch("/api/stories/preview-art", {
         method: "POST",
+        signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(undefined, modelConfig.imageProvider),
@@ -783,6 +869,7 @@ export function NewStoryModal({
         setPreviewLocationUrl(data.url);
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : "Could not paint visual sample."
       );
@@ -798,10 +885,21 @@ export function NewStoryModal({
     if (vibesBusy) return;
     setError(null);
     setVibesBusy(true);
+    setVibesStartedAt(Date.now());
+    setVibeProgress({
+      step: "directions",
+      percent: 15,
+      label: "Designing 3 visual directions…",
+      detail: formatModelRunDetail("text"),
+    });
+    vibesAbortRef.current?.abort();
+    const controller = new AbortController();
+    vibesAbortRef.current = controller;
     if (opts?.userNote) setVibeInput("");
     try {
       const res = await fetch("/api/stories/session-zero/art-vibes", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(modelConfig.textProvider, undefined),
@@ -834,15 +932,46 @@ export function NewStoryModal({
       setVibeCandidates(data.candidates);
       setVibesBusy(false);
 
-      // Paint all 3 samples in parallel so frames pop in live
+      // Paint all 3 samples in parallel with live k-of-N progress updates
+      const totalPlates = data.candidates.length;
+      let donePlates = 0;
+      setVibeProgress({
+        step: "plates",
+        percent: 38,
+        completed: 0,
+        total: totalPlates,
+        label: `Painting sample plates (0 of ${totalPlates})…`,
+        detail: formatModelRunDetail("image"),
+      });
       await Promise.allSettled(
-        data.candidates.map((cand) => paintSingleVibePlate(cand))
+        data.candidates.map((cand) =>
+          paintSingleVibePlate(cand, controller.signal).finally(() => {
+            if (controller.signal.aborted) return;
+            donePlates += 1;
+            const pct = 38 + Math.round((donePlates / totalPlates) * 62);
+            setVibeProgress({
+              step: "plates",
+              percent: pct,
+              completed: donePlates,
+              total: totalPlates,
+              label: `Painting sample plates (${donePlates} of ${totalPlates})…`,
+              detail: formatModelRunDetail("image"),
+            });
+          })
+        )
       );
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : "Could not draft art directions."
       );
+    } finally {
+      if (vibesAbortRef.current === controller) {
+        vibesAbortRef.current = null;
+      }
       setVibesBusy(false);
+      setVibesStartedAt(undefined);
+      setVibeProgress(null);
     }
   };
 
@@ -884,10 +1013,15 @@ export function NewStoryModal({
     setCharacterMessages(nextMessages);
     setCharacterInput("");
     setCharacterBusy(true);
+    setCharacterStartedAt(Date.now());
+    characterAbortRef.current?.abort();
+    const controller = new AbortController();
+    characterAbortRef.current = controller;
 
     try {
       const res = await fetch("/api/stories/session-zero/pitch", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(modelConfig.textProvider, undefined),
@@ -938,13 +1072,18 @@ export function NewStoryModal({
       ]);
       setCharacterQuickReplies(data.quickReplies ?? []);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error
           ? err.message
           : "Could not pitch characters right now."
       );
     } finally {
+      if (characterAbortRef.current === controller) {
+        characterAbortRef.current = null;
+      }
       setCharacterBusy(false);
+      setCharacterStartedAt(undefined);
     }
   };
 
@@ -1020,10 +1159,15 @@ export function NewStoryModal({
   const paintPreview = async (kind: "protagonist" | "location") => {
     setError(null);
     setPaintingKind(kind);
+    setPreviewStartedAt(Date.now());
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     const sigSnapshot = currentLookSignature;
     try {
       const res = await fetch("/api/stories/preview-art", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(undefined, modelConfig.imageProvider),
@@ -1087,11 +1231,16 @@ export function NewStoryModal({
         setPreviewLocationUrl(data.url);
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : "Could not paint preview artwork."
       );
     } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+      }
       setPaintingKind(null);
+      setPreviewStartedAt(undefined);
     }
   };
 
@@ -1277,9 +1426,14 @@ export function NewStoryModal({
     setFolioMessages(nextMessages);
     setFolioInput("");
     setFolioChatBusy(true);
+    setFolioStartedAt(Date.now());
+    folioAbortRef.current?.abort();
+    const controller = new AbortController();
+    folioAbortRef.current = controller;
     try {
       const res = await fetch("/api/stories/session-zero", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(modelConfig.textProvider, undefined),
@@ -1340,11 +1494,16 @@ export function NewStoryModal({
         premiseSuggestion: data.premiseSuggestion ?? null,
       });
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : "GM could not answer that turn."
       );
     } finally {
+      if (folioAbortRef.current === controller) {
+        folioAbortRef.current = null;
+      }
       setFolioChatBusy(false);
+      setFolioStartedAt(undefined);
     }
   };
 
@@ -1366,13 +1525,25 @@ export function NewStoryModal({
     }
 
     setCreating(true);
+    setCreateStartedAt(Date.now());
+    setCreateProgress({
+      step: "opening",
+      percent: 8,
+      label: "Writing Turn 1 opening scene…",
+      detail: formatModelRunDetail("text"),
+    });
+    createAbortRef.current?.abort();
+    const controller = new AbortController();
+    createAbortRef.current = controller;
     setError(null);
     try {
       const bp = buildCurrentBlueprint();
       const res = await fetch("/api/stories", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
+          Accept: NDJSON_CONTENT_TYPE,
           ...buildProviderKeyHeaders(
             modelConfig.textProvider,
             modelConfig.imageProvider
@@ -1408,30 +1579,48 @@ export function NewStoryModal({
           blueprint: bp,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as ClientApiErrorBody & {
-        story?: { id: string };
-      };
-      if (!res.ok || !data.story) {
-        throw new Error(
-          formatClientApiError(res, data, "Failed to begin story.")
-        );
+      const data = await readNdjsonProgressStream<{ story?: { id: string } }>(
+        res,
+        (evt) => {
+          setCreateProgress({
+            ...evt,
+            detail:
+              evt.detail ??
+              (evt.step === "art"
+                ? formatModelRunDetail("image")
+                : evt.step === "opening"
+                  ? formatModelRunDetail("text")
+                  : undefined),
+          });
+        }
+      );
+      if (!data.story) {
+        throw new Error("Failed to begin story.");
       }
       onClose();
       router.push(`/play/${data.story.id}`);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Failed to begin story.");
     } finally {
+      if (createAbortRef.current === controller) {
+        createAbortRef.current = null;
+      }
       setCreating(false);
+      setCreateStartedAt(undefined);
+      setCreateProgress(null);
     }
   };
 
   // Voice & Cast helpers
-  const paintSingleVoice = async (voice: StoryVoice) => {
+  const paintSingleVoice = async (voice: StoryVoice, signal?: AbortSignal) => {
     setPaintingVoiceIds((prev) => ({ ...prev, [voice.id]: true }));
+    setVoicesStartedAt((prev) => prev ?? Date.now());
     setError(null);
     try {
       const res = await fetch("/api/stories/preview-art", {
         method: "POST",
+        signal,
         headers: {
           "Content-Type": "application/json",
           ...buildProviderKeyHeaders(undefined, modelConfig.imageProvider),
@@ -1466,16 +1655,35 @@ export function NewStoryModal({
         )
       );
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setError(
         err instanceof Error ? err.message : `Could not paint ${voice.name}.`
       );
     } finally {
-      setPaintingVoiceIds((prev) => ({ ...prev, [voice.id]: false }));
+      setPaintingVoiceIds((prev) => {
+        const next = { ...prev, [voice.id]: false };
+        if (!Object.values(next).some(Boolean)) {
+          setVoicesStartedAt(undefined);
+        }
+        return next;
+      });
     }
   };
 
   const paintAllVoices = async () => {
-    await Promise.allSettled(voices.map((v) => paintSingleVoice(v)));
+    voicesAbortRef.current?.abort();
+    const controller = new AbortController();
+    voicesAbortRef.current = controller;
+    setVoicesStartedAt(Date.now());
+    try {
+      await Promise.allSettled(
+        voices.map((v) => paintSingleVoice(v, controller.signal))
+      );
+    } finally {
+      if (voicesAbortRef.current === controller) {
+        voicesAbortRef.current = null;
+      }
+    }
   };
 
   const adjustVoiceLevel = (index: number, delta: 1 | -1) => {
@@ -1615,6 +1823,8 @@ export function NewStoryModal({
     placeholder: string;
     busy: boolean;
     busyLabel: string;
+    busyStartedAt?: number;
+    onCancelBusy?: () => void;
     onSend: (text: string) => void;
     onSurprise?: () => void;
     surpriseLabel?: string;
@@ -1670,9 +1880,13 @@ export function NewStoryModal({
         )}
 
         {opts.busy ? (
-          <p className="animate-pulse font-mono text-[0.62rem] uppercase tracking-[0.14em] text-[#d9a952]">
-            {opts.busyLabel}
-          </p>
+          <LoomProgressBar
+            compact
+            label={opts.busyLabel}
+            detail={formatModelRunDetail("text")}
+            startedAt={opts.busyStartedAt}
+            onCancel={opts.onCancelBusy}
+          />
         ) : null}
 
         {opts.quickReplies.length > 0 ? (
@@ -1793,6 +2007,30 @@ export function NewStoryModal({
             </button>
           </div>
         </form>
+
+        {vibesBusy || vibeProgress ? (
+          <div className="pt-2">
+            <LoomProgressBar
+              label={vibeProgress?.label ?? "Preparing art directions…"}
+              detail={vibeProgress?.detail ?? formatModelRunDetail("text")}
+              percent={vibeProgress?.percent ?? null}
+              countLabel={
+                typeof vibeProgress?.completed === "number" &&
+                typeof vibeProgress?.total === "number"
+                  ? `${vibeProgress.completed} of ${vibeProgress.total}`
+                  : undefined
+              }
+              startedAt={vibesStartedAt}
+              onCancel={() => {
+                vibesAbortRef.current?.abort();
+                vibesAbortRef.current = null;
+                setVibesBusy(false);
+                setVibeProgress(null);
+                setVibesStartedAt(undefined);
+              }}
+            />
+          </div>
+        ) : null}
       </section>
 
       {/* 3-Plate Museum Contact Sheet */}
@@ -2142,6 +2380,22 @@ export function NewStoryModal({
                     Surprise Me
                   </button>
                 </div>
+
+                {worldBusy ? (
+                  <div className="mx-auto max-w-md pt-2 text-left">
+                    <LoomProgressBar
+                      label="Drafting 5 worlds…"
+                      detail={formatModelRunDetail("text")}
+                      startedAt={worldStartedAt}
+                      onCancel={() => {
+                        worldAbortRef.current?.abort();
+                        worldAbortRef.current = null;
+                        setWorldBusy(false);
+                        setWorldStartedAt(undefined);
+                      }}
+                    />
+                  </div>
+                ) : null}
               </form>
 
               <div className="pt-4 text-center">
@@ -2173,7 +2427,14 @@ export function NewStoryModal({
                   ? `Bend "${selectedWorld.title}", fuse two ideas, or roll 5 fresh worlds...`
                   : "Pick a world below to elaborate on it, or roll 5 new ones...",
                 busy: worldBusy,
-                busyLabel: "Shaping worlds...",
+                busyLabel: "Shaping worlds…",
+                busyStartedAt: worldStartedAt,
+                onCancelBusy: () => {
+                  worldAbortRef.current?.abort();
+                  worldAbortRef.current = null;
+                  setWorldBusy(false);
+                  setWorldStartedAt(undefined);
+                },
                 onSend: (text) => void pitchWorlds({ prompt: text, surpriseMe: false }),
                 onSurprise: () => void pitchWorlds({ prompt: "", surpriseMe: true }),
                 surpriseLabel: "5 Fresh Worlds",
@@ -2436,6 +2697,22 @@ export function NewStoryModal({
                       Surprise Me
                     </button>
                   </div>
+
+                  {characterBusy ? (
+                    <div className="mx-auto max-w-md pt-2 text-left">
+                      <LoomProgressBar
+                        label="Drafting 5 characters…"
+                        detail={formatModelRunDetail("text")}
+                        startedAt={characterStartedAt}
+                        onCancel={() => {
+                          characterAbortRef.current?.abort();
+                          characterAbortRef.current = null;
+                          setCharacterBusy(false);
+                          setCharacterStartedAt(undefined);
+                        }}
+                      />
+                    </div>
+                  ) : null}
                 </form>
 
                 <div className="pt-2 text-center">
@@ -2462,7 +2739,14 @@ export function NewStoryModal({
                     ? `Reshape "${selectedCharacter.name}", deepen their flaw, or cast 5 new strangers...`
                     : "Select a concept below to refine it, or cast 5 new ones...",
                   busy: characterBusy,
-                  busyLabel: "Casting protagonists...",
+                  busyLabel: "Casting protagonists…",
+                  busyStartedAt: characterStartedAt,
+                  onCancelBusy: () => {
+                    characterAbortRef.current?.abort();
+                    characterAbortRef.current = null;
+                    setCharacterBusy(false);
+                    setCharacterStartedAt(undefined);
+                  },
                   onSend: (text) =>
                     void pitchCharacters({ prompt: text, surpriseMe: false }),
                   onSurprise: () =>
@@ -2635,7 +2919,14 @@ export function NewStoryModal({
               placeholder:
                 "Ask the GM to tweak your hook, flaw, coat, inner voices, or cast...",
               busy: folioChatBusy,
-              busyLabel: "Updating Atelier...",
+              busyLabel: "Updating Atelier…",
+              busyStartedAt: folioStartedAt,
+              onCancelBusy: () => {
+                folioAbortRef.current?.abort();
+                folioAbortRef.current = null;
+                setFolioChatBusy(false);
+                setFolioStartedAt(undefined);
+              },
               onSend: (text) => void sendFolioMessage(text),
               fallbackText:
                 "Everything below is yours to sculpt — or ask me to tighten any detail before Turn 1.",
@@ -2755,6 +3046,24 @@ export function NewStoryModal({
                           ? "Repaint Live Look"
                           : "Paint Live Portrait"}
                     </button>
+                    {paintingKind !== null ? (
+                      <LoomProgressBar
+                        compact
+                        label={
+                          paintingKind === "protagonist"
+                            ? "Painting portrait…"
+                            : "Painting scene…"
+                        }
+                        detail={formatModelRunDetail("image")}
+                        startedAt={previewStartedAt}
+                        onCancel={() => {
+                          previewAbortRef.current?.abort();
+                          previewAbortRef.current = null;
+                          setPaintingKind(null);
+                          setPreviewStartedAt(undefined);
+                        }}
+                      />
+                    ) : null}
                     <HairlineStepper
                       compact
                       label="Auto-Repaint"
@@ -3129,6 +3438,21 @@ export function NewStoryModal({
                           </button>
                         </div>
                       </div>
+
+                      {Object.values(paintingVoiceIds).some(Boolean) ? (
+                        <LoomProgressBar
+                          compact
+                          label={`Painting voice portraits (${Object.values(paintingVoiceIds).filter(Boolean).length} active)…`}
+                          detail={formatModelRunDetail("image")}
+                          startedAt={voicesStartedAt}
+                          onCancel={() => {
+                            voicesAbortRef.current?.abort();
+                            voicesAbortRef.current = null;
+                            setPaintingVoiceIds({});
+                            setVoicesStartedAt(undefined);
+                          }}
+                        />
+                      ) : null}
 
                       <div className="divide-y divide-[#251f19]">
                         {voices.map((voice, idx) => {
@@ -3673,6 +3997,27 @@ export function NewStoryModal({
 
             {/* Persistent Atelier Footer */}
             <footer className="space-y-3 border-t border-[#2c251f] pt-4">
+              {creating ? (
+                <LoomProgressBar
+                  label={createProgress?.label ?? "Writing Turn 1 opening scene…"}
+                  detail={createProgress?.detail ?? formatModelRunDetail("text")}
+                  percent={createProgress?.percent ?? 8}
+                  countLabel={
+                    typeof createProgress?.completed === "number" &&
+                    typeof createProgress?.total === "number"
+                      ? `${createProgress.completed} of ${createProgress.total}`
+                      : undefined
+                  }
+                  startedAt={createStartedAt}
+                  onCancel={() => {
+                    createAbortRef.current?.abort();
+                    createAbortRef.current = null;
+                    setCreating(false);
+                    setCreateStartedAt(undefined);
+                    setCreateProgress(null);
+                  }}
+                />
+              ) : null}
               {error ? (
                 <p className="font-serif text-sm italic text-[#f09e90]">{error}</p>
               ) : null}

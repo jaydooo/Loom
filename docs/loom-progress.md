@@ -1,18 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 3.6 (auto-populated reasoning efforts, default models & model curation) — COMPLETE (merging to main and deploying to Vercel production)
+- Approved sprint • Sprint 3.7 (real streamed & hybrid progress bars across creation, play, and settings) — COMPLETE (merging to main and deploying to Vercel production)
 - State • COMPLETE
 - Boundary • Sprint 4A prototype remains shelved locally on `sprint-4a-decision-prototype` (`f8ce238`) — do NOT integrate 4A or start 4B until Juan asks
-- Updated • 2026-12-31 15:35 +02:00 · Antigravity
-- Working copy • `sprint-3.6-model-efforts-curation` (branched from `main` `11ab3c7`)
-- Last verified • `npm test` (82/82 pass, 1319ms across 24 suites), `tsc --noEmit` 0 errors, `next build --webpack` clean; live built-in `webview_browser` QA on `http://127.0.0.1:3195` (disposable temp dir, 0 console errors, 0 HTTP ≥ 400 across 50 requests) across desktop `1470×802` and mobile `390×844`
+- Updated • 2026-12-31 16:08 +02:00 · Antigravity
+- Working copy • `sprint-3.7-progress-indicators` (branched from `main` `f0caf07`)
+- Last verified • `npm test` (87/87 pass, 1465ms across 26 suites), `tsc --noEmit` 0 errors, `next build --webpack` clean; live built-in `webview_browser` QA on `http://127.0.0.1:3195` (disposable temp dir, 0 console errors, 0 HTTP ≥ 400) across desktop `1470×802` and mobile `390×844`
 - In progress • Pushing `main` and verifying Vercel production deploy
 - Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B); `package-lock.json` unmodified
-- Review • Live reasoning-effort auto-population for OpenRouter, Anthropic, and Refuseless + exact SDK-aligned matrices for Google/OpenAI/Anthropic/OpenRouter/Runware + free public OpenRouter catalog lookup for unknown new models + persisted Default Models summary & `Also Save as Default` toggle + `My Models` / `Choose Models` model curation checkboxes (zero SQL migrations; stored in `defaultModelConfig` JSONB & `localStorage`)
-- Checks • `npm test` (82/82 pass), `npm run lint` (0 errors), `npm run build` (clean), live `webview_browser` QA pass (all 4 checks pass; 0 overflowing elements at `390×844`)
+- Review • Reusable `<LoomProgressBar>` with live elapsed timer, model/effort label, 15s patience hint, and `Cancel` (`AbortController`) wired across World/Vibes/Character/Preview/Voices/Folio/Begin Story, active play pending choices, and Settings scanning; real streamed NDJSON milestone progress on `POST /api/stories` (backward-compatible JSON default); live `k of N` plate progress on Paint 3 Samples
+- Checks • `npm test` (87/87 pass), `npm run lint` (0 errors), `npm run build` (clean), live `webview_browser` QA pass (all checks pass; live `[role="progressbar"]` captured on Pitch 5 Worlds; `POST /api/stories` verified `application/x-ndjson; charset=utf-8` chunked; `0` overflowing elements at `390×844`)
 - Next action • Confirm Vercel production deployment READY + zero runtime errors
-- Limits • Live paid provider key scans not run against production keys; public OpenRouter catalog enrichment is unit-tested offline via mock index
+- Limits • Live paid model latency timing (>15s patience hint) not triggered on mock provider; `webview_browser` network preview does not expose raw NDJSON body lines (verified in unit test calling real `POST /api/stories` handler)
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -280,6 +280,22 @@ Durable engineering record for future development sessions. Conversational updat
   - Provider cycling (`ModelSettingsModal`, `NewStoryModal`) now lands on the user's first curated model.
 - **Verification:** `npm test` **82/82 pass** (`1318.7ms`, 6 new tests in `tests/sprint-3.6-model-efforts-curation.test.ts`), `tsc --noEmit` 0 errors, `next build --webpack` clean. Built-in `webview_browser` QA on `http://127.0.0.1:3195` passed all 4 checks (`0` console errors, `0` HTTP ≥ 400 across 50 requests, `0` overflowing elements at `390×844`).
 - **Shelved work note:** Sprint 4A decision prototype remains safely shelved on local branch `sprint-4a-decision-prototype` (`f8ce238`), untouched by `main`.
+
+---
+
+### Sprint 3.7 — Hybrid & Streamed Progress Indicators (Option A)
+
+- **Added:**
+  - `src/lib/stream-progress.ts`: NDJSON milestone stream helpers (`NDJSON_CONTENT_TYPE`, `wantsNdjsonStream`, `encodeNdjsonLine`, `readNdjsonProgressStream` with chunk-safe buffering and plain-JSON fallback).
+  - `src/components/LoomProgressBar.tsx`: Loom-styled editorial progress bar (`role="status"`, `aria-live="polite"`, `role="progressbar"` with determinate `%` or reduced-motion-safe indeterminate sweep), live 1s elapsed clock, active model/effort detail, 15s deep-reasoning reassurance note, and **Cancel** button.
+  - `tests/sprint-3.7-progress-streaming.test.ts`: 5 new tests verifying chunked mid-line NDJSON parsing, error propagation, plain JSON fallback, backward-compatible `POST /api/stories` JSON `201`, real streamed `opening → art → saving` milestones on `Accept: application/x-ndjson`, and pre-stream `400` validation.
+- **Updated:**
+  - `src/app/globals.css`: Added reduced-motion-safe `.loom-progress-indeterminate` brass/terracotta sweep animation.
+  - `src/app/api/stories/route.ts`: Shared `runCreateStory(onProgress?)` emitting real milestones (*Writing Turn 1 opening scene… → Painting opening scene & portraits (k of N)… → Saving your story…*) over `application/x-ndjson` when requested, while keeping plain JSON responses unchanged.
+  - `src/components/NewStoryModal.tsx`: Wired `<LoomProgressBar>`, live model/effort details, and `AbortController` **Cancel** across Pitch 5 Worlds, Paint 3 Samples (live `k of 3` progress), Pitch 5 Characters, Preview Portraits/Scenes, Voice Portrait painting, GM Folio chat, and streamed Begin Story (plus abort-on-close/unmount cleanup).
+  - `src/components/DialogueTranscript.tsx`: Added compact live `<LoomProgressBar>` with elapsed timer and model/effort detail when waiting on a selected choice.
+  - `src/components/ModelSettingsModal.tsx`: Added compact live `<LoomProgressBar>` when scanning API keys / refreshing text or painting models.
+- **Verification:** `npm test` **87/87 pass** (`1464.8ms`), `tsc --noEmit` 0 errors, `next build --webpack` clean. Built-in `webview_browser` QA on `http://127.0.0.1:3195` passed end-to-end creation → Turn 2 play → `390×844` mobile checks with `0` console errors, `0` HTTP ≥ 400, live `[role="progressbar"]` captured on Pitch 5 Worlds (`step_142_shot_1.png`), `POST /api/stories` returning `application/x-ndjson; charset=utf-8` chunked, and `0` horizontal overflow at `390×844`.
 
 ---
 

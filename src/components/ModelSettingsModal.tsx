@@ -42,6 +42,7 @@ import type {
   VoiceScope,
 } from "@/lib/game/types";
 import { ModalDialog } from "./ModalDialog";
+import { LoomProgressBar } from "./LoomProgressBar";
 
 export type SettingsCategory =
   | "pacing"
@@ -296,6 +297,9 @@ export function ModelSettingsModal({
   const [discoveringProviders, setDiscoveringProviders] = useState<
     Partial<Record<ApiKeyProvider, boolean>>
   >({});
+  const [scanStartedAt, setScanStartedAt] = useState<number | undefined>(
+    undefined
+  );
   const [textModelFilter, setTextModelFilter] = useState("");
   const [imageModelFilter, setImageModelFilter] = useState("");
   const [runwareSearchBusy, setRunwareSearchBusy] = useState(false);
@@ -1677,6 +1681,17 @@ export function ModelSettingsModal({
     hasAnyKeyForProvider(c.id)
   );
   const anyDiscovering = Object.keys(discoveringProviders).length > 0;
+  const scanningLabels = Object.keys(discoveringProviders)
+    .map((key) => PROVIDER_LABELS[key as ApiKeyProvider] ?? key)
+    .join(", ");
+
+  useEffect(() => {
+    if (anyDiscovering) {
+      setScanStartedAt((prev) => prev ?? Date.now());
+    } else {
+      setScanStartedAt(undefined);
+    }
+  }, [anyDiscovering]);
 
   return (
     <ModalDialog
@@ -1890,6 +1905,17 @@ export function ModelSettingsModal({
                     {anyDiscovering ? "Scanning..." : "Refresh All"}
                   </button>
                 </div>
+
+                {anyDiscovering ? (
+                  <div className="py-3">
+                    <LoomProgressBar
+                      compact
+                      label={`Scanning ${scanningLabels}…`}
+                      detail="Auto-populating models and supported effort levels"
+                      startedAt={scanStartedAt}
+                    />
+                  </div>
+                ) : null}
 
                 {KEY_PROVIDER_CONNECTIONS.map((conn) => {
                   const provider = conn.id;
@@ -2369,6 +2395,15 @@ export function ModelSettingsModal({
                         </button>
                       </div>
                     </div>
+
+                    {discoveringProviders[draft.textProvider] ? (
+                      <LoomProgressBar
+                        compact
+                        label={`Scanning ${textMeta.label}…`}
+                        detail="Auto-populating models and supported effort levels"
+                        startedAt={scanStartedAt}
+                      />
+                    ) : null}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -2949,6 +2984,15 @@ export function ModelSettingsModal({
                         </button>
                       </div>
                     </div>
+
+                    {discoveringProviders[draft.imageProvider] ? (
+                      <LoomProgressBar
+                        compact
+                        label={`Scanning ${imageMeta.label}…`}
+                        detail="Loading available painting models"
+                        startedAt={scanStartedAt}
+                      />
+                    ) : null}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
