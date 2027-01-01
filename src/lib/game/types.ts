@@ -220,7 +220,14 @@ export interface CheckRollResult {
   critical: "success" | "failure" | null;
 }
 
+export interface FailureReflection {
+  text: string;
+  /** Omitted for the protagonist's own thoughts. */
+  voiceId?: string;
+}
+
 export interface FailedWhiteCheckRecord {
+  reflection?: FailureReflection;
   failedAtTurn: number;
   statAtFail: number;
   inventoryCountAtFail: number;

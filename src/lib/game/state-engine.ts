@@ -29,6 +29,7 @@ import type {
   EquippedLoadout,
   EquippableItemMeta,
   FailedWhiteCheckRecord,
+  FailureReflection,
   GameState,
   OwnedItem,
   SessionZeroMessage,
@@ -409,6 +410,7 @@ Format and pacing rules:
 - Dialogue should contain 1–3 incisive lines spoken by specific character IDs with fitting expressions: neutral, warm, tense, shocked, amused, guarded.
 - Include 1–2 brief passive innerVoices (using ONLY exact voice IDs from this story's bespoke Inner Voices list; difficulty: Trivial | Easy | Medium | Challenging | Hard | Legendary; outcome: Success | Failure). Each voice should speak in its own distinct cadence, obsession, and emotional register tailored to this world — never default to generic RPG stats.
 - Always present 2 to 4 genuinely distinct choices (never filler!). Each choice should represent a meaningful shift in approach, risk, tone, alliance, or resource use.
+- Keep check kind, retry rules, costs of failure and locked paths private. Never append annotations about dice, odds, repeatability or future eligibility to choice labels. Set difficulty independently of whether the action can be repeated.
 - Track continuity faithfully using this story's voice stats (via statDeltas array entries), inventory items, story flags, and character relationship scores.
 - Only introduce a new character or location when the narrative truly warrants it; otherwise reuse existing characterId and locationId values so visual transitions remain instant and consistent.
 - Never repeat the exact wording of the previous scene. Advance the stakes every turn.`;
@@ -1063,16 +1065,24 @@ export function buildContinuationPrefix(
   const clueItemLines = loadout.items
     .filter((item) => item.clueTags && item.clueTags.length > 0)
     .map((item) => `- ${item.name} [clues: ${item.clueTags!.join(", ")}]`);
-  const failedObstacles = Object.keys(parentNode.stateSnapshot.failedWhiteChecks ?? {});
-  const spentObstacles = Object.keys(parentNode.stateSnapshot.spentRedChecks ?? {}).filter(
-    (k) => Boolean(parentNode.stateSnapshot.spentRedChecks?.[k])
-  );
+  // Only the original ID belongs in a generated choice. The storage prefix
+  // would otherwise be slugified into a different obstacle on the next turn.
+  const obstacleId = (key: string) => key.replace(/^obstacle::/, "");
+  const { failedWhiteChecks, spentRedChecks, ...sceneState } = parentNode.stateSnapshot;
+  const failedObstacles = Object.entries(failedWhiteChecks ?? {})
+    .map(([key, record]) => {
+      const tags = record.expectedClueTags;
+      return obstacleId(key) + (tags?.length ? ` (clue tags: ${tags.join(", ")})` : "");
+    });
+  const spentObstacles = Object.keys(spentRedChecks ?? {})
+    .filter(key => spentRedChecks?.[key])
+    .map(obstacleId);
   const obstacleLines = [
     ...(failedObstacles.length > 0
-      ? [`- Failed white checks (reopen only with new relevant clue or stat): ${failedObstacles.join(", ")}`]
+      ? [`- Failed white checks. Reuse these exact obstacleIds when new evidence, gear or skill makes a return plausible: ${failedObstacles.join("; ")}`]
       : []),
     ...(spentObstacles.length > 0
-      ? [`- Spent red checks (keep unavailable if obstacle recurs): ${spentObstacles.join(", ")}`]
+      ? [`- Spent red checks. Never offer these actions again, even reworded: ${spentObstacles.join(", ")}`]
       : []),
   ];
 
@@ -1115,8 +1125,18 @@ export function buildContinuationPrefix(
     ),
     ``,
     `CURRENT GAME STATE:`,
-    JSON.stringify(parentNode.stateSnapshot),
+    JSON.stringify(sceneState),
   ].join("\n");
+}
+
+/** Drop unusable flavor text without interrupting the scene or leaking mechanics. */
+export function readFailureReflection(value: unknown, voiceId?: string): FailureReflection | undefined {
+  if (typeof value !== "string") return;
+  const text = stripVoicePerformanceTags(value).trim();
+  if (!text || text.length > 110 || text.split(/\s+/).length > 18) return;
+  if (/[<>\[\]{}%\r\n]|[+-]\d|\b(?:2d6|stats?|modifiers?|(?:skill|red|white) checks?)\b/i.test(text)) return;
+  if (/\b(?:retr(?:y|ies)\w*|repeatable|try (?:again|later)|(?:one|another) attempt|one[- ]shot|re-?roll|roll again|unlock\w*)\b/i.test(text)) return;
+  return voiceId ? { text, voiceId } : { text };
 }
 
 export function buildContinuationPrompt(
@@ -1124,7 +1144,8 @@ export function buildContinuationPrompt(
   parentNode: StoryNode,
   choice: Choice,
   checkResult?: CheckRollResult,
-  enableSkillChecks = true
+  enableSkillChecks = true,
+  reflectionVoiceId?: string
 ): string {
   const prefix = buildContinuationPrefix(story, parentNode);
   const checkBlock = checkResult
@@ -1159,7 +1180,21 @@ export function buildContinuationPrompt(
     `- tone: ${choice.tone}`,
     choice.risk ? `- risk: ${choice.risk}` : "",
     choice.hint ? `- hint: ${choice.hint}` : "",
+    choice.check?.obstacleId ? `- persistent obstacleId: ${choice.check.obstacleId}` : "",
+    choice.check?.relevantClueTags?.length ? `- relevantClueTags: ${choice.check.relevantClueTags.join(", ")}` : "",
     ...checkBlock,
+    ...(enableSkillChecks && checkResult?.kind === "white" && !checkResult.passed
+      ? [
+          `Write failureReflection as ${reflectionVoiceId
+            ? `a quiet aside from inner voice "${reflectionVoiceId}", in its own cadence`
+            : "the protagonist's private, unspoken thought"}. Use 5–12 words in the language of this scene.`,
+          "React to this specific failed action using only something the protagonist has already perceived. Suggest what might change, without revealing a solution, inventing evidence or promising success. No speaker labels, performance tags, mechanics or instructions to retry. Do not repeat it in dialogue or innerVoices.",
+          "Offer distinct ways forward. The game keeps the failed line visible. When the player returns with new leverage, reoffer that challenge with the same obstacleId, white kind and voice.",
+        ]
+      : []),
+    ...(enableSkillChecks && checkResult?.kind === "red"
+      ? ["This action is spent. Do not offer it again, even reworded. Provide other ways forward."]
+      : []),
     ``,
     modeLine,
     `Write the immediate next beat resulting from this choice (Turn ${parentNode.depth + 2}).`,

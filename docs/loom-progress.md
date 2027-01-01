@@ -1,18 +1,18 @@
 # Loom — Technical Progress Log
 
 ## Resume here
-- Approved sprint • Sprint 3.7 (real streamed & hybrid progress bars across creation, play, and settings) — COMPLETE (merging to main and deploying to Vercel production)
-- State • COMPLETE
-- Boundary • Sprint 4A prototype remains shelved locally on `sprint-4a-decision-prototype` (`f8ce238`) — do NOT integrate 4A or start 4B until Juan asks
-- Updated • 2026-12-31 16:08 +02:00 · Antigravity
-- Working copy • `sprint-3.7-progress-indicators` (branched from `main` `f0caf07`)
-- Last verified • `npm test` (87/87 pass, 1465ms across 26 suites), `tsc --noEmit` 0 errors, `next build --webpack` clean; live built-in `webview_browser` QA on `http://127.0.0.1:3195` (disposable temp dir, 0 console errors, 0 HTTP ≥ 400) across desktop `1470×802` and mobile `390×844`
-- In progress • Pushing `main` and verifying Vercel production deploy
-- Preserve • Untracked reference docs `Loom-Autonomous.md`, `Loom-Neon-Helium.md`, `loom-critique-showcase.html`; `.loom-data/` untouched (`stories/` empty, `profiles/local-default.json` 978 B, `usage/local-default.json` 22,955 B); `package-lock.json` unmodified
-- Review • Reusable `<LoomProgressBar>` with live elapsed timer, model/effort label, 15s patience hint, and `Cancel` (`AbortController`) wired across World/Vibes/Character/Preview/Voices/Folio/Begin Story, active play pending choices, and Settings scanning; real streamed NDJSON milestone progress on `POST /api/stories` (backward-compatible JSON default); live `k of N` plate progress on Paint 3 Samples
-- Checks • `npm test` (87/87 pass), `npm run lint` (0 errors), `npm run build` (clean), live `webview_browser` QA pass (all checks pass; live `[role="progressbar"]` captured on Pitch 5 Worlds; `POST /api/stories` verified `application/x-ndjson; charset=utf-8` chunked; `0` overflowing elements at `390×844`)
-- Next action • Confirm Vercel production deployment READY + zero runtime errors
-- Limits • Live paid model latency timing (>15s patience hint) not triggered on mock provider; `webview_browser` network preview does not expose raw NDJSON body lines (verified in unit test calling real `POST /api/stories` handler)
+- Approved sprint • Sprint 4A Revised and Sprint 3.7 Cancel fix. Juan approved both for production.
+- State • Implementation complete. Release via GitHub main and Vercel.
+- Boundary • Sprint 4B remains on hold.
+- Updated • 2027-01-01 19:06 +0200 · Codex
+- Working copy • Based on main at 4f50fbc. Cancel and revised choices are separate commits.
+- Last verified • A failed choice reopened after new evidence. Cancel during artwork stopped creation and left no new story in local tests.
+- In progress • Check the latest production deployment against the GitHub main commit before resuming.
+- Preserve • Local AGENTS.md project context, reference files, real saves and lockfile.
+- Review • This release supersedes the original 4A Details and warning design.
+- Checks • 96/96 offline tests, type check, build, desktop and mobile browser review passed.
+- Next action • Wait for Juan after production verification.
+- Limits • No paid model, physical device or live cloud save test. No migration required.
 
 Durable engineering record for future development sessions. Conversational updates to the Creative Director / Product Owner remain plain-English and executive-level (~1-minute read); detailed technical state, architecture, defects, test commands, and open risks live here.
 
@@ -299,8 +299,37 @@ Durable engineering record for future development sessions. Conversational updat
 
 ---
 
-## Next Planned Task (NOT YET AUTHORIZED)
+### Sprint 3.7 follow-up — Cancel during opening artwork (local)
 
-**Sprint 4 · Improve active play (tasks 4A, 4B)** — Wait for Juan's explicit approval before starting:
-- **4A · Prototype two versions of one decision:** Compare full-width action rows vs. compact numbered dialogue list with separate detail area in a local harbor fixture before integrating the winner.
-- **4B · Improve sustained reading and the voice HUD:** Type/spacing/width controls, collapsible mobile art header, full voice names/portraits, Narrative/Immersive/Tactical disclosure settings.
+- **Reproduced** on `4f50fbc`. Aborting the real streamed POST handler during painting stopped progress messages but wrote a new story. A partial completion also left a painting on disk after the initial save guard was added.
+- **Fixed** in `src/app/api/stories/route.ts`, `src/app/api/stories/preview-art/route.ts`, `src/lib/ai/image-generator.ts` and `src/components/NewStoryModal.tsx`. Request and stream cancellation stop the opening and reach image requests, reference downloads and retries. Late results cannot replace a newer attempt. Cancel disappears at the saving milestone. Once storage begins, the write completes normally.
+- **Cleanup** in `src/lib/storage/{types,file-store,supabase-store}.ts` targets only keys uploaded for the cancelled opening after all jobs settle. Reused previews and demo artwork are excluded. Storage failures can still leave an orphan file and are logged. Completed provider usage stays in the account history without a story ID. No schema or save format change.
+- **Offline PASS** in `tests/sprint-3.7-progress-streaming.test.ts`. Three regression tests initially failed. Nine focused tests now pass, including delayed responses, reader cancellation, partial cleanup, retry, retained usage and simulated Supabase object removal. Full suite 91/91, type check, production build and whitespace checks passed.
+- **Browser PASS** on loopback with disposable local data, demo text, voice off and a delayed local image stub. At 1470×802 and 390×844, four cancellations stopped 20 requests without a new library entry. An 18-second retry reached Turn 1 and showed the 15-second hint. Final build at 390×844 cancelled at 1/5, stopped the remaining four requests, removed the completed upload and kept one usage event without a story ID. Immediate retry completed 5/5, opened Turn 1 and increased the library count from two to three. No browser errors observed. Both test servers stopped.
+- **Scope** remains local. The production dashboard showed the prior release ready and current. Private runtime log inspection was blocked by automatic review. No real saves, paid calls, migrations, commits, pushes or deployments. The compact status bars in play and model scans remain informational.
+
+---
+
+## Sprint 4A · Action rows · 2027-01-01 · PASS locally
+
+- **Decision** · Juan selected A after comparing both harbor prototypes. Full-width rows keep the warning and the roll beside their action and let long labels wrap. No prototype routes, alternate layout, test saves or review files were added to the app.
+- **Player PASS** · src/components/ChoiceList.tsx and DialogueTranscript.tsx use larger serif actions, quieter mechanics, a diamond and written One attempt warning, and separate Details buttons. One breakdown expands at a time with reduced-motion support. The first action stays reachable on short screens. src/lib/game/model-catalog.ts defaults readiness markers off and keeps existing preferences.
+- **Rules PASS** · src/lib/game/choice-details.ts reads the existing gate and saved results. src/lib/game/checks.ts exposes missing clue names without changing eligibility. At the harbor, 3 + 1 gear + 1 trust against 10 showed 83%. 3 + 1 gear against 12 showed 42%. Rewind and replay kept 3 + 6 + 4 = 13. Locked and spent actions blocked digits, checks-off rows stayed plain. Draft outcomes remained hidden.
+- **Interaction PASS** · src/components/StoryPlayer.tsx keeps number keys working from Details, with native Enter and Space. Inspected both choices without advancing. A number during Settings or before Skip had no effect. Pressing 1 then 3 during a delayed request advanced once with choice 1. On the phone layout the open and closed Details button measured 68 × 44. Browser pointer activation without hover PASS. Physical touch and a device with reduced motion enabled UNTESTED.
+- **Recovery PASS** · src/hooks/useLookaheadEngine.ts handles unreadable responses. A local fixture returned an empty 502 once, displayed safe wording and recovered via Retry on Turn 03. A separate local failure provider exposed per-row errors. Play, Stop and replay worked with a local spoken WAV while a breakdown was open. No paid synthesis, live writing or cloud storage tested.
+- **Evidence PASS** · Local review artifact Loom-4A-before-and-after.html embeds 4A-desktop-{before,after}.jpg (1470×802), 4A-phone-{before,after}.jpg (390×844), 4A-details.jpg, 4A-small.jpg (320×568 locked), 4A-landscape.jpg (844×390) and 4A-larger.jpg (125% text). Long actions and voice names wrapped. Extra tall rows need vertical scrolling. The mobile portrait, backdrop, transcript and menu layout were preserved.
+- **Offline PASS** · tests/sprint-4a-action-rows.test.ts adds three regression cases. Final npm test passed 94/94. npm run lint, npm run build and git diff --check passed. Local mock data only. No save migration. Prior Cancel changes share the working copy and progress log. Left all edits unstaged for separate review.
+- **Demo** · Open the fresh harbor link above while the local server is running. Open Details on 2 and then 3. Only 3 should remain expanded and the turn should still be 03. The local server is disposable. No production changes.
+- **Next action** · Wait for Juan. Sprint 4B remains on hold.
+
+---
+
+## Sprint 4A Revised · Thoughts after a setback · 2027-01-01 · PASS locally
+
+- **Decision** · Juan chose the compact original layout. This supersedes the earlier Details, One attempt and Try again later treatments. No advance retry information. The badge and dice now share the difficulty palette of cream for Easy, amber for Medium and red for Challenging or Hard. Text preserves each exact difficulty, voice and odds. Readiness markers default off.
+- **Player** · ChoiceList, DialogueTranscript and DiceRollOverlay keep the action first and the transcript and portrait in place. getDecisionRows in checks.ts supplies the same order to clicks and number keys. Spent actions disappear. Only the just-failed repeatable action can leave a dim, noninteractive memory if the scene offers different choices. Returning locked actions use their saved line. New evidence, gear or skill still works through the existing rules. Saved Chronicle branches replay the recorded outcome.
+- **Writing** · story-generator.ts requests a short failureReflection in the existing scene call only on failed repeatable rolls. A stable hash of parent and choice picks the check voice about one time in four when voices are enabled. Otherwise the requested text is a private thought. Optional reflection text and speaker live on the failed check record. Existing saves need no migration. If the line is missing or filtered, the choice may appear dim without a line. Turning voices off hides a saved voice aside. The prompt carries the original obstacle ID and clue tags. An earlier test caught a second copy of storage keys in the prompt and passed after the redundant state was removed. A persistent spent ID stays spent even if a later check changes kind. An unrelated or newly invented ID cannot be matched reliably.
+- **Offline PASS** · npm test 96/96, npm run lint, npm run build and git diff --check. tests/sprint-4a-action-rows.test.ts exercises both reflection modes through a stubbed writer, one call per scene, serialization, null and invalid lines, branch isolation, returning actions, reroll prevention and shortcuts. tests/sprint-3b-rules.test.ts now expects numbers to match visible rows after removal.
+- **Browser PASS** · Disposable harbor scenes with seeded results in the built player. Maren at 83% failed. The dim thought survived key 2 and reload. Ledger at 92% reopened Maren at 97%, cleared the thought and a pointer selection succeeded. Inland Echo spoke the alternative line on a phone and retained it on reload. With voices off the thought remained. A missed skiff at 42% was absent immediately and after the ledger. The next visible action moved to 1. Checks off hid badges. Long voice and action fit 320px horizontally. An invalid 6700ms mock delay produced a validation error. With 4700ms, rapid 1 and 2 showed one wait and advanced only via 1.
+- **Review** · Loom-4A-Revised-Review.html outside Git embeds the same scene before and after at 1470×802 and 390×844 plus 4AR-thought and 4AR-voice captures and close-ups. Both demo links above opened on Turn 03. Choose “Maren, move your hand.” and then look for the harbor ledger. Each demo uses a disposable local save and scripted writing. The server is temporary.
+- **Limits** · No paid model, live cloud save or physical touch device verified. Writing quality under live generation remains untested. No push or deployment. Preserved the separate Cancel work. Wait for Juan.

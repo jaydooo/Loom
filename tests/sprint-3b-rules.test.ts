@@ -951,8 +951,8 @@ describe("Sprint 3B — Unified rules gate, hotkey bypass & server/store duplica
     const open = { enableSkillChecks: true, hasHiddenBeats: false, modalOpen: false, busy: false };
     assert.equal(resolveChoiceHotkey(story, root, "1", open), null); // locked white
     assert.equal(resolveChoiceHotkey(story, root, "2", open), "persuade-kestrel"); // allowed
-    assert.equal(resolveChoiceHotkey(story, root, "3", open), null); // spent red
-    assert.equal(resolveChoiceHotkey(story, root, "4", open), "quiet-listen"); // no-roll allowed
+    assert.equal(resolveChoiceHotkey(story, root, "3", open), "quiet-listen"); // spent skiff hidden
+    assert.equal(resolveChoiceHotkey(story, root, "4", open), null); // only three visible rows
     assert.equal(resolveChoiceHotkey(story, root, "2", { ...open, modalOpen: true }), null);
     assert.equal(resolveChoiceHotkey(story, root, "2", { ...open, busy: true }), null);
     assert.equal(resolveChoiceHotkey(story, root, "2", { ...open, hasHiddenBeats: true }), null);

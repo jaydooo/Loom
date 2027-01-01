@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { difficultyColors } from "@/lib/game/choice-details";
 import { getVoiceMeta } from "@/lib/game/voices";
 import type { CheckRollResult, StoryVoice } from "@/lib/game/types";
 
@@ -46,19 +47,15 @@ const PIP_POSITIONS: Record<number, Array<[number, number]>> = {
 
 function DieFace({
   value,
-  kind,
+  difficulty,
   rolling,
 }: {
   value: number;
-  kind: "white" | "red";
+  difficulty: CheckRollResult["difficultyLabel"];
   rolling: boolean;
 }) {
   const pips = PIP_POSITIONS[value] ?? PIP_POSITIONS[1];
-  const isRed = kind === "red";
-  const bg = isRed ? "#4f1512" : "#e6dcc8";
-  const bevel = isRed ? "#8a2922" : "#fffaf0";
-  const stroke = isRed ? "#e06256" : "#4d453b";
-  const pipFill = isRed ? "#fceae7" : "#181512";
+  const { face: bg, edge: stroke, ink: pipFill } = difficultyColors[difficulty];
 
   return (
     <svg
@@ -87,7 +84,7 @@ function DieFace({
         height="38"
         rx="4"
         fill="none"
-        stroke={bevel}
+        stroke={pipFill}
         strokeWidth="1"
         opacity="0.32"
       />
@@ -156,7 +153,7 @@ export function DiceRollOverlay({
   }, [result]);
 
   const attr = getVoiceMeta(voices, result.stat);
-  const isRed = result.kind === "red";
+  const color = difficultyColors[result.difficultyLabel];
   const outcomeLabel =
     result.critical === "success"
       ? "Critical Success"
@@ -170,17 +167,12 @@ export function DiceRollOverlay({
     <button
       type="button"
       onClick={finishOnce}
-      className={`loom-canvas-paper loom-beat-enter loom-cut-corner w-full border-2 p-4 text-left shadow-[0_18px_40px_rgba(0,0,0,0.72),inset_0_0_0_1px_rgba(235,224,200,0.14)] ${
-        isRed ? "border-[#b83d32]" : "border-[#b5aa94]"
-      }`}
+      style={{ borderColor: color.edge }}
+      className="loom-canvas-paper loom-beat-enter loom-cut-corner w-full border-2 p-4 text-left shadow-[0_18px_40px_rgba(0,0,0,0.72)]"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#2e2923] pb-2">
         <div className="font-display text-sm font-semibold uppercase tracking-[0.14em]">
           <span style={{ color: attr.hex }}>{attr.label}</span>
-          <span className="mx-1.5 text-[#8c8579]">&mdash;</span>
-          <span className={isRed ? "text-[#e87970]" : "text-[#e6dcc8]"}>
-            {isRed ? "Red Check" : "White Check"}
-          </span>
         </div>
         <span className="font-mono text-[0.7rem] uppercase tracking-[0.1em] text-[#a99e90]">
           {result.difficultyLabel} ({result.difficulty}) · {result.oddsPercent}%
@@ -189,8 +181,8 @@ export function DiceRollOverlay({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <DieFace value={displayDice[0]} kind={result.kind} rolling={!settled} />
-          <DieFace value={displayDice[1]} kind={result.kind} rolling={!settled} />
+          <DieFace value={displayDice[0]} difficulty={result.difficultyLabel} rolling={!settled} />
+          <DieFace value={displayDice[1]} difficulty={result.difficultyLabel} rolling={!settled} />
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col items-end gap-2">

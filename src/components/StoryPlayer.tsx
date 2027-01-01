@@ -790,14 +790,14 @@ export function StoryPlayer({ storyId }: StoryPlayerProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.tagName === "BUTTON")
+        event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        target?.isContentEditable || target?.matches("input, textarea, select")
       ) {
         return;
       }
+      // Keep native Enter/Space on buttons while allowing numbered choices.
+      if (target?.closest("button") && !/^[1-9]$/.test(event.key)) return;
+      if (event.repeat && /^[1-9]$/.test(event.key)) return;
       if (hasHiddenBeats && (event.key === " " || event.key === "Enter")) {
         event.preventDefault();
         advanceBeat();

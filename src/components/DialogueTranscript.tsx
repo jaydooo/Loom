@@ -7,7 +7,7 @@ import {
   formatReasoningEffortLabel,
   resolveEffectiveReasoningEffort,
 } from "@/lib/ai/reasoning-options";
-import { evaluateChoiceAction } from "@/lib/game/checks";
+import { ChoiceList } from "./ChoiceList";
 import { stripVoicePerformanceTags } from "@/lib/ai/voice-markup";
 import { getTextProviderMeta } from "@/lib/game/model-catalog";
 import {
@@ -15,10 +15,8 @@ import {
   pickDemoVoicePortrait,
   resolveStoryVoices,
 } from "@/lib/game/voices";
-import { isNodeCommitted } from "@/lib/game/world-lineage";
 import type {
   CheckRollResult,
-  Choice,
   InnerVoiceLine,
   Story,
   StoryNode,
@@ -57,44 +55,6 @@ export function buildOrderedBeats(
     }
   }
   return beats;
-}
-
-function MiniDiceIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="13"
-      height="13"
-      aria-hidden="true"
-      className={className}
-    >
-      <rect
-        x="1"
-        y="3"
-        width="8"
-        height="8"
-        rx="1.4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        transform="rotate(-10 5 7)"
-      />
-      <circle cx="4.8" cy="7" r="1.1" fill="currentColor" />
-      <rect
-        x="7"
-        y="5.5"
-        width="8"
-        height="8"
-        rx="1.4"
-        fill="currentColor"
-        opacity="0.18"
-        stroke="currentColor"
-        strokeWidth="1.4"
-      />
-      <circle cx="9.6" cy="8.1" r="0.95" fill="currentColor" />
-      <circle cx="12.4" cy="10.9" r="0.95" fill="currentColor" />
-    </svg>
-  );
 }
 
 function RollReceipt({
@@ -231,6 +191,7 @@ export function DialogueTranscript({
   loadingBeatKey,
   onTogglePlayBeat,
 }: DialogueTranscriptProps) {
+  const choicesRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const [pendingStartedAt, setPendingStartedAt] = useState<number | undefined>(
     undefined
@@ -273,24 +234,17 @@ export function DialogueTranscript({
     const prefersReduced =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    endRef.current?.scrollIntoView({
+    // On short screens start at the first action instead of skipping past it.
+    const choices = choicesRef.current;
+    const viewport = choices?.closest(".loom-scroll");
+    const listOverflows = choices && viewport && choices.offsetHeight > viewport.clientHeight;
+    (listOverflows ? choices : endRef.current)?.scrollIntoView({
       behavior: prefersReduced ? "auto" : "smooth",
-      block: "end",
+      block: listOverflows ? "start" : "end",
     });
   }, [currentNode.id, effectiveReveal, rollingCheck]);
 
   const pastNodes = lineageNodes.slice(0, -1);
-  const committedChildByChoiceId = new Map<string, StoryNode>();
-  for (const node of Object.values(story.nodes)) {
-    if (
-      node.parentNodeId === currentNode.id &&
-      node.fromChoiceId &&
-      isNodeCommitted(story, node)
-    ) {
-      committedChildByChoiceId.set(node.fromChoiceId, node);
-    }
-  }
-
   const storyVoices = useMemo(() => resolveStoryVoices(story), [story]);
   const continueBg =
     enableSkillChecks && nextBeat?.kind === "voice"
@@ -578,168 +532,22 @@ export function DialogueTranscript({
               onComplete={onFinishRoll}
             />
           ) : (
-            <div className="loom-beat-enter space-y-1.5">
-              <div className="loom-tape-rule pb-2" aria-hidden="true">
-                <span className="h-1.5 w-1.5 rotate-45 bg-[#8e3226]" />
+            <div ref={choicesRef} className="loom-beat-enter">
+              <div className="loom-tape-rule pb-3.5" aria-hidden="true">
+                <span className="size-1.5 rotate-45 bg-[#8e3226]" />
               </div>
-
-              {currentNode.choices.map((choice: Choice, idx: number) => {
-                const branch = branchMap[choice.id] ?? { status: "idle" as const };
-                const isPending = pendingChoiceId === choice.id;
-                const savedChild = committedChildByChoiceId.get(choice.id);
-                const isVisited = Boolean(savedChild);
-
-                const actionGate = evaluateChoiceAction(
-                  story,
-                  currentNode,
-                  choice.id,
-                  enableSkillChecks
-                );
-                const presentation = actionGate.presentation;
-                const check = presentation?.check ?? null;
-                const locked = presentation?.locked ?? false;
-                const spent = presentation?.spent ?? false;
-                const modifiers = presentation?.modifiers ?? [];
-                const statVal = presentation?.statValue ?? 0;
-                const odds = presentation?.oddsPercent ?? null;
-                const checkMeta = check
-                  ? getVoiceMeta(storyVoices, check.stat)
-                  : null;
-                const savedRoll = savedChild?.checkResult;
-                const breakdownTitle = savedChild
-                  ? savedRoll && enableSkillChecks
-                    ? `Revisiting saved outcome (${savedRoll.passed ? "Passed" : "Failed"} · ${savedRoll.oddsPercent}% when attempted)`
-                    : "Revisiting saved scene"
-                  : check && checkMeta
-                    ? [
-                        `${checkMeta.label} +${statVal}`,
-                        ...modifiers.map(
-                          (m) =>
-                            `${m.label} ${m.delta >= 0 ? `+${m.delta}` : m.delta}`
-                        ),
-                        `vs ${check.difficulty} (${odds}%)`,
-                      ].join(" · ")
-                    : undefined;
-
-                const isRedCheck = check?.kind === "red";
-                const disabled =
-                  !actionGate.allowed ||
-                  (pendingChoiceId !== null && !isPending);
-
-                return (
-                  <div key={choice.id}>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      title={breakdownTitle}
-                      onClick={() => onSelectChoice(choice.id)}
-                      className={`loom-brush-hover group flex min-h-[42px] w-full items-start gap-2 py-2 pr-2 pl-2.5 text-left font-serif text-[0.92rem] leading-[1.48] focus-visible:outline-none disabled:cursor-not-allowed ${
-                        !isVisited && (locked || spent)
-                          ? "text-[#6d655b] opacity-75"
-                          : isPending
-                            ? "bg-[#241815] text-[#f5f0e5]"
-                            : isVisited
-                              ? "text-[#80786d] hover:text-[#ebe3d4]"
-                              : "text-[#d96d4f] hover:text-[#f8f3e8]"
-                      }`}
-                    >
-                      <span className="shrink-0 font-display text-[0.9rem] font-semibold tabular-nums leading-[1.55] opacity-90">
-                        {idx + 1}.
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        {isVisited ? (
-                          <span className="mr-2 inline-flex items-center gap-1 border border-[#544c44] bg-[#161412]/80 px-1.5 py-0.5 align-baseline font-display text-[0.7rem] font-semibold uppercase tracking-[0.1em] text-[#b8ae9c]">
-                            {enableSkillChecks && savedRoll
-                              ? `Saved · ${savedRoll.passed ? "Passed" : "Failed"}`
-                              : "Visited"}
-                          </span>
-                        ) : check && checkMeta ? (
-                          locked || spent ? (
-                            <span className="mr-2 inline-flex items-center gap-1 border border-dashed border-[#544c44] bg-[#161412]/70 px-1.5 py-0.5 align-baseline font-display text-[0.7rem] font-semibold uppercase tracking-[0.1em] text-[#80786e]">
-                              <MiniDiceIcon className="opacity-70" />
-                              {checkMeta.label} ·{" "}
-                              {spent ? "Spent" : "Locked"}
-                            </span>
-                          ) : (
-                            <span
-                              className={`loom-cut-corner-sm mr-2 inline-flex items-center overflow-hidden align-baseline font-display text-[0.72rem] font-semibold uppercase tracking-[0.09em] shadow-[0_3px_10px_rgba(0,0,0,0.42)] ${
-                                isRedCheck
-                                  ? "border border-[#d6574c] bg-[#7a211b] text-[#fceae7]"
-                                  : "border border-[#b5aa94] bg-[#e2d8c5] text-[#171411]"
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5">
-                                <MiniDiceIcon />
-                                <span>
-                                  {checkMeta.label} ·{" "}
-                                  {check.difficultyLabel}
-                                </span>
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 font-mono text-[0.68rem] font-semibold ${
-                                  isRedCheck
-                                    ? "bg-[#2b0b09] text-[#f9d5d0]"
-                                    : "bg-[#1b1815] text-[#f0e9db]"
-                                }`}
-                              >
-                                {odds}%
-                              </span>
-                            </span>
-                          )
-                        ) : null}
-                        <span>{choice.label}</span>
-                        {!isVisited && locked ? (
-                          <span className="ml-1.5 font-mono text-[0.66rem] uppercase tracking-[0.08em] text-[#80786d]">
-                            ({actionGate.unlockHint ?? "new clue or +stat unlocks"})
-                          </span>
-                        ) : null}
-                        {isPending ? (
-                          <span className="ml-2 font-mono text-[0.66rem] uppercase tracking-[0.1em] text-[#d9a952]">
-                            waiting...
-                          </span>
-                        ) : null}
-                      </span>
-
-                      {showLookaheadPips && (isVisited || (!locked && !spent)) ? (
-                        <span
-                          title={
-                            branch.status === "ready"
-                              ? "Branch pre-generated (instant)"
-                              : branch.status === "generating"
-                                ? "Pre-generating branch..."
-                                : branch.status === "error"
-                                  ? branch.error || "Generation failed"
-                                  : "Idle"
-                          }
-                          aria-hidden="true"
-                          className={`mt-2 h-[6px] w-[6px] shrink-0 rotate-45 transition-colors ${
-                            branch.status === "ready"
-                              ? "bg-[#8aa670]"
-                              : branch.status === "generating"
-                                ? "loom-dot-pulse bg-[#d9a952]"
-                                : branch.status === "error"
-                                  ? "bg-[#d05147]"
-                                  : "bg-[#3c362f]"
-                          }`}
-                        />
-                      ) : null}
-                    </button>
-
-                    {branch.status === "error" && !locked && !spent ? (
-                      <div className="flex items-center gap-2 pl-6 font-mono text-[0.7rem] text-[#e06a61]">
-                        <span className="truncate">{branch.error}</span>
-                        <button
-                          type="button"
-                          onClick={() => onRetryChoice(choice.id)}
-                          className="shrink-0 underline hover:text-[#f5f0e5]"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
+              <ChoiceList
+                key={currentNode.id}
+                story={story}
+                node={currentNode}
+                branchMap={branchMap}
+                pendingChoiceId={pendingChoiceId}
+                onSelectChoice={onSelectChoice}
+                onRetryChoice={onRetryChoice}
+                enableSkillChecks={enableSkillChecks}
+                enableInnerVoices={enableInnerVoices}
+                showLookaheadPips={showLookaheadPips}
+              />
 
               {pendingChoiceId ? (
                 <div className="pt-2">

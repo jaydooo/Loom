@@ -4,6 +4,7 @@ import {
   buildFailedWhiteCheckRecord,
   getCheckKey,
   getEffectiveCheck,
+  reflectionVoice,
 } from "../game/checks";
 import {
   DEFAULT_ITEM_CATALOG,
@@ -1997,7 +1998,8 @@ export async function buildMockContinuation(
   latencyMs: number,
   abortSignal?: AbortSignal,
   checkResult?: CheckRollResult,
-  enableSkillChecks = true
+  enableSkillChecks = true,
+  enableInnerVoices = story.modelConfig.enableInnerVoices
 ): Promise<MockBranchResult> {
   const seed = hash(`${story.id}:${parentNode.id}:${choice.id}`);
   const jitter = (seed % 450) - 180;
@@ -2330,6 +2332,7 @@ export async function buildMockContinuation(
 
   const checkKey = getCheckKey(parentNode.id, choice);
   const effectiveCheck = getEffectiveCheck(choice, voices, enableSkillChecks);
+  const voiceId = reflectionVoice(parentNode.id, choice.id, checkResult, enableInnerVoices);
   const checkOutcome = checkResult
     ? {
         checkKey,
@@ -2347,7 +2350,15 @@ export async function buildMockContinuation(
                 choice,
                 effectiveCheck,
                 nextTurn,
-                voices
+                voices,
+                {
+                  text: isCriticalFailure
+                    ? "Something under the pier answered that sound."
+                    : voiceId
+                      ? "They knew the question before you opened your mouth."
+                      : "A little proof might loosen a tongue.",
+                  ...(voiceId ? { voiceId } : {}),
+                }
               ),
             }
           : {}),

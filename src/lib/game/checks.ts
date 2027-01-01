@@ -17,6 +17,7 @@ import type {
   Choice,
   ChoiceCheck,
   FailedWhiteCheckRecord,
+  FailureReflection,
   GameState,
   OwnedItem,
   Story,
@@ -189,7 +190,8 @@ export function buildFailedWhiteCheckRecord(
   choice: Choice,
   check: ChoiceCheck,
   nextTurn: number,
-  voices?: StoryVoice[]
+  voices?: StoryVoice[],
+  reflection?: FailureReflection
 ): FailedWhiteCheckRecord {
   const roster = voices && voices.length > 0 ? voices : resolveStoryVoices(story);
   const state = parentNode.stateSnapshot;
@@ -215,6 +217,7 @@ export function buildFailedWhiteCheckRecord(
     .sort();
 
   return {
+    ...(reflection ? { reflection } : {}),
     rulesVersion: 2,
     failedAtTurn: nextTurn,
     attemptCount: (prevRecord?.attemptCount ?? 0) + 1,
@@ -552,6 +555,7 @@ export function getChoiceCheckPresentation(
 }
 
 export interface ChoiceActionGate {
+  reflection?: FailureReflection;
   allowed: boolean;
   isRevisit: boolean;
   blockReason: "not_found" | "locked_white_check" | "spent_red_check" | null;
@@ -671,6 +675,7 @@ export function evaluateChoiceAction(
       isRevisit: false,
       blockReason: "locked_white_check",
       unlockHint: whiteStatus.unlockHint,
+      reflection: whiteStatus.record?.reflection,
       targetCharacterId,
       relevantClueTags,
       presentation,
@@ -686,6 +691,55 @@ export function evaluateChoiceAction(
     relevantClueTags,
     presentation,
   };
+}
+
+// Keep the speaker stable when regenerating the same branch. The die result
+// and the player's odds have no bearing on whose voice is heard.
+export function reflectionVoice(
+  parentId: string,
+  choiceId: string,
+  result: CheckRollResult | undefined,
+  voicesEnabled: boolean
+): string | undefined {
+  if (!voicesEnabled || !result || result.passed || result.kind !== "white") return;
+  return fnv1a32(`reflection|${parentId}|${choiceId}`) % 4 === 0 ? result.stat : undefined;
+}
+
+export interface DecisionRow {
+  choice: Choice;
+  /** A recollection of a failed action may have no playable branch in this scene. */
+  gate: ChoiceActionGate | null;
+  reflection?: FailureReflection;
+}
+
+/** Shared display order for clicks and numbered shortcuts. Never create a playable branch here. */
+export function getDecisionRows(story: Story, node: StoryNode, checksEnabled: boolean) {
+  const rows: DecisionRow[] = [];
+  for (const choice of node.choices) {
+    const gate = evaluateChoiceAction(story, node, choice.id, checksEnabled);
+    if (gate.blockReason !== "spent_red_check") {
+      rows.push({ choice, gate, reflection: gate.reflection });
+    }
+  }
+
+  // A continuation usually offers entirely new actions. Keep the just-failed
+  // line dimmed for this beat even when the writer hasn't repeated it.
+  const result = node.checkResult;
+  if (!checksEnabled || !result || result.passed || result.kind !== "white") return rows;
+  const parent = node.parentNodeId && story.nodes[node.parentNodeId];
+  if (!parent) return rows;
+  const index = parent.choices.findIndex(c => c.id === node.fromChoiceId);
+  const previous = parent.choices[index];
+  if (!previous) return rows;
+  const key = getCheckKey(parent.id, previous);
+  if (rows.some(row => row.gate?.presentation?.checkKey === key)) return rows;
+  const check = getEffectiveCheck(previous, resolveStoryVoices(story), true);
+  if (!check) return rows;
+  const status = evaluateWhiteCheckStatus(story, node.stateSnapshot, key, check);
+  if (status.locked) {
+    rows.splice(index, 0, { choice: previous, gate: null, reflection: status.record?.reflection });
+  }
+  return rows;
 }
 
 /**
@@ -712,15 +766,8 @@ export function resolveChoiceHotkey(
     return null;
   }
   const index = Number(key) - 1;
-  const choice = currentNode.choices[index];
-  if (!choice) return null;
-  const gate = evaluateChoiceAction(
-    story,
-    currentNode,
-    choice.id,
-    options.enableSkillChecks
-  );
-  return gate.allowed ? choice.id : null;
+  const row = getDecisionRows(story, currentNode, options.enableSkillChecks)[index];
+  return row?.gate?.allowed ? row.choice.id : null;
 }
 
 export function isCachedBranchStaleForChecksMode(
@@ -934,7 +981,8 @@ export function isRedCheckSpent(
   check: ChoiceCheck,
   legacyFallbackKey?: string
 ): boolean {
-  if (check.kind !== "red") return false;
+  // A writer can misclassify a returning obstacle. Its recorded outcome wins.
+  if (check.kind !== "red" && !checkKey.startsWith("obstacle::")) return false;
   return Boolean(
     state.spentRedChecks?.[checkKey] ||
       (legacyFallbackKey ? state.spentRedChecks?.[legacyFallbackKey] : false)

@@ -210,12 +210,12 @@ export function useLookaheadEngine({
             signal: controller.signal,
           });
 
-          const data = (await response.json()) as PrefetchPayload;
-          if (!response.ok || !data.nodeId) {
-            if (response.status === 409 && data.code === "stale_draft_revision") {
+          const data = (await response.json()) as PrefetchPayload | null;
+          if (!response.ok || !data?.nodeId) {
+            if (response.status === 409 && data?.code === "stale_draft_revision") {
               return null;
             }
-            throw new Error(data.error || `Request failed (${response.status})`);
+            throw new Error(data?.error || "Could not prepare this choice.");
           }
 
           const durationMs = Math.round(performance.now() - startedAt);
@@ -264,8 +264,9 @@ export function useLookaheadEngine({
             return null;
           }
 
-          const message =
-            err instanceof Error ? err.message : "Failed to generate branch.";
+          const message = err instanceof SyntaxError
+            ? "The next scene didn’t come through. Try again."
+            : err instanceof Error ? err.message : "Could not prepare this choice.";
           setBranchMap((prev) => ({
             ...prev,
             [choiceId]: {

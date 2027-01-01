@@ -1107,7 +1107,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   enableInnerVoices: true,
   enableSkillChecks: true,
   stepReveal: true,
-  showLookaheadPips: true,
+  showLookaheadPips: false,
   mockLatencyMs: 900,
   enableVoiceNarration: false,
   voiceProvider: "off",

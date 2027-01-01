@@ -314,6 +314,13 @@ export const NextBeatSchema = z.object({
   newVoices: z.array(LLMStoryVoiceSchema).describe("Optional newly awakened inner voice if a dramatic psychological shift occurs (almost always empty array; at most 1)."),
 });
 
+// Only requested on a failed repeatable roll. The game supplies the speaker.
+export const FailedCheckBeatSchema = NextBeatSchema.extend({
+  failureReflection: z.string().nullable().describe(
+    "One short, in-character thought grounded in this setback, without attribution or markup. Null if there is nothing natural to add."
+  ),
+});
+
 export const StartingRelationshipSchema = z.enum([
   "devoted",
   "ally",

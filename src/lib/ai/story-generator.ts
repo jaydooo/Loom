@@ -6,6 +6,7 @@ import {
   buildFailedWhiteCheckRecord,
   getCheckKey,
   getEffectiveCheck,
+  reflectionVoice,
 } from "../game/checks";
 import {
   DEFAULT_ITEM_CATALOG,
@@ -25,6 +26,7 @@ import {
   LLMSessionZeroReplySchema,
   LLMWorldPitchReplySchema,
   NextBeatSchema,
+  FailedCheckBeatSchema,
   OpeningBeatSchema,
   type LLMStatePatchInput,
 } from "../game/schema";
@@ -36,6 +38,7 @@ import {
   buildBlueprintPrompt,
   buildCharacterPitchPrompt,
   buildContinuationPrompt,
+  readFailureReflection,
   buildOpeningPrompt,
   buildSessionZeroPrompt,
   buildWorldPitchPrompt,
@@ -1991,7 +1994,8 @@ export async function generateBeat(
       modelConfig.mockLatencyMs,
       abortSignal,
       checkResult,
-      enableSkillChecks
+      enableSkillChecks,
+      modelConfig.enableInnerVoices
     );
   }
 
@@ -2009,6 +2013,8 @@ export async function generateBeat(
     .filter(Boolean)
     .join("\n\n");
 
+  const needsReflection = enableSkillChecks && checkResult?.kind === "white" && !checkResult.passed;
+  const speaker = reflectionVoice(parentNode.id, choice.id, checkResult, modelConfig.enableInnerVoices);
   const { data, usage } = await generateStructuredWithFallback({
     model,
     provider: modelConfig.textProvider,
@@ -2022,9 +2028,10 @@ export async function generateBeat(
       parentNode,
       choice,
       checkResult,
-      enableSkillChecks
+      enableSkillChecks,
+      speaker
     ),
-    schema: NextBeatSchema,
+    schema: needsReflection ? FailedCheckBeatSchema : NextBeatSchema,
     abortSignal,
   });
 
@@ -2084,7 +2091,10 @@ export async function generateBeat(
                 choice,
                 effectiveCheck,
                 nextDepth + 1,
-                allVoices
+                allVoices,
+                "failureReflection" in data
+                  ? readFailureReflection(data.failureReflection, speaker)
+                  : undefined
               ),
             }
           : {}),
