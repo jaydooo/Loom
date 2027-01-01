@@ -120,6 +120,7 @@ export async function POST(request: Request) {
         }
       }
       url = await generateAndStoreAsset({
+        signal: request.signal,
         store,
         storyId: previewBucketId,
         storyTitle: title || genre,
@@ -144,6 +145,7 @@ export async function POST(request: Request) {
         );
       }
       url = await generateAndStoreAsset({
+        signal: request.signal,
         store,
         storyId: previewBucketId,
         storyTitle: title || genre,
@@ -181,6 +183,7 @@ export async function POST(request: Request) {
         moodColor: location?.moodColor?.trim() || "#d9a952",
       };
       url = await generateAndStoreAsset({
+        signal: request.signal,
         store,
         storyId: previewBucketId,
         storyTitle: title || genre,

@@ -43,6 +43,10 @@ import type { ProfilePatch, StoryStore } from "./types";
 
 const ASSET_BUCKET = "loom-assets";
 
+function safeAssetName(key: string): string {
+  return key.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
 interface StoryRow {
   id: string;
   user_id?: string | null;
@@ -1079,13 +1083,19 @@ export class SupabaseStoryStore implements StoryStore {
     }
   }
 
+  async discardOpeningAssets(storyId: string, keys: string[]): Promise<void> {
+    const paths = keys.map((key) => `${storyId}/${safeAssetName(key)}`);
+    const { error } = await this.client.storage.from(ASSET_BUCKET).remove(paths);
+    if (error) throw new Error(`Opening artwork cleanup failed: ${error.message}`);
+  }
+
   async saveAsset(
     storyId: string,
     key: string,
     buffer: Buffer,
     contentType: string
   ): Promise<string> {
-    const safeKey = key.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeKey = safeAssetName(key);
     const storagePath = `${storyId}/${safeKey}`;
 
     const { error } = await this.client.storage

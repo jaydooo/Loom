@@ -27,6 +27,7 @@ import {
   type StreamProgressPayload,
 } from "@/lib/stream-progress";
 import { getStoryStore } from "@/lib/storage";
+import type { StoryStore } from "@/lib/storage/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -114,9 +115,13 @@ export async function POST(request: Request) {
       ? profile?.apiKeys[modelConfig.imageProvider]
       : undefined);
 
+  // A stopped response reader can cancel the stream independently of the request.
+  const streamAbort = new AbortController();
+  const signal = AbortSignal.any([request.signal, streamAbort.signal]);
   const runCreateStory = async (
     onProgress?: (event: StreamProgressPayload) => void
   ): Promise<Story> => {
+    signal.throwIfAborted();
     onProgress?.({
       step: "opening",
       percent: 12,
@@ -140,8 +145,9 @@ export async function POST(request: Request) {
       },
       modelConfig,
       textKeyOverride,
-      request.signal
+      signal
     );
+    signal.throwIfAborted();
 
     const storyId = `story-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
@@ -162,6 +168,16 @@ export async function POST(request: Request) {
       exactCostUsd?: number;
     }> = [];
 
+    // Track only uploads made by this opening, never reused previews or demo art.
+    const uploadedKeys: string[] = [];
+    const openingStore: Pick<StoryStore, "saveAsset"> = {
+      async saveAsset(id, key, bytes, contentType) {
+        const url = await store.saveAsset(id, key, bytes, contentType);
+        if (!url.startsWith("data:")) uploadedKeys.push(key);
+        return url;
+      },
+    };
+
     // Generate initial backdrop & speaker portrait in parallel (non-fatal if image provider fails).
     // Reuse pre-painted creator preview URLs verbatim so the user never pays twice.
     const rawAssetTasks: Array<() => Promise<void>> = [];
@@ -171,7 +187,8 @@ export async function POST(request: Request) {
       } else {
         rawAssetTasks.push(() =>
           generateAndStoreAsset({
-            store,
+            signal,
+            store: openingStore,
             storyId,
             artStyle,
             kind: "location",
@@ -187,6 +204,7 @@ export async function POST(request: Request) {
               startLoc.imageUrl = url;
             })
             .catch((err) => {
+              if (signal.aborted) return;
               console.warn("Opening location art skipped:", err);
             })
         );
@@ -196,7 +214,8 @@ export async function POST(request: Request) {
     if (firstChar) {
       rawAssetTasks.push(() =>
         generateAndStoreAsset({
-          store,
+          signal,
+          store: openingStore,
           storyId,
           artStyle,
           kind: "portrait",
@@ -212,6 +231,7 @@ export async function POST(request: Request) {
             firstChar.portraits[firstExpr] = url;
           })
           .catch((err) => {
+            if (signal.aborted) return;
             console.warn("Opening character portrait skipped:", err);
           })
       );
@@ -259,7 +279,8 @@ export async function POST(request: Request) {
     } else {
       rawAssetTasks.push(() =>
         generateAndStoreAsset({
-          store,
+          signal,
+          store: openingStore,
           storyId,
           storyTitle: title,
           artStyle,
@@ -284,6 +305,7 @@ export async function POST(request: Request) {
             };
           })
           .catch((err) => {
+            if (signal.aborted) return;
             console.warn("Opening protagonist portrait skipped:", err);
           })
       );
@@ -320,7 +342,8 @@ export async function POST(request: Request) {
       if (!speakingVoiceIds.has(voice.id) || voice.portraitUrl) continue;
       rawAssetTasks.push(() =>
         generateAndStoreAsset({
-          store,
+          signal,
+          store: openingStore,
           storyId,
           storyTitle: title,
           storyGenre: genre,
@@ -338,6 +361,7 @@ export async function POST(request: Request) {
             voice.portraitUrl = url;
           })
           .catch((err) => {
+            if (signal.aborted) return;
             console.warn(`Opening voice portrait skipped (${voice.id}):`, err);
           })
       );
@@ -450,9 +474,16 @@ export async function POST(request: Request) {
       label: "Saving your story…",
     });
 
-    const created = await store.createStory(story, auth.user!.id);
+    // All painting jobs have settled. Only clean up this attempt's uploads
+    // if cancellation arrived before the save began.
+    const created = signal.aborted ? null : await store.createStory(story, auth.user!.id);
+    if (!created && uploadedKeys.length) {
+      await store.discardOpeningAssets(storyId, uploadedKeys).catch(() => {
+        console.warn("Could not discard all artwork for a cancelled opening.");
+      });
+    }
 
-    // Record usage telemetry after story creation so story_id FK exists.
+    // Completed work can still be billable when there is no saved story.
     try {
       const telemetryTasks: Promise<void>[] = [];
       if (modelConfig.textProvider !== "mock" && opening.usage) {
@@ -467,7 +498,7 @@ export async function POST(request: Request) {
         telemetryTasks.push(
           store.recordUsageEvent({
             userId: auth.user!.id,
-            storyId: created.id,
+            storyId: created?.id ?? null,
             kind: "text",
             operation: "opening",
             provider: modelConfig.textProvider,
@@ -495,7 +526,7 @@ export async function POST(request: Request) {
           telemetryTasks.push(
             store.recordUsageEvent({
               userId: auth.user!.id,
-              storyId: created.id,
+              storyId: created?.id ?? null,
               kind: "image",
               operation: imgUsage.operation,
               provider: modelConfig.imageProvider,
@@ -519,6 +550,7 @@ export async function POST(request: Request) {
       // Telemetry failures must never block story creation.
     }
 
+    if (!created) throw signal.reason;
     return created;
   };
 
@@ -529,15 +561,21 @@ export async function POST(request: Request) {
         ? "Refuseless"
         : undefined;
 
+    let finished: Promise<void>;
     const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
+      cancel() {
+        streamAbort.abort();
+        return finished;
+      },
+      start(controller) {
         let closed = false;
         const safeEnqueue = (chunk: Uint8Array) => {
-          if (closed || request.signal.aborted) return;
+          if (closed || signal.aborted) return;
           try {
             controller.enqueue(chunk);
           } catch {
             closed = true;
+            streamAbort.abort();
           }
         };
         const safeClose = () => {
@@ -550,14 +588,14 @@ export async function POST(request: Request) {
           }
         };
 
-        try {
-          const created = await runCreateStory((progress) => {
-            safeEnqueue(encodeNdjsonLine({ type: "progress", ...progress }));
-          });
+        finished = runCreateStory((progress) => {
+          safeEnqueue(encodeNdjsonLine({ type: "progress", ...progress }));
+        }).then((created) => {
           safeEnqueue(
             encodeNdjsonLine({ type: "done", data: { story: created } })
           );
-        } catch (err) {
+        }).catch(async (err) => {
+          if (signal.aborted) return;
           const errorResp = toProviderApiErrorResponse(err, {
             fallbackMessage: "Failed to create story.",
             logTag: "api/stories POST",
@@ -574,9 +612,8 @@ export async function POST(request: Request) {
               status: errorResp.status,
             })
           );
-        } finally {
-          safeClose();
-        }
+        }).finally(safeClose);
+        return finished;
       },
     });
 

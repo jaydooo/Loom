@@ -185,9 +185,12 @@ export function parseRunwareImageResponse(
 
 async function callRunwareImageInference(
   apiKey: string,
-  task: Record<string, unknown>
+  task: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<unknown> {
+  signal?.throwIfAborted();
   const res = await fetch(RUNWARE_API_URL, {
+    signal,
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -286,12 +289,14 @@ export function parseOpenAICompatibleImageResponse(
 }
 
 async function callOpenAICompatibleImageGeneration({
+  signal,
   url,
   apiKey,
   body,
   providerLabel,
   extraHeaders,
 }: {
+  signal?: AbortSignal;
   url: string;
   apiKey: string;
   body: Record<string, unknown>;
@@ -299,7 +304,9 @@ async function callOpenAICompatibleImageGeneration({
   extraHeaders?: Record<string, string>;
 }): Promise<{ bytes: Buffer; mediaType: string }> {
   const send = async (payloadBody: Record<string, unknown>) => {
+    signal?.throwIfAborted();
     const res = await fetch(url, {
+      signal,
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -359,7 +366,7 @@ async function callOpenAICompatibleImageGeneration({
 
   const parsed = parseOpenAICompatibleImageResponse(payload);
   if ("imageUrl" in parsed) {
-    const imgRes = await fetch(parsed.imageUrl);
+    const imgRes = await fetch(parsed.imageUrl, { signal });
     if (!imgRes.ok) {
       throw new Error(
         `Failed to download ${providerLabel} image (${imgRes.status}).`
@@ -501,7 +508,10 @@ export function buildProtagonistBodyPrompt(
     .join(" ");
 }
 
-async function fetchReferenceImageBytes(url: string): Promise<Uint8Array | null> {
+async function fetchReferenceImageBytes(
+  url: string,
+  signal?: AbortSignal
+): Promise<Uint8Array | null> {
   try {
     if (url.toLowerCase().endsWith(".svg")) {
       return null;
@@ -515,7 +525,8 @@ async function fetchReferenceImageBytes(url: string): Promise<Uint8Array | null>
       const safeName = path.basename(url.slice("/demo-art/".length));
       if (!/^[a-zA-Z0-9._-]+$/.test(safeName)) return null;
       const fileBuf = await fs.readFile(
-        path.join(process.cwd(), "public", "demo-art", safeName)
+        path.join(process.cwd(), "public", "demo-art", safeName),
+        { signal }
       );
       return new Uint8Array(fileBuf);
     }
@@ -524,17 +535,18 @@ async function fetchReferenceImageBytes(url: string): Promise<Uint8Array | null>
       if (parts.length !== 2) return null;
       const localPath = getLocalAssetPath(parts[0], parts[1]);
       if (!localPath) return null;
-      const fileBuf = await fs.readFile(localPath);
+      const fileBuf = await fs.readFile(localPath, { signal });
       return new Uint8Array(fileBuf);
     }
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
       return null;
     }
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) return null;
     const arr = await res.arrayBuffer();
     return new Uint8Array(arr);
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
@@ -559,7 +571,8 @@ export function buildVoicePortraitPrompt(
 }
 
 export interface GenerateAssetParams {
-  store: StoryStore;
+  signal?: AbortSignal;
+  store: Pick<StoryStore, "saveAsset">;
   storyId: string;
   storyTitle?: string;
   storyGenre?: string;
@@ -591,6 +604,7 @@ export async function generateAndStoreAsset(
   params: GenerateAssetParams
 ): Promise<string> {
   const {
+    signal,
     store,
     storyId,
     storyTitle,
@@ -614,6 +628,7 @@ export async function generateAndStoreAsset(
     onUsage,
   } = params;
 
+  signal?.throwIfAborted();
   const transparent =
     kind === "portrait" && modelConfig.presentationMode === "vn-sprite";
   const cacheStamp = Date.now().toString(36);
@@ -691,10 +706,11 @@ export async function generateAndStoreAsset(
           : undefined;
     const refBytes =
       refUrl && !refUrl.endsWith(".svg")
-        ? await fetchReferenceImageBytes(refUrl)
+        ? await fetchReferenceImageBytes(refUrl, signal)
         : null;
 
     const result = await generateText({
+      abortSignal: signal,
       model: google(modelConfig.imageModel),
       prompt: refBytes
         ? [
@@ -746,6 +762,7 @@ export async function generateAndStoreAsset(
       apiKey: getOpenAIApiKey(apiKeyOverride),
     });
     const { image } = await generateImage({
+      abortSignal: signal,
       model: openai.image(modelConfig.imageModel),
       prompt,
       aspectRatio: kind === "location" ? "16:9" : "3:4",
@@ -763,7 +780,7 @@ export async function generateAndStoreAsset(
           : undefined;
     const refBytes =
       refUrl && !refUrl.endsWith(".svg")
-        ? await fetchReferenceImageBytes(refUrl)
+        ? await fetchReferenceImageBytes(refUrl, signal)
         : null;
     const refImageDataUri = refBytes
       ? `data:${detectImageMimeType(refBytes)};base64,${Buffer.from(refBytes).toString("base64")}`
@@ -779,7 +796,7 @@ export async function generateAndStoreAsset(
 
     let payload: unknown;
     try {
-      payload = await callRunwareImageInference(apiKey, primaryTask);
+      payload = await callRunwareImageInference(apiKey, primaryTask, signal);
     } catch (err) {
       if (!refImageDataUri || isRunwareAuthError(err)) {
         throw err;
@@ -790,7 +807,7 @@ export async function generateAndStoreAsset(
         kind,
         taskUUID: crypto.randomUUID(),
       });
-      payload = await callRunwareImageInference(apiKey, fallbackTask);
+      payload = await callRunwareImageInference(apiKey, fallbackTask, signal);
     }
 
     let parsed:
@@ -810,13 +827,14 @@ export async function generateAndStoreAsset(
       });
       const fallbackPayload = await callRunwareImageInference(
         apiKey,
-        fallbackTask
+        fallbackTask,
+        signal
       );
       parsed = parseRunwareImageResponse(fallbackPayload);
     }
 
     if ("imageUrl" in parsed) {
-      const imgRes = await fetch(parsed.imageUrl);
+      const imgRes = await fetch(parsed.imageUrl, { signal });
       if (!imgRes.ok) {
         throw new Error(
           `Failed to download Runware image (${imgRes.status}).`
@@ -839,6 +857,7 @@ export async function generateAndStoreAsset(
   } else if (modelConfig.imageProvider === "openrouter") {
     const apiKey = getOpenRouterApiKey(apiKeyOverride);
     const result = await callOpenAICompatibleImageGeneration({
+      signal,
       url: "https://openrouter.ai/api/v1/images/generations",
       apiKey,
       providerLabel: "OpenRouter",
@@ -858,6 +877,7 @@ export async function generateAndStoreAsset(
     const baseUrl = getCustomOpenAIBaseUrl(modelConfig.customBaseUrl);
     const apiKey = getCustomOpenAIApiKey(apiKeyOverride, baseUrl);
     const result = await callOpenAICompatibleImageGeneration({
+      signal,
       url: `${baseUrl}/images/generations`,
       apiKey,
       providerLabel: "Custom",
@@ -877,6 +897,7 @@ export async function generateAndStoreAsset(
       apiKey: getFalApiKey(apiKeyOverride),
     });
     const { image } = await generateImage({
+      abortSignal: signal,
       model: fal.image(modelConfig.imageModel),
       prompt,
       aspectRatio: kind === "location" ? "16:9" : "3:4",
@@ -886,6 +907,7 @@ export async function generateAndStoreAsset(
     onUsage?.({ images: 1 });
   }
 
+  signal?.throwIfAborted();
   const ext = extForMediaType(mediaType);
   const fileKey =
     kind === "location" && location

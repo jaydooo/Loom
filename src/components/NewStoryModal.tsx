@@ -534,6 +534,13 @@ export function NewStoryModal({
   const folioAbortRef = useRef<AbortController | null>(null);
   const createAbortRef = useRef<AbortController | null>(null);
 
+  const resetCreation = () => {
+    createAbortRef.current = null;
+    setCreating(false);
+    setCreateStartedAt(undefined);
+    setCreateProgress(null);
+  };
+
   const abortAllPending = () => {
     worldAbortRef.current?.abort();
     worldAbortRef.current = null;
@@ -575,6 +582,7 @@ export function NewStoryModal({
   useEffect(() => {
     if (!open) {
       abortAllPending();
+      resetCreation();
       wasOpenRef.current = false;
       return;
     }
@@ -1582,6 +1590,7 @@ export function NewStoryModal({
       const data = await readNdjsonProgressStream<{ story?: { id: string } }>(
         res,
         (evt) => {
+          if (controller.signal.aborted) return;
           setCreateProgress({
             ...evt,
             detail:
@@ -1594,21 +1603,18 @@ export function NewStoryModal({
           });
         }
       );
+      if (controller.signal.aborted) return;
       if (!data.story) {
         throw new Error("Failed to begin story.");
       }
       onClose();
       router.push(`/play/${data.story.id}`);
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") return;
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Failed to begin story.");
     } finally {
-      if (createAbortRef.current === controller) {
-        createAbortRef.current = null;
-      }
-      setCreating(false);
-      setCreateStartedAt(undefined);
-      setCreateProgress(null);
+      // A cancelled request can finish after the player has started a retry.
+      if (createAbortRef.current === controller) resetCreation();
     }
   };
 
@@ -4009,12 +4015,9 @@ export function NewStoryModal({
                       : undefined
                   }
                   startedAt={createStartedAt}
-                  onCancel={() => {
+                  onCancel={createProgress?.step === "saving" ? undefined : () => {
                     createAbortRef.current?.abort();
-                    createAbortRef.current = null;
-                    setCreating(false);
-                    setCreateStartedAt(undefined);
-                    setCreateProgress(null);
+                    resetCreation();
                   }}
                 />
               ) : null}

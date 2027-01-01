@@ -98,6 +98,7 @@ export interface StoryStore {
     options?: { storyId?: string; limit?: number }
   ): Promise<UsageEventRecord[]>;
   clearUsageEvents(userId: string, storyId?: string): Promise<void>;
+  discardOpeningAssets(storyId: string, keys: string[]): Promise<void>;
   saveAsset(
     storyId: string,
     key: string,

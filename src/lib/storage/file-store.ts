@@ -843,6 +843,17 @@ export class LocalFileStoryStore implements StoryStore {
     });
   }
 
+  async discardOpeningAssets(storyId: string, keys: string[]): Promise<void> {
+    const dir = path.join(this.assetsDir, sanitizeId(storyId));
+    await Promise.all(keys.map((key) =>
+      fs.rm(path.join(dir, safeAssetName(key)), { force: true })
+    ));
+    // Only remove an empty directory. Never discard unrelated files.
+    await fs.rmdir(dir).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT" && err.code !== "ENOTEMPTY") throw err;
+    });
+  }
+
   async saveAsset(
     storyId: string,
     key: string,
@@ -850,12 +861,16 @@ export class LocalFileStoryStore implements StoryStore {
     _contentType: string
   ): Promise<string> {
     const safeStoryId = sanitizeId(storyId);
-    const safeKey = path.basename(key).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeKey = safeAssetName(key);
     const dir = path.join(this.assetsDir, safeStoryId);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, safeKey), buffer);
     return `/api/assets/${safeStoryId}/${safeKey}`;
   }
+}
+
+function safeAssetName(key: string): string {
+  return path.basename(key).replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
 export function getLocalAssetPath(
